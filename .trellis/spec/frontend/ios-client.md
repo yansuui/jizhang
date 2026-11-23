@@ -189,8 +189,16 @@ A manual `记一笔` tap mints a fresh intent every time, so all recording targe
 queue slot: a repeat tap replaces the pending request instead of stacking a second editor
 presentation after dismissal. Review intents keep their own identity and FIFO order, and
 the recording slot only suppresses duplicates — it never blocks a later recording in the
-same session. A request whose bounded wait times out is re-armed automatically a bounded number of times
-(falling back to the explicit retry button) instead of waiting for a manual retry tap.
+same session. The presented sheet value carries its queue request ID (`NativeRecordingSheet`/
+`NativeWorkspaceSheet`) and acknowledges that ID on appearance; it must not read a second
+binding that the sheet content may have captured before the presentation was requested.
+A bounded appearance wait never clears a binding while a modal is on screen, and a busy
+presenter is never accepted as an acknowledgement (`NativePresentationRecovery`): the request
+stays pending until the destination itself appears, a busy presenter is re-checked once the
+presentation settles, and only a binding that never became a presentation is cleared and
+re-armed. A request whose bounded wait times
+out is re-armed automatically a bounded number of times (falling back to the explicit retry
+button) instead of waiting for a manual retry tap.
 
 ## 8. Wrong vs correct
 

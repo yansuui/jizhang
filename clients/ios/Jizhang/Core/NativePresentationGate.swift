@@ -44,6 +44,36 @@ struct NativePresentationRequest: Identifiable, Equatable {
     var target: NativePresentationTarget
 }
 
+/// The value SwiftUI actually presents for one queued request.
+///
+/// The queue request ID travels inside the presented value instead of through a second
+/// `@State`. A sheet content closure may be built from the body that requested the
+/// presentation, so reading another binding there can yield the pre-update (nil) value and
+/// silently skip the appearance acknowledgement. The retained request then survived until the
+/// bounded appearance wait expired, which tore the visible editor down and opened a second one.
+/// Passing the request in as the sheet's item removes that read entirely.
+struct NativeRecordingSheet: Identifiable, Equatable {
+    let id: UUID
+    let requestID: UUID
+
+    init(requestID: UUID) {
+        id = UUID()
+        self.requestID = requestID
+    }
+}
+
+struct NativeWorkspaceSheet: Identifiable, Equatable {
+    let id: UUID
+    let requestID: UUID
+    let route: NativeWorkspaceRoute
+
+    init(requestID: UUID, route: NativeWorkspaceRoute) {
+        id = UUID()
+        self.requestID = requestID
+        self.route = route
+    }
+}
+
 /// Requests survive a covered tab and are acknowledged only by the displayed destination.
 @MainActor final class NativePresentationQueue: ObservableObject {
     let ownerIdentity: UUID
@@ -119,6 +149,29 @@ enum NativePresentationWait: Equatable { case ready, timedOut, cancelled }
             }
         }
         return .timedOut
+    }
+}
+
+/// What a bounded appearance wait means once it expires without an observed acknowledgement.
+///
+/// Dismissing a sheet that did become visible and re-presenting its retained request is a
+/// user-visible bug: the editor closes by itself and a second one opens. Only a binding that
+/// never reached UIKit may be cleared, and a busy presenter is never treated as an
+/// acknowledgement — the request must stay pending until the destination itself appears.
+enum NativeAppearanceResolution: Equatable {
+    /// The destination acknowledged its appearance before the wait expired.
+    case acknowledged
+    /// A modal is on screen. It may be this sheet, or another modal that outran the
+    /// presentation: the request and the binding are both kept, never dismissed here.
+    case onScreen
+    /// Nothing is on screen: the binding never became a presentation and may be re-armed.
+    case neverPresented
+}
+
+@MainActor enum NativePresentationRecovery {
+    static func resolveAppearance(stillPending: Bool, isPresenterFree: Bool) -> NativeAppearanceResolution {
+        guard stillPending else { return .acknowledged }
+        return isPresenterFree ? .neverPresented : .onScreen
     }
 }
 

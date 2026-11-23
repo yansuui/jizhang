@@ -166,6 +166,51 @@ final class NativePresentationGateTests: XCTestCase {
         XCTAssertTrue(queue.enqueue(.review(newTap), owner: owner))
     }
 
+    @MainActor func testTimedOutAppearanceNeverTearsDownASheetThatIsAlreadyOnScreen() {
+        // 记一笔 regression: a bounded appearance wait must not clear the presentation binding
+        // while a modal is on screen. Clearing it dismissed the visible editor and the retained
+        // request immediately opened a second one.
+        XCTAssertEqual(NativePresentationRecovery.resolveAppearance(stillPending: true, isPresenterFree: false), .onScreen)
+        XCTAssertEqual(NativePresentationRecovery.resolveAppearance(stillPending: true, isPresenterFree: true), .neverPresented)
+        XCTAssertEqual(NativePresentationRecovery.resolveAppearance(stillPending: false, isPresenterFree: false), .acknowledged)
+        XCTAssertEqual(NativePresentationRecovery.resolveAppearance(stillPending: false, isPresenterFree: true), .acknowledged)
+    }
+
+    @MainActor func testBusyPresenterKeepsTheRequestForALaterAppearance() throws {
+        // A busy presenter is only weak evidence that a modal exists, never proof that this
+        // request is the one on screen: consuming it there would leave a bound-but-absent sheet
+        // with no queued request and lock the 记一笔 entry until relaunch.
+        let owner = UUID()
+        let queue = NativePresentationQueue(ownerIdentity: owner)
+        queue.enqueue(.recording(DailyRecordingIntent(apiIdentity: owner)), owner: owner)
+        let id = try XCTUnwrap(queue.first?.id)
+        XCTAssertTrue(queue.beginPresentation(id))
+        XCTAssertEqual(NativePresentationRecovery.resolveAppearance(stillPending: true, isPresenterFree: false), .onScreen)
+        XCTAssertEqual(queue.first?.id, id, "A busy presenter must not consume the request")
+        XCTAssertTrue(queue.acknowledgeAppearance(id), "The sheet's own appearance still acknowledges it later")
+        XCTAssertTrue(queue.requests.isEmpty)
+    }
+
+    @MainActor func testPresentedSheetsCarryTheirOwnQueueRequestIdentity() throws {
+        let owner = UUID()
+        let queue = NativePresentationQueue(ownerIdentity: owner)
+        queue.enqueue(.recording(DailyRecordingIntent(apiIdentity: owner)), owner: owner)
+        let id = try XCTUnwrap(queue.first?.id)
+        let first = NativeRecordingSheet(requestID: id)
+        let retry = NativeRecordingSheet(requestID: id)
+        XCTAssertEqual(first.requestID, id)
+        XCTAssertEqual(retry.requestID, id)
+        XCTAssertNotEqual(first.id, retry.id, "A retried attempt needs its own SwiftUI presentation identity")
+        XCTAssertTrue(queue.beginPresentation(id))
+        XCTAssertTrue(queue.acknowledgeAppearance(first.requestID))
+        XCTAssertTrue(queue.requests.isEmpty)
+
+        let route = NativeWorkspaceRoute(destination: .reminders)
+        let workspace = NativeWorkspaceSheet(requestID: id, route: route)
+        XCTAssertEqual(workspace.requestID, id)
+        XCTAssertEqual(workspace.route, route)
+    }
+
     @MainActor func testNestedUIKitPresenterBlocksTheGateEvenWhenRootHasNoPresentedController() {
         let root = PresentationControllerFixture()
         let child = PresentationControllerFixture()

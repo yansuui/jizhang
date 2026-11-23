@@ -105,12 +105,12 @@ private struct MainTabView: View {
     @Binding var selectedTab: JizhangTab
     let onLogout: () -> Void
     @EnvironmentObject private var reminders: DailyReminderStore
-    @State private var recording = false
-    @State private var workspace: NativeWorkspaceRoute?
+    // Each presented sheet carries the queue request it must acknowledge, so the acknowledgement
+    // never depends on a second state read inside the sheet content.
+    @State private var recording: NativeRecordingSheet?
+    @State private var workspace: NativeWorkspaceSheet?
     @StateObject private var presentation: NativePresentationQueue
     @StateObject private var workspaceCompletions: NativeWorkspaceCompletionRelay
-    @State private var recordingRequestID: UUID?
-    @State private var workspaceRequestID: UUID?
     @State private var activeReviewID: String?
     @State private var assistantVisible = false
     @State private var presentedReview: UUID?
@@ -123,7 +123,7 @@ private struct MainTabView: View {
     }
 
     private var assistantLaunch: AssistantLaunchIntent? {
-        guard selectedTab == .assistant, assistantVisible, !recording, workspace == nil,
+        guard selectedTab == .assistant, assistantVisible, recording == nil, workspace == nil,
               let activeReviewID, let current = reminders.authorizedReviewLaunches[activeReviewID],
               let presentedReview else { return nil }
         return AssistantLaunchIntent(id: current.id, apiIdentity: current.apiIdentity, date: current.date,
@@ -183,13 +183,12 @@ private struct MainTabView: View {
             presentation.enqueue(.workspace(route), owner: api.identity)
         })
         .environment(\.jizhangCanManageInvitations, user.canManageInvitations)
-        .sheet(isPresented: $recording, onDismiss: retryPendingPresentation) {
-            let requestID = recordingRequestID
-            LedgerTransactionEditor(api: api, onSaved: { recording = false })
-                .onAppear { if let requestID { presentation.acknowledgeAppearance(requestID) } }
+        .sheet(item: $recording, onDismiss: retryPendingPresentation) { sheet in
+            LedgerTransactionEditor(api: api, onSaved: { recording = nil })
+                .onAppear { presentation.acknowledgeAppearance(sheet.requestID) }
         }
-        .sheet(item: $workspace, onDismiss: workspaceDidDismiss) { route in
-            let requestID = workspaceRequestID
+        .sheet(item: $workspace, onDismiss: workspaceDidDismiss) { sheet in
+            let route = sheet.route
             NativeWorkspaceView(api: api, user: user, route: route, onLogout: onLogout,
                                 onCompletion: { completion in
                 guard completion.conversationID == route.conversationID,
@@ -197,7 +196,7 @@ private struct MainTabView: View {
                 workspaceCompletions.store(completion, currentOwner: reminders.owner?.apiIdentity)
             })
                 .environmentObject(reminders)
-                .onAppear { if let requestID { presentation.acknowledgeAppearance(requestID) } }
+                .onAppear { presentation.acknowledgeAppearance(sheet.requestID) }
         }
         .onChange(of: reminders.owner?.apiIdentity) { _, identity in
             if identity != api.identity { workspaceCompletions.clear() }
@@ -215,9 +214,13 @@ private struct MainTabView: View {
     private var recordButton: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Button {
-                // The editor is already up, so a second request would re-open it after dismissal.
-                guard !recording, workspace == nil else { return }
+                // A presented sheet covers this toolbar, so reaching this button with a sheet
+                // binding while nothing is on screen means that presentation was dropped: clear
+                // only that stale binding, never a sheet that is actually visible. Repeat taps
+                // still collapse into the queue's single recording slot.
+                if UIKitPresentationStatus.isFree() { recording = nil; workspace = nil }
                 presentation.enqueue(.recording(DailyRecordingIntent(apiIdentity: api.identity)), owner: api.identity)
+                presentation.retry()
             } label: {
                 Label("记一笔", systemImage: "plus.circle.fill")
             }.accessibilityLabel("记一笔收入或支出")
@@ -235,7 +238,6 @@ private struct MainTabView: View {
     }
 
     private func retryPendingPresentation() {
-        recordingRequestID = nil; workspaceRequestID = nil
         if presentation.first != nil { presentation.retry() }
     }
 
@@ -250,7 +252,7 @@ private struct MainTabView: View {
         guard let request = presentation.first else { return }
         let stillCurrent = { reminders.owner?.apiIdentity == api.identity && presentation.first?.id == request.id }
         let gate = NativePresentationGate(available: {
-            !recording && workspace == nil && UIKitPresentationStatus.isFree()
+            recording == nil && workspace == nil && UIKitPresentationStatus.isFree()
         })
         let available = await gate.wait(stillCurrent: stillCurrent)
         guard available == .ready, !Task.isCancelled, stillCurrent() else {
@@ -260,18 +262,17 @@ private struct MainTabView: View {
         guard let current = presentation.first, presentation.beginPresentation(current.id) else { return }
         switch current.target {
         case .workspace(let route):
-            workspaceRequestID = current.id
-            workspace = route
+            workspace = NativeWorkspaceSheet(requestID: current.id, route: route)
         case .recording:
-            recordingRequestID = current.id
+            recording = NativeRecordingSheet(requestID: current.id)
             selectedTab = .home
-            recording = true
         case .review(let intent):
             activeReviewID = intent.id
             presentedReview = nil
             selectedTab = .assistant
             let visible = await NativePresentationGate(available: {
-                assistantVisible && selectedTab == .assistant && !recording && workspace == nil && UIKitPresentationStatus.isFree()
+                assistantVisible && selectedTab == .assistant && recording == nil && workspace == nil
+                    && UIKitPresentationStatus.isFree()
             }, maximumChecks: 80).wait(stillCurrent: stillCurrent)
             guard visible == .ready, !Task.isCancelled, stillCurrent(),
                   let latest = presentation.first, case .review(let latestIntent) = latest.target else {
@@ -282,14 +283,41 @@ private struct MainTabView: View {
             presentation.acknowledgeAppearance(latest.id)
             return
         }
-        // A binding change is only a presentation attempt. Keep the request until onAppear.
+        // A binding change is only a presentation attempt. Keep the request until the destination
+        // acknowledges its appearance; a sheet that is already on screen is never torn down here,
+        // because the retained request would immediately open a second one.
         let appeared = await NativePresentationGate(available: {
             presentation.first?.id != current.id
         }, maximumChecks: 80).wait(stillCurrent: { reminders.owner?.apiIdentity == api.identity })
-        guard appeared == .timedOut, !Task.isCancelled, presentation.first?.id == current.id else { return }
-        if workspaceRequestID == current.id { workspace = nil; workspaceRequestID = nil }
-        if recordingRequestID == current.id { recording = false; recordingRequestID = nil }
-        deferPresentationAndRetry(current.id)
+        guard appeared != .cancelled, !Task.isCancelled,
+              reminders.owner?.apiIdentity == api.identity else { return }
+        switch NativePresentationRecovery.resolveAppearance(stillPending: presentation.first?.id == current.id,
+                                                             isPresenterFree: UIKitPresentationStatus.isFree()) {
+        case .acknowledged:
+            presentationRetryCounts[current.id] = nil
+        case .onScreen:
+            // Something is presented. The sheet acknowledges itself when it appears; if this is a
+            // different modal, the pending request and binding stay untouched. Re-check once the
+            // presenter has settled, so a dropped presentation cannot leave a dead binding.
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                guard reminders.owner?.apiIdentity == api.identity,
+                      UIKitPresentationStatus.isFree() else { return }
+                recoverNeverPresented(current.id)
+            }
+            return
+        case .neverPresented:
+            recoverNeverPresented(current.id)
+        }
+    }
+
+    /// Only call this when the presenter is free: clearing the binding is what dismisses a sheet,
+    /// so a visible one must never reach here.
+    private func recoverNeverPresented(_ id: UUID) {
+        guard presentation.first?.id == id else { return }
+        if recording?.requestID == id { recording = nil }
+        if workspace?.requestID == id { workspace = nil }
+        deferPresentationAndRetry(id)
     }
 
     /// A bounded wait can time out while UIKit is still draining an earlier transition. Keep the
