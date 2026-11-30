@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import SwiftUI
+import UIKit
 
 struct AssistantBillFile {
     let name: String
@@ -20,6 +21,69 @@ struct AssistantBillFile {
 
     func matches(_ metadata: JSONValue) -> Bool {
         metadata["sha256"].stringValue == digest && metadata["sizeBytes"].intValue == Int64(data.count)
+    }
+}
+
+struct AssistantImageFile: Equatable {
+    let name: String
+    let data: Data
+    let contentType: String
+
+    var digest: String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+    static func prepare(data: Data, name: String = "receipt.jpg") throws -> Self {
+        let normalized: NativePhotoPayload
+        do {
+            normalized = try NativePhotoPayload.prepare(data, preserveAlpha: false)
+        } catch {
+            throw AssistantImageError.invalidImage
+        }
+        let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*").union(.controlCharacters)
+        let safeScalars = name.unicodeScalars.map { forbidden.contains($0) ? "-" : String($0) }.joined()
+        let safeBase = (safeScalars as NSString).deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let extensionName = normalized.mimeType == "image/png" ? "png" : "jpg"
+        let safeName = (safeBase.isEmpty ? "receipt" : String(safeBase.prefix(160))) + "." + extensionName
+        return Self(name: safeName, data: normalized.bytes, contentType: normalized.mimeType)
+    }
+
+    static func read(_ url: URL) throws -> Self {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard ["jpg", "jpeg", "png", "heic", "heif"].contains(url.pathExtension.lowercased()) else {
+            throw AssistantImageError.invalidType
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let bytes = try handle.read(upToCount: 20 * 1_024 * 1_024 + 1) ?? Data()
+        guard !bytes.isEmpty, bytes.count <= 20 * 1_024 * 1_024 else { throw AssistantImageError.invalidSize }
+        return try prepare(data: bytes, name: url.lastPathComponent)
+    }
+}
+
+enum AssistantImageError: LocalizedError {
+    case invalidType, invalidSize, invalidImage
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidType: return "请选择 JPEG、PNG 或 HEIC 图片。"
+        case .invalidSize: return "图片不能为空，且原图不能超过 20 MB。"
+        case .invalidImage: return "图片无法读取或压缩，请换一张清晰的账单图片。"
+        }
+    }
+}
+
+struct AssistantImageSubmission {
+    let requestID = UUID().uuidString
+    let file: AssistantImageFile
+    let text: String
+
+    var body: JSONValue {
+        .object(["clientRequestId": .string(requestID), "text": .string(text),
+                 "attachment": .object(["kind": .string("image"), "fileName": .string(file.name),
+                                         "contentType": .string(file.contentType),
+                                         "fileBase64": .string(file.data.base64EncodedString())])])
     }
 }
 

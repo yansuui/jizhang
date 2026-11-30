@@ -90,12 +90,25 @@ export type AssistantJsonValue =
   | { readonly [key: string]: AssistantJsonValue };
 export type AssistantJsonObject = { readonly [key: string]: AssistantJsonValue };
 
-export interface AssistantAttachmentMetadata {
-  readonly source: 'auto' | 'wechat' | 'alipay';
+export const MAX_ASSISTANT_IMAGE_BYTES = 5 * 1024 * 1024;
+export type AssistantImageContentType = 'image/jpeg' | 'image/png' | 'image/heic' | 'image/heif';
+
+export interface AssistantImageMetadata {
+  readonly kind: 'image';
+  readonly source: 'auto';
+  readonly contentType: AssistantImageContentType;
   readonly fileName: string;
   readonly sizeBytes: number;
   readonly sha256: string;
 }
+
+export type AssistantAttachmentMetadata = AssistantImageMetadata | {
+  readonly kind?: 'platform-import';
+  readonly source: 'auto' | 'wechat' | 'alipay';
+  readonly fileName: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+};
 
 export interface AssistantProgress {
   readonly state: 'running' | 'complete' | 'failed';
@@ -123,6 +136,7 @@ export interface AssistantConfirmationCard {
 
 export interface AssistantResultCard {
   readonly version: typeof ASSISTANT_VERSION;
+  readonly actionId?: string;
   readonly toolName: AssistantToolName;
   readonly summary: string;
   readonly data: AssistantJsonObject;
@@ -191,6 +205,7 @@ export interface AssistantPendingActionDto {
   readonly attachment: AssistantAttachmentMetadata | null;
   readonly status: AssistantActionStatus;
   readonly result: AssistantJsonObject | null;
+  readonly resultMessageId?: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -367,8 +382,30 @@ function optionalString(value: unknown, maxLength = MAX_STRING_LENGTH): string |
   return typeof value === 'string' && value.trim() !== '' ? value.trim().slice(0, maxLength) : undefined;
 }
 
+function hasForbiddenAttachmentFileNameCharacter(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || '<>:"/\\|?*'.includes(character)) return true;
+  }
+  return false;
+}
+
 function attachment(value: unknown): AssistantAttachmentMetadata {
   if (!isRecord(value)) throw new AssistantValidationError('附件信息无效。');
+  if (value['kind'] === 'image') {
+    const contentType = value['contentType'];
+    const extensions: Readonly<Record<string, readonly string[]>> = { 'image/jpeg': ['jpg', 'jpeg'], 'image/png': ['png'], 'image/heic': ['heic'], 'image/heif': ['heif'] };
+    const fileName = value['fileName'];
+    const sizeBytes = value['sizeBytes'];
+    const sha256 = value['sha256'];
+    if (typeof contentType !== 'string' || !Object.hasOwn(extensions, contentType) ||
+        typeof fileName !== 'string' || fileName.length === 0 || fileName.length > 200 || fileName !== fileName.trim() || hasForbiddenAttachmentFileNameCharacter(fileName) || /[. ]$/.test(fileName) ||
+        !extensions[contentType]?.includes(fileName.toLowerCase().split('.').pop() ?? '') ||
+        value['source'] !== 'auto' || !Number.isSafeInteger(sizeBytes) || (sizeBytes as number) <= 0 || (sizeBytes as number) > MAX_ASSISTANT_IMAGE_BYTES ||
+        typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(sha256)) throw new AssistantValidationError('图片类型、名称、大小或摘要无效。');
+    return { kind: 'image', source: 'auto', contentType: contentType as AssistantImageContentType, fileName, sizeBytes: sizeBytes as number, sha256: sha256.toLowerCase() };
+  }
+  if (value['kind'] !== undefined && value['kind'] !== 'platform-import') throw new AssistantValidationError('附件类型无效。');
   const source = value['source'];
   if (source !== 'auto' && source !== 'wechat' && source !== 'alipay') {
     throw new AssistantValidationError('附件来源无效。');
@@ -438,6 +475,7 @@ function resultCard(value: unknown): AssistantResultCard {
   return {
     version: ASSISTANT_VERSION,
     toolName: requireAssistantToolName(record['toolName'], '结果工具名'),
+    ...(record['actionId'] === undefined ? {} : { actionId: stringValue(record['actionId'], '结果操作编号', 80) }),
     summary: stringValue(record['summary'], '结果摘要', 1_000),
     data: jsonObject(record['data'], 'result.data'),
   };

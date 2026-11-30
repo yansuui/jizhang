@@ -21,6 +21,7 @@ import { AssistantCsvImportService } from '../services/assistant-csv-import-serv
 import { AssistantOrchestrator } from '../services/assistant-orchestrator.js';
 import { AiConfigService } from '../services/ai-config-service.js';
 import { supportsAssistantStream } from '../services/ai-provider-service.js';
+import { parseAssistantImage } from '../services/assistant-image-attachment.js';
 
 const MAX_TEXT_LENGTH = 2_000;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -167,10 +168,10 @@ function record(value: unknown, field: string): Record<string, unknown> {
 }
 
 function b64Bytes(value: unknown): Uint8Array {
-  if (typeof value !== 'string' || value.length === 0 || value.length > Math.ceil(MAX_ATTACHMENT_BYTES * 4 / 3) + 8) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4) {
     throw new AssistantValidationError('附件内容为空或超出大小限制。');
   }
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
     throw new AssistantValidationError('附件编码无效。');
   }
   const bytes = Buffer.from(value, 'base64');
@@ -180,6 +181,8 @@ function b64Bytes(value: unknown): Uint8Array {
 
 function parseAttachment(value: unknown): { metadata: AssistantAttachmentMetadata; bytes: Uint8Array } {
   const input = record(value, 'attachment');
+  if (input['kind'] === 'image') return parseAssistantImage(input, b64Bytes(input['fileBase64']));
+  if (input['kind'] !== undefined && input['kind'] !== 'platform-import') throw new AssistantValidationError('附件类型无效。');
   const fileName = typeof input['fileName'] === 'string' ? input['fileName'].trim().slice(0, 200) : '';
   if (fileName === '' || /[\\/\0]/.test(fileName)) throw new AssistantValidationError('附件名称无效。');
   const source = input['source'] ?? 'auto';
@@ -211,6 +214,7 @@ function safeError(error: unknown): { code: string; message: string } {
     AI_RESPONSE_INVALID: 'AI 服务返回内容无法识别，请检查模型配置后重试。',
     AI_CONFIG_INVALID: 'AI 配置无效，请检查服务地址、模型及高级请求设置。',
     AI_INPUT_INVALID: '输入内容无效，请补充描述后重试。',
+    AI_IMAGE_UNSUPPORTED: '当前自定义 AI 协议不支持图片，请切换到支持图片的原生协议和模型。',
     ASSISTANT_INVALID: '请求内容无效，请检查输入后重试。',
     ASSISTANT_ACTION_STALE: '此操作已过期，请刷新对话后重新发起。',
     ASSISTANT_ATTACHMENT_REQUIRED: '附件预览已失效，请重新附加原文件。',
@@ -561,7 +565,7 @@ export async function registerAssistantRoutes(app: FastifyInstance, options: Ass
     const operation = (async () => {
     const body = request.body === undefined ? {} : record(request.body, 'body');
     const pending = conversations.pending(request.params.id);
-    if (pending.status === 'confirmed') return { action: pending, message: conversations.messages(pending.conversationId).at(-1) ?? null };
+    if (pending.status === 'confirmed') return orchestrator.confirmAction(pending.conversationId, pending.id);
     const attachedBytes = body['fileBase64'] === undefined ? undefined : b64Bytes(body['fileBase64']);
     let selectedIds: readonly string[] | null | undefined;
     if (body['selectedIds'] !== undefined) {

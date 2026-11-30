@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UniformTypeIdentifiers
 
 struct AssistantConversationGroup: Identifiable {
@@ -194,23 +195,39 @@ private struct AssistantChatView: View {
     @State private var draftRevision: AssistantActionReview?
     @State private var showingCapabilities = false
     @State private var pickingFile = false
+    @State private var importingImage = false
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var photoLoadTask: Task<Void, Never>?
+    @State private var loadingPhoto = false
     @State private var fileError: String?
     private var state: AssistantThread { store.thread(conversation.id) }
+    private var composerLocked: Bool { state.composerLocked || loadingPhoto }
+    private var noticeButtonTitle: String {
+        if !state.isGenerating {
+            if state.pendingImageSubmission != nil { return "重试同一图片上传" }
+            if state.pendingSubmission != nil || state.pendingFileSubmission != nil { return "核对并重试" }
+        }
+        return state.reconnectNeeded ? "继续接收" : "刷新对话"
+    }
+    private var importContentTypes: [UTType] {
+        importingImage ? [.jpeg, .png] + ["heic", "heif"].compactMap { UTType(filenameExtension: $0) } :
+            [.commaSeparatedText, UTType(filenameExtension: "xlsx") ?? .data]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             if let status = state.statusLabel {
                 HStack(spacing: 7) {
-                    if state.isGenerating && !state.reconnectNeeded { ProgressView().controlSize(.mini) }
+                    if state.sending || (state.isGenerating && !state.reconnectNeeded) { ProgressView().controlSize(.mini) }
                     Text(status).font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 }.padding(.horizontal, 20).padding(.vertical, 8).background(Color(uiColor: .secondarySystemGroupedBackground))
             }
             if let notice = state.notice {
-                AssistantNotice(message: notice,
-                    buttonTitle: (state.pendingSubmission != nil || state.pendingFileSubmission != nil) && !state.isGenerating ? "核对并重试" : (state.reconnectNeeded ? "继续接收" : "刷新对话")) {
+                AssistantNotice(message: notice, buttonTitle: noticeButtonTitle) {
                     Task {
-                        if state.pendingFileSubmission != nil { await store.retryFile(in: conversation.id) }
+                        if state.pendingImageSubmission != nil && !state.isGenerating { await store.retryImage(in: conversation.id) }
+                        else if state.pendingFileSubmission != nil && !state.isGenerating { await store.retryFile(in: conversation.id) }
                         else if state.pendingSubmission != nil && !state.isGenerating { await store.retrySubmission(in: conversation.id) }
                         else { await store.reconnect(in: conversation.id) }
                     }
@@ -258,7 +275,11 @@ private struct AssistantChatView: View {
         .task(id: conversation.id) { await store.open(conversation.id) }
         .task { await store.loadLedgerMetadataIfNeeded() }
         .environment(\.assistantLedgerMetadata, store.ledgerMetadata)
-        .onDisappear { store.leave(conversation.id) }
+        .onDisappear {
+            photoLoadTask?.cancel(); photoLoadTask = nil; loadingPhoto = false
+            selectedPhoto = nil
+            store.leave(conversation.id)
+        }
         .sheet(item: $actionReview) { review in
             NavigationStack { AssistantActionReviewView(store: store, conversationID: conversation.id, review: review) }
         }
@@ -273,13 +294,25 @@ private struct AssistantChatView: View {
                 }
             } }
         }
-        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.commaSeparatedText, UTType(filenameExtension: "xlsx") ?? .data]) { result in
-            do {
-                let file = try AssistantBillFile.read(result.get())
-                Task { await store.sendFile(file, in: conversation.id) }
-            } catch { fileError = error.localizedDescription }
+        .onChange(of: selectedPhoto) { _, item in
+            if let item { loadPhoto(item) }
         }
-        .alert("账单文件", isPresented: Binding(get: { fileError != nil }, set: { if !$0 { fileError = nil } })) {
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: importContentTypes) { result in
+            do {
+                let url = try result.get()
+                if importingImage {
+                    let image = try AssistantImageFile.read(url)
+                    Task { await store.sendImage(image, in: conversation.id) }
+                } else {
+                    let file = try AssistantBillFile.read(url)
+                    Task { await store.sendFile(file, in: conversation.id) }
+                }
+            } catch {
+                guard (error as NSError).code != NSUserCancelledError else { return }
+                fileError = importingImage ? (error as? AssistantImageError)?.errorDescription ?? "无法读取所选图片，请重新选择。" : error.localizedDescription
+            }
+        }
+        .alert("附件", isPresented: Binding(get: { fileError != nil }, set: { if !$0 { fileError = nil } })) {
             Button("知道了", role: .cancel) { fileError = nil }
         } message: { Text(fileError ?? "") }
     }
@@ -306,6 +339,14 @@ private struct AssistantChatView: View {
                                 onSuggestion: { text in store.useSuggestion(text, in: conversation.id); composerFocused = true }) { option in
                                 Task { await store.answer(option, message: message, in: conversation.id) }
                             }.id(message.id)
+                        }
+                        if let submission = state.pendingImageSubmission {
+                            VStack(alignment: .leading, spacing: 8) {
+                                AssistantImageAttachmentLabel(attachment: AssistantImageAttachment(fileName: submission.file.name,
+                                    contentType: submission.file.contentType, sizeBytes: Int64(submission.file.data.count)))
+                                Text(state.sending ? "正在上传图片…" : "图片上传结果待核对，可刷新对话或重试同一次上传。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }.padding(16).background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 20))
                         }
                         if state.isGenerating && state.generation?.partials.isEmpty != false {
                             HStack(spacing: 10) {
@@ -337,6 +378,7 @@ private struct AssistantChatView: View {
                     if atBottom && !dragging { followTail = true; hasNewContent = false }
                 }
                 .onChange(of: state.messages.count) { _, _ in followChange(proxy) }
+                .onChange(of: state.pendingImageSubmission?.requestID) { _, _ in followChange(proxy) }
                 .onChange(of: state.generation?.lastSeq) { _, _ in followChange(proxy) }
                 .onChange(of: state.loading) { _, loading in if !loading { followChange(proxy) } }
                 .onChange(of: composerFocused) { _, focused in if focused && followTail { scrollBottom(proxy) } }
@@ -381,14 +423,19 @@ private struct AssistantChatView: View {
     private var composer: some View {
         VStack(spacing: 6) {
             HStack(alignment: .bottom, spacing: 10) {
-                Button { pickingFile = true } label: {
-                    Image(systemName: "paperclip").font(.system(size: 20))
-                        .frame(width: 36, height: 46)
-                }.disabled(state.composerLocked).accessibilityLabel("附加微信或支付宝账单")
+                PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                    Image(systemName: "photo").font(.system(size: 20)).frame(width: 36, height: 46)
+                }.disabled(composerLocked).accessibilityLabel("从照片上传账单图片")
+                Menu {
+                    Button("选择账单图片", systemImage: "photo") { importingImage = true; pickingFile = true }
+                    Button("选择微信 XLSX / 支付宝 CSV", systemImage: "doc.text") { importingImage = false; pickingFile = true }
+                } label: {
+                    Image(systemName: "paperclip").font(.system(size: 20)).frame(width: 36, height: 46)
+                }.disabled(composerLocked).accessibilityLabel("选择图片或账单文件")
                 TextField("说说你的问题…", text: Binding(get: { state.draft }, set: { store.setDraft($0, for: conversation.id) }), axis: .vertical)
                     .font(.body).lineLimit(1...5).padding(.horizontal, 15).padding(.vertical, 12)
                     .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 22))
-                    .focused($composerFocused).disabled(state.composerLocked)
+                    .focused($composerFocused).disabled(composerLocked)
                     .accessibilityLabel("消息输入")
                 if state.isGenerating {
                     Button { Task { await store.stop(in: conversation.id) } } label: {
@@ -404,10 +451,14 @@ private struct AssistantChatView: View {
                         if state.sending { ProgressView().tint(.white) }
                         else { Image(systemName: "arrow.up").font(.system(size: 20, weight: .semibold)).foregroundStyle(.white) }
                     }.frame(width: 46, height: 46)
-                        .background(state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.composerLocked ? Color.secondary.opacity(0.35) : AppTheme.accent, in: Circle())
-                        .disabled(state.composerLocked || state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .background(state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || composerLocked ? Color.secondary.opacity(0.35) : AppTheme.accent, in: Circle())
+                        .disabled(composerLocked || state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityLabel("发送消息")
                 }
+            }
+            if loadingPhoto {
+                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("正在读取并压缩图片…").font(.caption).foregroundStyle(.secondary) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if state.draft.utf16.count > 1_800 {
                 Text("\(state.draft.utf16.count) / 2,000").font(.caption2)
@@ -415,6 +466,27 @@ private struct AssistantChatView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }.padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 10).background(.bar)
+    }
+
+    private func loadPhoto(_ item: PhotosPickerItem) {
+        guard !composerLocked else { selectedPhoto = nil; return }
+        photoLoadTask?.cancel()
+        loadingPhoto = true; fileError = nil
+        photoLoadTask = Task {
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else { throw AssistantImageError.invalidImage }
+                try Task.checkCancellation()
+                let image = try AssistantImageFile.prepare(data: data)
+                try Task.checkCancellation()
+                // Once POST starts, the account-owned store retains it across navigation.
+                loadingPhoto = false; selectedPhoto = nil; photoLoadTask = nil
+                await store.sendImage(image, in: conversation.id)
+            } catch {
+                guard !Task.isCancelled else { return }
+                loadingPhoto = false; selectedPhoto = nil; photoLoadTask = nil
+                fileError = (error as? AssistantImageError)?.errorDescription ?? "无法读取所选照片，请重新选择。"
+            }
+        }
     }
 
     private func followChange(_ proxy: ScrollViewProxy) {
@@ -438,6 +510,16 @@ struct AssistantNotice: View {
             Button(buttonTitle, action: action).font(.subheadline.weight(.semibold)).tint(AppTheme.accent)
                 .frame(minHeight: 36)
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AssistantImageAttachmentLabel: View {
+    let attachment: AssistantImageAttachment
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(attachment.fileName, systemImage: "photo").font(.subheadline)
+            Text(attachment.summary).font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -480,7 +562,11 @@ private struct AssistantMessageBubble: View {
                     }
                     AssistantWorkspaceResultCard(assistant: assistant, conversationID: message.conversationId, messageID: message.id, result: result)
                 }
-                if let attachment = message.content.attachment {
+                if let image = message.imageAttachment {
+                    AssistantImageAttachmentLabel(attachment: image)
+                    Text(message.content.progress?.state == "running" ? "图片已上传，待处理" : "图片已上传")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if let attachment = message.content.attachment {
                     Label(attachment["fileName"].stringValue ?? "附件", systemImage: "doc")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }

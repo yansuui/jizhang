@@ -16,6 +16,7 @@ import {
   type AssistantRole,
   type AssistantToolName,
   AssistantError,
+  AssistantActionStaleError,
   AssistantNotFoundError,
   AssistantValidationError,
   isAssistantToolName,
@@ -56,6 +57,7 @@ interface PendingRow {
   readonly attachment_size: number | null;
   readonly status: AssistantActionStatus;
   readonly result_json: string | null;
+  readonly result_message_id: string | null;
   readonly created_at: number;
   readonly updated_at: number;
 }
@@ -159,6 +161,7 @@ function toPending(row: PendingRow): AssistantPendingActionDto {
     fingerprint: row.fingerprint,
     attachment: toAttachment(row),
     status: row.status,
+    resultMessageId: row.result_message_id,
     result:
       row.result_json === null
         ? null
@@ -441,6 +444,35 @@ export class AssistantConversationService {
       )
       .run(status, result === null ? null : JSON.stringify(assistantJsonObject(result, '操作结果')), at, id);
     return this.pending(id);
+  }
+
+  /** The persisted association is authoritative; legacy fallback must be unambiguous. */
+  confirmedResult(action: AssistantPendingActionDto): AssistantMessageDto {
+    this.get(action.conversationId);
+    if (action.status !== 'confirmed') throw new AssistantActionStaleError();
+    if (action.resultMessageId != null) {
+      const message = this.getMessage(action.resultMessageId);
+      if (message.conversationId !== action.conversationId || message.kind !== 'result' || message.content.result?.toolName !== action.toolName ||
+          (message.content.result.actionId !== undefined && message.content.result.actionId !== action.id)) throw new AssistantActionStaleError();
+      return message;
+    }
+    const results = this.messages(action.conversationId).filter((message) => message.kind === 'result' && message.content.result?.toolName === action.toolName);
+    const exact = results.filter((message) => message.content.result?.actionId === action.id);
+    if (exact.length === 1) return exact[0]!;
+    const confirmed = this.db.prepare("SELECT COUNT(*) AS count FROM assistant_pending_actions WHERE conversation_id=? AND tool_name=? AND status='confirmed'").get(action.conversationId, action.toolName) as { count: number };
+    if (exact.length === 0 && results.length === 1 && results[0]!.content.result?.actionId === undefined && confirmed.count === 1) return results[0]!;
+    throw new AssistantActionStaleError('无法唯一关联历史操作结果，请检查账单记录；请勿重复记账。');
+  }
+
+  associateResultMessage(actionId: string, messageId: string): AssistantPendingActionDto {
+    if (!this.db.inTransaction) throw new AssistantValidationError('操作结果必须在确认事务中关联。');
+    const action = this.pending(actionId);
+    const message = this.getMessage(messageId);
+    if (action.status !== 'confirmed' || message.conversationId !== action.conversationId || message.kind !== 'result' ||
+        message.content.result?.actionId !== action.id || message.content.result.toolName !== action.toolName ||
+        (action.resultMessageId != null && action.resultMessageId !== messageId)) throw new AssistantActionStaleError();
+    this.db.prepare('UPDATE assistant_pending_actions SET result_message_id=? WHERE id=? AND result_message_id IS NULL').run(messageId, actionId);
+    return this.pending(actionId);
   }
 
   updateCardStatus(messageId: string, status: AssistantActionStatus): AssistantMessageDto {

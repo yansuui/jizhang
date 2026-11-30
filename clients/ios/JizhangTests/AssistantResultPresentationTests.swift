@@ -52,7 +52,7 @@ final class AssistantResultPresentationTests: XCTestCase {
 
     func testMachineFieldsNeverBecomeVisibleRows() {
         for key in ["fundPurposeRevision", "fundPurposeStatus", "fundPurposeSource", "financialPurposeRevision",
-                    "updatedAt", "operationId", "expectedTransactionToken", "fingerprint"] {
+                    "updatedAt", "operationId", "expectedTransactionToken", "fingerprint", "fileBase64", "imageBase64", "base64"] {
             XCTAssertTrue(AssistantPreviewFormat.isInternal(key), key)
         }
         XCTAssertFalse(AssistantPreviewFormat.isInternal("fundPurpose"))

@@ -27,6 +27,7 @@ struct AssistantFault: Codable, Equatable {
         case "AI_PROVIDER_TIMEOUT": return "AI 回复超时，请稍后再试。"
         case "AI_PROVIDER_ERROR": return "AI 服务暂时不可用，请检查配置或稍后再试。"
         case "AI_RESPONSE_INVALID": return "AI 返回的内容无法识别，请检查模型和接口协议。"
+        case "AI_IMAGE_UNSUPPORTED": return "当前 AI 配置不支持图片识别，请切换支持图片的模型。"
         case "ASSISTANT_CHOICE_STALE": return "这个问题已经更新，请刷新对话后继续。"
         case "ASSISTANT_GENERATION_ACTIVE": return "这段对话仍在生成回复，请等待或先停止。"
         case "ASSISTANT_STREAM_BOUNDS":
@@ -82,6 +83,31 @@ struct AssistantMessageContent: Codable, Equatable {
     var importBatch: JSONValue?
 }
 
+/// A display-only projection. Image bytes are never read by the timeline or preview.
+struct AssistantImageAttachment: Equatable {
+    let fileName: String
+    let contentType: String?
+    let sizeBytes: Int64?
+
+    static func from(_ value: JSONValue) -> Self? {
+        let type = value["contentType"].stringValue
+        guard value["kind"].stringValue == "image" || ["image/jpeg", "image/png", "image/heic", "image/heif"].contains(type ?? "") else { return nil }
+        return Self(fileName: value["fileName"].stringValue ?? "账单图片", contentType: type, sizeBytes: value["sizeBytes"].intValue)
+    }
+
+    var summary: String {
+        let type: String
+        switch contentType {
+        case "image/jpeg": type = "JPEG"
+        case "image/png": type = "PNG"
+        case "image/heic", "image/heif": type = "HEIC / HEIF"
+        default: type = "图片"
+        }
+        guard let sizeBytes, sizeBytes > 0 else { return type }
+        return type + " · " + ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+}
+
 struct AssistantMessage: Codable, Identifiable, Equatable {
     let id: String
     let conversationId: String
@@ -89,6 +115,11 @@ struct AssistantMessage: Codable, Identifiable, Equatable {
     let kind: String
     let content: AssistantMessageContent
     let createdAt: Int64
+
+    var imageAttachment: AssistantImageAttachment? {
+        content.attachment.flatMap { AssistantImageAttachment.from($0) } ??
+            content.card.flatMap { AssistantImageAttachment.from($0["attachment"]) }
+    }
 
     var isVisible: Bool {
         if kind == "progress", content.progress?.state == "complete", (content.text ?? "").isEmpty { return false }

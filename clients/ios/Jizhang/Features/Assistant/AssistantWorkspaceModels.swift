@@ -164,8 +164,21 @@ enum AssistantDraftEditing {
         for (key, text) in edits where !immutable(key) && properties[key] != nil {
             let definition = properties[key] ?? .null
             let type = definition["type"].stringValue
-            if type == "string" || object[key]?.stringValue != nil { object[key] = .string(text) }
-            else if let data = text.data(using: .utf8) {
+            let allowedTypes = Set(definition["type"].arrayValue?.compactMap(\.stringValue) ?? [])
+            let enumValues = definition["enum"].arrayValue ?? []
+            if !enumValues.isEmpty {
+                if let match = enumValues.first(where: { $0.stringValue == text }) {
+                    object[key] = match
+                    continue
+                }
+                if let integer = Int64(text), enumValues.contains(.integer(integer)) {
+                    object[key] = .integer(integer)
+                    continue
+                }
+            }
+            if type == "string" || allowedTypes.contains("string") || object[key]?.stringValue != nil {
+                object[key] = .string(text)
+            } else if let data = text.data(using: .utf8) {
                 let value = try JSONDecoder().decode(JSONValue.self, from: data)
                 if type == "integer", value.intValue == nil { throw LedgerDataError.invalidResponse }
                 if type == "boolean", value.boolValue == nil { throw LedgerDataError.invalidResponse }

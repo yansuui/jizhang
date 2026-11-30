@@ -201,6 +201,120 @@ extension AssistantStateTests {
     }
 
     @MainActor
+    func testUncertainImageRetryKeepsOriginalRequestAndBytesAfterReopen() async throws {
+        let image = AssistantImageFile(name: "receipt.jpg", data: Data([0xFF, 0xD8, 0x01, 0xD9]), contentType: "image/jpeg")
+        let lock = NSLock()
+        var bodies: [[String: Any]] = []
+        AssistantTestURLProtocol.configure { transport in
+            if transport.request.httpMethod == "POST" {
+                let count = lock.withLock { bodies.append(transport.body()); return bodies.count }
+                if count == 1 { transport.fail(URLError(.networkConnectionLost)) }
+                else { transport.respond(Self.actionHistory("a")) }
+            } else { transport.respond(["items": []]) }
+        }
+        let api = try makeClient(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        await store.open("a")
+        store.setDraft("请核对午餐", for: "a")
+        await store.sendImage(image, in: "a")
+        let pending = try XCTUnwrap(store.thread("a").pendingImageSubmission)
+        XCTAssertEqual(pending.file.data, image.data)
+        XCTAssertTrue(store.thread("a").composerLocked)
+        XCTAssertEqual(store.thread("a").statusLabel, "图片上传结果待核对")
+        store.setDraft("不能替换未知上传", for: "a")
+        await store.sendImage(AssistantImageFile(name: "other.png", data: Data([2]), contentType: "image/png"), in: "a")
+        XCTAssertEqual(lock.withLock { bodies.count }, 1)
+        store.leave("a")
+        await store.open("a")
+        XCTAssertNotNil(store.thread("a").notice)
+        XCTAssertEqual(lock.withLock { bodies.count }, 1, "Reopening must not upload automatically")
+        await store.retryImage(in: "a")
+        let sent = lock.withLock { bodies }
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent[0]["clientRequestId"] as? String, pending.requestID)
+        XCTAssertTrue(NSDictionary(dictionary: sent[0]).isEqual(to: sent[1]))
+        XCTAssertEqual((sent[1]["attachment"] as? [String: Any])?["fileBase64"] as? String, image.data.base64EncodedString())
+        XCTAssertNil(store.thread("a").pendingImageSubmission)
+        XCTAssertNil(store.thread("a").pendingFileSubmission)
+        XCTAssertEqual(store.thread("a").draft, "")
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertEqual(store.thread("a").messages.first?.content.card?["status"].stringValue, "pending")
+        XCTAssertEqual(api.ledgerRevision, 0, "Image parsing must only prepare a draft")
+    }
+
+    @MainActor
+    func testRejectedImageUploadReleasesPendingAndPreservesDraft() async throws {
+        AssistantTestURLProtocol.configure { transport in
+            transport.respond(["error": ["code": "AI_IMAGE_UNSUPPORTED", "message": "provider-private-detail"]], status: 422)
+        }
+        let api = try makeClient(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        store.setDraft("保留我的要求", for: "a")
+        await store.sendImage(AssistantImageFile(name: "receipt.jpg", data: Data([1]), contentType: "image/jpeg"), in: "a")
+        XCTAssertNil(store.thread("a").pendingImageSubmission)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertEqual(store.thread("a").draft, "保留我的要求")
+        XCTAssertTrue(store.thread("a").notice?.contains("图片") == true)
+        XCTAssertFalse(store.thread("a").notice?.contains("provider-private-detail") == true)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
+    func testImageTimeoutAndServerFailureRetainSubmissionForExplicitRetry() async throws {
+        for status in [408, 500] {
+            AssistantTestURLProtocol.configure { transport in
+                transport.respond(["error": ["code": "REQUEST_FAILED", "message": "private"]], status: status)
+            }
+            let api = try makeClient()
+            let store = AssistantStore(api: api)
+            await store.sendImage(AssistantImageFile(name: "receipt.jpg", data: Data([1]), contentType: "image/jpeg"), in: "a")
+            let pending = try XCTUnwrap(store.thread("a").pendingImageSubmission)
+            await store.retryImage(in: "a")
+            XCTAssertEqual(store.thread("a").pendingImageSubmission?.requestID, pending.requestID)
+            XCTAssertEqual(store.thread("a").pendingImageSubmission?.file.data, pending.file.data)
+            XCTAssertTrue(store.thread("a").composerLocked)
+            XCTAssertFalse(store.thread("a").sending)
+            XCTAssertTrue(store.thread("a").notice?.contains("同一") == true)
+            api.invalidate()
+        }
+    }
+
+    @MainActor
+    func testLateImageUploadStaysInOriginThreadAndBlocksDoubleTap() async throws {
+        let started = expectation(description: "Image upload waiting")
+        let lock = NSLock()
+        var pending: AssistantTestURLProtocol?
+        var posts = 0
+        AssistantTestURLProtocol.configure { transport in
+            if transport.request.httpMethod == "POST" {
+                lock.withLock { pending = transport; posts += 1 }
+                started.fulfill()
+            } else if transport.request.url?.path.hasSuffix("/b/messages") == true {
+                transport.respond(Self.history("b", text: "only-B"))
+            } else { transport.respond(["items": []]) }
+        }
+        let api = try makeClient(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        await store.open("a")
+        let image = AssistantImageFile(name: "receipt.jpg", data: Data([1]), contentType: "image/jpeg")
+        let upload = Task { await store.sendImage(image, in: "a") }
+        await fulfillment(of: [started], timeout: 3)
+        XCTAssertEqual(store.thread("a").statusLabel, "正在上传图片")
+        await store.sendImage(image, in: "a")
+        await store.retryImage(in: "a")
+        XCTAssertEqual(lock.withLock { posts }, 1)
+        await store.open("b")
+        lock.withLock { pending }?.respond(Self.actionHistory("a"))
+        await upload.value
+        XCTAssertEqual(store.selectedID, "b")
+        XCTAssertEqual(store.thread("b").messages.map { $0.content.text }, ["only-B"])
+        XCTAssertEqual(store.thread("a").messages.first?.content.card?["status"].stringValue, "pending")
+        XCTAssertNil(store.thread("a").pendingImageSubmission)
+        XCTAssertFalse(store.thread("a").sending)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
     func testLostCancellationCanOnlyRetryCancellation() async throws {
         AssistantTestURLProtocol.configure { transport in
             let path = transport.request.url?.path ?? ""

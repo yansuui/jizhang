@@ -29,13 +29,15 @@ struct AssistantThread {
     var uncertainActionConfirm: Bool?
     var actionNotice: String?
     var pendingFileSubmission: AssistantFileSubmission?
+    var pendingImageSubmission: AssistantImageSubmission?
     var workflow: JSONValue?
 
     var messages: [AssistantMessage] { generation?.merged(with: history) ?? history.filter(\.isVisible) }
     var isGenerating: Bool { generation.map { !$0.status.isTerminal } ?? false }
-    var composerLocked: Bool { loading || sending || stopping || isGenerating || pendingSubmission != nil || pendingFileSubmission != nil || actingID != nil }
+    var composerLocked: Bool { loading || sending || stopping || isGenerating || pendingSubmission != nil || pendingFileSubmission != nil || pendingImageSubmission != nil || actingID != nil }
     var statusLabel: String? {
-        if sending { return "正在发送" }
+        if sending { return pendingImageSubmission != nil ? "正在上传图片" : "正在发送" }
+        if pendingImageSubmission != nil { return "图片上传结果待核对" }
         if stopping { return "正在停止" }
         if reconnectNeeded { return "连接已中断" }
         guard let generation else { return nil }
@@ -206,7 +208,7 @@ final class AssistantStore: ObservableObject {
         let read = UUID()
         update(id) {
             $0.loading = true
-            if $0.pendingSubmission == nil && $0.pendingFileSubmission == nil { $0.notice = nil }
+            if $0.pendingSubmission == nil && $0.pendingFileSubmission == nil && $0.pendingImageSubmission == nil { $0.notice = nil }
             $0.readTicket = read; $0.reconnectNeeded = false
         }
         defer {
@@ -693,26 +695,50 @@ final class AssistantStore: ObservableObject {
     }
 
     func retryFile(in id: String) async {
-        guard let submission = thread(id).pendingFileSubmission, !thread(id).sending, !thread(id).isGenerating else { return }
-        update(id) { $0.sending = true; $0.notice = nil; $0.readTicket = UUID() }
+        guard let submission = thread(id).pendingFileSubmission else { return }
+        await retryAttachment(in: id, requestID: submission.requestID, body: submission.body, image: false)
+    }
+
+    func sendImage(_ image: AssistantImageFile, in id: String) async {
+        guard !thread(id).composerLocked else { return }
+        let text = thread(id).draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf16.count <= 2_000 else { update(id) { $0.notice = "消息不能超过 2,000 个字符。" }; return }
+        let submission = AssistantImageSubmission(file: image, text: text.isEmpty ? "请识别这张账单图片，先给我核对草案，确认后再记账。" : text)
+        update(id) { $0.pendingImageSubmission = submission }
+        await retryImage(in: id)
+    }
+
+    func retryImage(in id: String) async {
+        guard let submission = thread(id).pendingImageSubmission else { return }
+        // Reuse the frozen submission: preparing the image again could change both bytes and ID.
+        await retryAttachment(in: id, requestID: submission.requestID, body: submission.body, image: true)
+    }
+
+    private func retryAttachment(in id: String, requestID: String, body: JSONValue, image: Bool) async {
+        guard !thread(id).sending, !thread(id).isGenerating else { return }
+        update(id) { $0.sending = true; $0.notice = nil; $0.loading = false; $0.readTicket = UUID() }
         defer { if threads[id] != nil { update(id) { $0.sending = false } } }
         do {
-            let response: AssistantItems<AssistantMessage> = try await api.request(AssistantPath.conversation(id) + "/messages", method: "POST", body: submission.body)
+            let response: AssistantItems<AssistantMessage> = try await api.request(AssistantPath.conversation(id) + "/messages", method: "POST", body: body)
             try validateHistory(response.items, conversation: id)
-            guard threads[id]?.pendingFileSubmission?.requestID == submission.requestID else { return }
+            guard (image ? threads[id]?.pendingImageSubmission?.requestID : threads[id]?.pendingFileSubmission?.requestID) == requestID else { return }
             update(id) {
-                $0.readTicket = UUID(); $0.history = response.items; $0.loaded = true; $0.generation = nil
-                $0.pendingFileSubmission = nil; $0.draft = ""; $0.draftRequestID = UUID().uuidString
+                $0.readTicket = UUID(); $0.loading = false; $0.history = response.items; $0.loaded = true; $0.generation = nil
+                if image { $0.pendingImageSubmission = nil } else { $0.pendingFileSubmission = nil }
+                $0.draft = ""; $0.draftRequestID = UUID().uuidString
                 if response.items.last?.content.progress?.state == "running" || response.items.last?.kind == "attachment" {
-                    $0.notice = "文件已接收，预览可能仍在处理中。稍后刷新对话查看结果。"
+                    $0.notice = image ? "图片已上传，识别可能仍在处理中。稍后刷新对话核对草案，确认前不会记账。" : "文件已接收，预览可能仍在处理中。稍后刷新对话查看结果。"
                 }
             }
         } catch {
-            guard threads[id]?.pendingFileSubmission?.requestID == submission.requestID else { return }
+            guard (image ? threads[id]?.pendingImageSubmission?.requestID : threads[id]?.pendingFileSubmission?.requestID) == requestID else { return }
             if let apiError = error as? APIError, (400..<500).contains(apiError.status), apiError.status != 408 {
-                update(id) { $0.pendingFileSubmission = nil; $0.notice = apiError.localizedDescription }
+                update(id) {
+                    if image { $0.pendingImageSubmission = nil } else { $0.pendingFileSubmission = nil }
+                    $0.notice = image && apiError.code == "AI_IMAGE_UNSUPPORTED" ? "当前 AI 配置不支持图片识别，请切换支持图片的模型后重新选择图片。" : apiError.localizedDescription
+                }
             } else {
-                update(id) { $0.notice = "账单文件的预览状态尚未核实。可重试同一次上传，文件不会自动导入。" }
+                update(id) { $0.notice = image ? "图片上传结果尚未核实，请先刷新对话核对。可重试同一次上传，将保留同一请求编号和原图片；确认草案前不会记账。" : "账单文件的预览状态尚未核实。可重试同一次上传，文件不会自动导入。" }
             }
         }
     }

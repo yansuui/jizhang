@@ -10,6 +10,7 @@ import { normaliseTags } from './tags.js';
 import { AiConfigService } from './ai-config-service.js';
 import {
   AiInputError,
+  AiImageUnsupportedError,
   AiResponseInvalidError,
   type AiPromptContext,
   type AiTransactionDraft,
@@ -67,6 +68,38 @@ const RESPONSE_SCHEMA: Record<string, unknown> = {
     'missing',
   ],
 };
+
+const IMAGE_DRAFT_KEYS = ['type', 'amountYuan', 'date', 'note', 'categoryId', 'accountId', 'tags', 'confidence', 'reason', 'missing'] as const;
+const IMAGE_RESPONSE_SCHEMA: Record<string, unknown> = {
+  ...RESPONSE_SCHEMA,
+  properties: Object.fromEntries(Object.entries(RESPONSE_SCHEMA['properties'] as Record<string, unknown>).filter(([key]) => (IMAGE_DRAFT_KEYS as readonly string[]).includes(key))),
+  required: IMAGE_DRAFT_KEYS,
+  additionalProperties: false,
+};
+
+function strictImageDraft(raw: unknown): Record<string, unknown> {
+  const record = asRecord(raw);
+  if (Object.keys(record).some((key) => !(IMAGE_DRAFT_KEYS as readonly string[]).includes(key)) || IMAGE_DRAFT_KEYS.some((key) => !Object.hasOwn(record, key))) throw new AiResponseInvalidError();
+  if (record['type'] !== null && record['type'] !== 'expense' && record['type'] !== 'income') throw new AiResponseInvalidError();
+  for (const key of ['date', 'note', 'categoryId', 'accountId', 'reason']) {
+    const value = record[key];
+    if (value !== null && (typeof value !== 'string' || value.length > (key === 'note' ? 200 : key === 'reason' ? 300 : 100))) throw new AiResponseInvalidError();
+  }
+  const amount = record['amountYuan'];
+  if (amount !== null && !(typeof amount === 'string' && amount.length <= 40) && !(typeof amount === 'number' && Number.isFinite(amount))) throw new AiResponseInvalidError();
+  const confidence = record['confidence'];
+  if (confidence !== null && !(typeof confidence === 'number' && Number.isFinite(confidence) && confidence >= 0 && confidence <= 1)) throw new AiResponseInvalidError();
+  const tags = record['tags'];
+  const missing = record['missing'];
+  if (!Array.isArray(tags) || tags.length > 20 || tags.some((tag) => typeof tag !== 'string' || tag.length > 40) ||
+      !Array.isArray(missing) || missing.length > 5 || missing.some((field) => typeof field !== 'string' || !['amount', 'type', 'category', 'account', 'date'].includes(field)) || new Set(missing).size !== missing.length) throw new AiResponseInvalidError();
+  // Explicit uncertainty is authoritative even when another field contains a candidate value.
+  const fieldKeys: Readonly<Record<string, string>> = { amount: 'amountYuan', type: 'type', category: 'categoryId', account: 'accountId', date: 'date' };
+  const normalized = { ...record };
+  for (const field of missing as string[]) normalized[fieldKeys[field]!] = null;
+  if (normalized['type'] === null) normalized['categoryId'] = null;
+  return normalized;
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
@@ -236,6 +269,15 @@ export class AiTransactionService {
     const context = this.context(text);
     const raw = await this.provider.complete(stored, secret, context);
     return this.normalize(raw, context);
+  }
+
+  async draftImage(input: string, image: NonNullable<AiPromptContext['image']>): Promise<AiTransactionDraft> {
+    if (input.length > MAX_INPUT_LENGTH) throw new AiInputError('账单描述不能超过 2,000 个字符。');
+    const stored = this.config.getStoredOrThrow();
+    if (stored.mode === 'custom') throw new AiImageUnsupportedError();
+    const context: AiPromptContext = { ...this.context(input.trim() || '提取图片中的单笔账单，缺失信息保留为空。'), responseSchema: IMAGE_RESPONSE_SCHEMA, image };
+    const raw = await this.provider.complete(stored, this.config.getSecretOrThrow(stored), context);
+    return this.normalize(strictImageDraft(raw), context);
   }
 
   async testProvider(): Promise<void> {

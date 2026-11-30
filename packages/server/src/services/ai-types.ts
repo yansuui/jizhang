@@ -1,6 +1,7 @@
 /** Shared server-side contracts for the configurable AI assistant. */
 
 import type { CycleConfig } from '@jizhang/shared';
+import type { AssistantImageContentType } from './assistant-types.js';
 
 export const AI_PROVIDER_SETTING_KEY = 'ai.provider.v1';
 
@@ -87,6 +88,8 @@ export interface AiTransactionDraft {
 
 export interface AiPromptContext {
   readonly input: string;
+  /** Request-local bytes, excluded from custom template variables and persisted facts. */
+  readonly image?: { readonly contentType: AssistantImageContentType; readonly bytes: Uint8Array };
   readonly categories: readonly { readonly id: string; readonly name: string; readonly type: number }[];
   readonly accounts: readonly { readonly id: string; readonly name: string; readonly type: number }[];
   readonly model: string;
@@ -295,6 +298,13 @@ export class AiNotConfiguredError extends AiError {
   constructor() {
     super(503, 'AI_NOT_CONFIGURED', '尚未配置可用的 AI 服务，请先在设置中完成配置。');
     this.name = 'AiNotConfiguredError';
+  }
+}
+
+export class AiImageUnsupportedError extends AiError {
+  constructor() {
+    super(400, 'AI_IMAGE_UNSUPPORTED', '当前自定义 AI 协议不支持图片，请切换到支持图片的原生协议和模型。');
+    this.name = 'AiImageUnsupportedError';
   }
 }
 

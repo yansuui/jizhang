@@ -64,7 +64,7 @@ enum AssistantPreviewFormat {
         "settings": "设置", "funds": "资金", "plan": "计划", "deleted": "删除状态", "completed": "已完成",
         "checkedAt": "核对时间", "expiresAt": "过期时间", "confirmedAt": "确认时间", "periodStart": "周期开始",
         "refundSummary": "退款信息", "refundDetails": "退款明细", "kind": "类别", "page": "分页",
-        "fileName": "文件名", "sizeBytes": "文件大小", "sha256": "SHA-256", "url": "链接", "links": "链接",
+        "fileName": "文件名", "contentType": "文件类型", "attachment": "附件", "sizeBytes": "文件大小", "sha256": "SHA-256", "url": "链接", "links": "链接",
         "what": "内容", "backup": "备份", "model": "模型", "provider": "服务商", "configured": "已配置",
         "message": "说明", "state": "状态", "progress": "进度", "path": "路径", "role": "角色",
         "username": "用户名", "email": "邮箱", "seenAt": "查看时间",
@@ -81,7 +81,7 @@ enum AssistantPreviewFormat {
     static func isInternal(_ key: String) -> Bool {
         let lower = key.lowercased()
         return internalFields.contains(key) || lower.contains("revision") || lower.contains("fingerprint") ||
-            lower.contains("token") || lower == "operationid" || lower == "contractversion"
+            lower.contains("token") || lower.contains("base64") || lower == "operationid" || lower == "contractversion"
     }
 
     static func label(_ key: String) -> String { labels[key] ?? key }

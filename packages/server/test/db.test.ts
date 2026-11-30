@@ -72,12 +72,23 @@ function countRows(table: string): number {
 }
 
 describe('migrations', () => {
+  it('027 preserves confirmed legacy action results with a nullable exact-message association', () => {
+    runMigrations(db, null, MIGRATIONS.filter((migration) => migration.version < 27));
+    db.prepare('INSERT INTO assistant_conversations(id,title,created_at,updated_at) VALUES(?,?,?,?)').run('legacy-chat', '', 1, 1);
+    db.prepare('INSERT INTO assistant_messages(id,conversation_id,role,kind,content_json,created_at) VALUES(?,?,?,?,?,?)').run('legacy-source', 'legacy-chat', 'user', 'text', '{"version":1,"text":"legacy"}', 1);
+    const result = '{"transaction":{"id":"legacy-transaction"}}';
+    db.prepare('INSERT INTO assistant_pending_actions(id,conversation_id,source_message_id,tool_name,arguments_json,preview_json,fingerprint,status,result_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run('legacy-action', 'legacy-chat', 'legacy-source', 'transaction.create', '{}', '{}', 'fingerprint', 'confirmed', result, 1, 1);
+    expect(runMigrations(db, null).applied).toEqual([27]);
+    expect(db.prepare('SELECT status,result_json,result_message_id FROM assistant_pending_actions WHERE id=?').get('legacy-action')).toEqual({ status: 'confirmed', result_json: result, result_message_id: null });
+    expect(runMigrations(db, null).applied).toEqual([]);
+  });
   it('025 preserves old CSV confirmation receipts without inventing a new completion timestamp', () => {
     runMigrations(db, null, MIGRATIONS.filter((migration) => migration.version < 25));
     const result = JSON.stringify({ inserted: 2, skipped: 0, total: 2 });
     db.prepare('INSERT INTO assistant_csv_previews(id,request_id,request_hash,kind,file_hash,fingerprint,preview_json,result_json,expires_at) VALUES(?,?,?,?,?,?,?,?,?)')
       .run('legacy-csv', 'legacy-request', 'request-hash', 'transactions', 'file-hash', 'fingerprint', '{}', result, 1000);
-    expect(runMigrations(db, null).applied).toEqual([25, 26]);
+    expect(runMigrations(db, null).applied).toEqual([25, 26, 27]);
     expect(db.prepare('SELECT result_json,confirmed_at FROM assistant_csv_previews WHERE id=?').get('legacy-csv')).toEqual({ result_json: result, confirmed_at: null });
     expect(runMigrations(db, null).applied).toEqual([]);
   });

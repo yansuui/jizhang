@@ -1,4 +1,6 @@
 /** Bounded provider/tool loop for persisted assistant conversations. */
+import { createHash } from 'node:crypto';
+import { AiTransactionService } from './ai-transaction-service.js';
 import { BILL_ANALYSIS_SCHEMA, normalizeBillRecommendations, type BillRecommendation, type BillAnalysisRow, type BillAnalysisCategory } from './bill-import-analysis.js';
 import { assistantBusinessFingerprint, isBusinessTool } from './assistant-business-tools.js';
 import type { AppConfig } from '../config.js';
@@ -160,6 +162,29 @@ export class AssistantOrchestrator {
       }
     }(this.options.fetchImpl);
     const context = buildAssistantContext({ ...this.options, provider }).context;
+    if (attachment?.metadata.kind === 'image') {
+      const draft = await new AiTransactionService(this.db, this.config, provider, this.now).draftImage(userText, { contentType: attachment.metadata.contentType, bytes: attachment.bytes });
+      remaining();
+      const args = jsonObject({ type: draft.type, amountCents: draft.amountCents, categoryId: draft.categoryId, accountId: draft.accountId, date: draft.date, note: draft.note, tags: draft.tags });
+      const prepared = draft.missing.length === 0
+        ? await this.registry.prepare(context, 'transaction.create', args)
+        : {
+          toolName: 'transaction.create' as const, operation: 'create', summary: '图片账单草案需要补充信息，请修改并核对后确认。',
+          arguments: args, values: args, affected: { count: 1 }, warnings: ['图片识别仅供核对，缺失字段必须由你补充。'],
+          preview: args, fingerprint: createHash('sha256').update(JSON.stringify({ args, imageSha256: attachment.metadata.sha256 })).digest('hex'),
+        };
+      remaining();
+      const preview = jsonObject({ ...prepared.preview, missing: draft.missing, confidence: draft.confidence, reason: draft.reason });
+      const pending = this.db.transaction(() => {
+        // Image bytes are no longer needed: confirmation/revision operates on the reviewed draft.
+        const action = this.conversations.createPendingAction({ conversationId, sourceMessageId: userMessageId, toolName: 'transaction.create', arguments: prepared.arguments, preview, fingerprint: prepared.fingerprint });
+        this.conversations.appendMessage({ conversationId, role: 'assistant', kind: 'tool-card', content: { version: 1, text: prepared.summary,
+          card: { version: 1, actionId: action.id, toolName: 'transaction.create', operation: prepared.operation, summary: prepared.summary,
+            writes: true, affected: prepared.affected, values: prepared.values, warnings: [...prepared.warnings, '请核对图片识别结果，确认后才会记账。'], fingerprint: prepared.fingerprint, status: 'pending', preview, attachment: attachment.metadata } } });
+        return action;
+      })();
+      return { messages: this.conversations.messages(conversationId), pendingActionId: pending.id };
+    }
     if (attachment !== undefined) {
       const prepared = await this.registry.prepare({ ...this.context, attachmentBytes: attachment.bytes, attachment: attachment.metadata }, 'platform-import.prepare', {
         source: attachment.metadata.source,
@@ -342,6 +367,7 @@ export class AssistantOrchestrator {
     const pending = this.conversations.pending(actionId);
     if (pending.conversationId !== conversationId) throw new AssistantActionStaleError();
     if (pending.status !== 'pending') throw new AssistantActionStaleError();
+    if (pending.toolName === 'transaction.create' && Array.isArray(pending.preview['missing']) && pending.preview['missing'].length > 0) throw new AssistantValidationError('图片账单信息不完整，请先修改草案并补齐缺失字段。');
     if (pending.attachment !== null) {
       if (attachmentBytes === undefined) throw new AssistantActionStaleError('附件预览已失效，请重新附加原文件。');
       const { createHash } = await import('node:crypto');
@@ -389,17 +415,13 @@ export class AssistantOrchestrator {
     const initial = this.conversations.pending(actionId);
     if (initial.conversationId !== conversationId) throw new AssistantActionStaleError();
     if (initial.status === 'confirmed') {
-      const existing = this.conversations.messages(conversationId).filter((message) => message.content.result?.toolName === initial.toolName).at(-1);
-      if (existing === undefined) throw new AssistantActionStaleError();
-      return { action: initial, message: existing };
+      return { action: initial, message: this.conversations.confirmedResult(initial) };
     }
     const ready = await this.prepareConfirmation(conversationId, actionId, attachmentBytes, edits);
     const commit = this.db.transaction(() => {
       const current = this.conversations.pending(actionId);
       if (current.status === 'confirmed') {
-        const existing = this.conversations.messages(conversationId).filter((message) => message.content.result?.toolName === current.toolName).at(-1);
-        if (existing === undefined) throw new AssistantActionStaleError();
-        return { action: current, message: existing };
+        return { action: current, message: this.conversations.confirmedResult(current) };
       }
       if (current.status !== 'pending') throw new AssistantActionStaleError();
       const result = this.registry.confirmInTransaction(ready.context, current.toolName, ready.arguments, ready.attachmentBytes);
@@ -411,9 +433,9 @@ export class AssistantOrchestrator {
         conversationId,
         role: 'assistant',
         kind: 'result',
-        content: { version: 1, text: result.summary, result: { version: 1, toolName: result.toolName, summary: result.summary, data } },
+        content: { version: 1, text: result.summary, result: { version: 1, actionId, toolName: result.toolName, summary: result.summary, data } },
       });
-      return { action, message };
+      return { action: this.conversations.associateResultMessage(action.id, message.id), message };
     });
     return commit();
   }

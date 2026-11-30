@@ -40,6 +40,7 @@ import { MIGRATION_023_ASSISTANT_TRACE } from './migrations/023-assistant-trace.
 import { MIGRATION_024_ASSISTANT_WORKSPACE } from './migrations/024-assistant-workspace.js';
 import { MIGRATION_025_NATIVE_COMPLETION_RECEIPTS } from './migrations/025-native-completion-receipts.js';
 import { MIGRATION_026_INCOME_ALLOCATIONS } from './migrations/026-income-allocations.js';
+import { MIGRATION_027_ASSISTANT_ACTION_RESULTS } from './migrations/027-assistant-action-results.js';
 
 export interface Migration {
   readonly version: number;
@@ -85,6 +86,7 @@ export const MIGRATIONS: readonly Migration[] = [
   // 26 lets a non-salary income join the four-purpose split without becoming a salary record.
   // Deliberately no backfill: an unconfirmed income stays unresolved instead of being guessed.
   { version: 26, name: 'income-allocations', sql: MIGRATION_026_INCOME_ALLOCATIONS },
+  { version: 27, name: 'assistant-action-results', sql: MIGRATION_027_ASSISTANT_ACTION_RESULTS },
 ];
 
 interface AppliedRow {

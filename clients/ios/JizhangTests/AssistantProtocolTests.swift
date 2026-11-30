@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import Jizhang
 
 final class AssistantProtocolTests: XCTestCase {
@@ -151,6 +152,93 @@ final class AssistantProtocolTests: XCTestCase {
         let question = AssistantClarification(id: "q", selection: "single", question: "选哪个？",
             options: [.init(id: "a", label: "甲"), .init(id: "a", label: "乙")], allowFreeText: true)
         XCTAssertFalse(question.isValid)
+    }
+
+    @MainActor
+    func testImagePreparationNormalizesToBoundedJPEGAndSafeExtension() throws {
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
+            UIColor.red.setFill(); context.cgContext.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let image = try AssistantImageFile.prepare(data: XCTUnwrap(source.pngData()), name: "folder/receipt.heic")
+        XCTAssertEqual(image.name, "folder-receipt.jpg")
+        XCTAssertEqual(image.contentType, "image/jpeg")
+        XCTAssertEqual(Array(image.data.prefix(2)), [0xFF, 0xD8])
+        XCTAssertLessThanOrEqual(image.data.count, 5 * 1_024 * 1_024)
+        let decoded = try XCTUnwrap(UIImage(data: image.data))
+        XCTAssertEqual(decoded.imageOrientation, .up)
+    }
+
+    func testImagePreparationRejectsUnreadableOrOversizedInput() {
+        XCTAssertThrowsError(try AssistantImageFile.prepare(data: Data()))
+        XCTAssertThrowsError(try AssistantImageFile.prepare(data: Data("not-an-image".utf8)))
+        XCTAssertThrowsError(try AssistantImageFile.prepare(data: Data(repeating: 0, count: 20 * 1_024 * 1_024 + 1)))
+    }
+
+    func testImageSubmissionUsesExactMessageWireFields() throws {
+        let bytes = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let image = AssistantImageFile(name: "receipt.jpg", data: bytes, contentType: "image/jpeg")
+        let submission = AssistantImageSubmission(file: image, text: "请先给我核对草案")
+        let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(submission.body))
+        XCTAssertEqual(Set(body.objectValue?.keys.map { $0 } ?? []), ["clientRequestId", "text", "attachment"])
+        XCTAssertEqual(body["clientRequestId"].stringValue, submission.requestID)
+        XCTAssertFalse(submission.requestID.isEmpty)
+        XCTAssertEqual(body["text"].stringValue, "请先给我核对草案")
+        let attachment = body["attachment"]
+        XCTAssertEqual(Set(attachment.objectValue?.keys.map { $0 } ?? []), ["kind", "fileName", "contentType", "fileBase64"])
+        XCTAssertEqual(attachment["kind"].stringValue, "image")
+        XCTAssertEqual(attachment["fileName"].stringValue, "receipt.jpg")
+        XCTAssertEqual(attachment["contentType"].stringValue, "image/jpeg")
+        XCTAssertEqual(attachment["fileBase64"].stringValue.flatMap { Data(base64Encoded: $0) }, bytes)
+        XCTAssertEqual(submission.body, body, "Reading the body again must keep the request identity and bytes")
+    }
+
+    func testBillSubmissionKeepsLegacyAttachmentWireFields() {
+        let file = AssistantBillFile(name: "bills.csv", data: Data("fixture".utf8))
+        let body = AssistantFileSubmission(file: file, text: "预览账单").body
+        XCTAssertEqual(Set(body["attachment"].objectValue?.keys.map { $0 } ?? []), ["source", "fileName", "fileBase64"])
+        XCTAssertEqual(body["attachment"]["source"].stringValue, "auto")
+        XCTAssertEqual(body["attachment"]["fileBase64"].stringValue, file.data.base64EncodedString())
+    }
+
+    func testPendingImageLocksComposerAndHasSpecificStatus() {
+        var thread = AssistantThread()
+        thread.pendingImageSubmission = AssistantImageSubmission(
+            file: AssistantImageFile(name: "receipt.jpg", data: Data([1]), contentType: "image/jpeg"), text: "核对")
+        XCTAssertTrue(thread.composerLocked)
+        XCTAssertEqual(thread.statusLabel, "图片上传结果待核对")
+        thread.sending = true
+        XCTAssertEqual(thread.statusLabel, "正在上传图片")
+        thread.pendingImageSubmission = nil
+        XCTAssertEqual(thread.statusLabel, "正在发送")
+    }
+
+    func testImageAttachmentMetadataDoesNotExposePayload() throws {
+        let value: JSONValue = .object(["kind": .string("image"), "fileName": .string("receipt.jpg"),
+            "contentType": .string("image/jpeg"), "sizeBytes": .integer(2_048), "fileBase64": .string("private-payload")])
+        let attachment = try XCTUnwrap(AssistantImageAttachment.from(value))
+        XCTAssertEqual(attachment.fileName, "receipt.jpg")
+        XCTAssertEqual(attachment.sizeBytes, 2_048)
+        XCTAssertTrue(attachment.summary.contains("JPEG"))
+        XCTAssertFalse(attachment.summary.contains("private-payload"))
+        XCTAssertNil(AssistantImageAttachment.from(.object(["fileName": .string("bills.csv"), "source": .string("auto")])))
+        let item = AssistantMessage(id: "image-card", conversationId: "a", role: "assistant", kind: "tool-card",
+            content: AssistantMessageContent(card: .object(["attachment": value])), createdAt: 1)
+        XCTAssertEqual(item.imageAttachment, attachment)
+        XCTAssertTrue(item.isVisible)
+    }
+
+    func testDraftRevisionEncodesMissingTypeAndDateFromSchema() throws {
+        let original: JSONValue = .object(["type": .null, "date": .null, "amountCents": .integer(2550)])
+        let schema: JSONValue = .object(["properties": .object([
+            "type": .object(["enum": .array([.string("expense"), .string("income")])]),
+            "date": .object(["type": .array([.string("string"), .string("integer")])]),
+            "amountCents": .object(["type": .integer(0)])
+        ])])
+        let arguments = try AssistantDraftEditing.arguments(original: original, schema: schema,
+            edits: ["type": "expense", "date": "2026-11-29"])
+        XCTAssertEqual(arguments["type"].stringValue, "expense")
+        XCTAssertEqual(arguments["date"].stringValue, "2026-11-29")
+        XCTAssertEqual(arguments["amountCents"].intValue, 2550)
     }
 
     func testPendingSubmissionKeepsExactRequestBodyForExplicitRetry() {
