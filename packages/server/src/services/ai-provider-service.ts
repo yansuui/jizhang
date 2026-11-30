@@ -283,12 +283,19 @@ function requestBody(
       ...(stream ? { stream: true } : {}),
     };
   }
+  if (config.mode === 'anthropic') {
+    return {
+      model: config.model,
+      system: systemPrompt(context),
+      messages: [{ role: 'user', content: context.input }],
+      max_tokens: 8192,
+    };
+  }
   return {
     model: config.model,
     instructions: systemPrompt(context),
     input: context.input,
     text: { format: { type: 'json_object' } },
-    temperature: 0,
   };
 }
 
@@ -305,6 +312,53 @@ function authHeader(
   if (secret === null) throw new AiResponseInvalidError();
   if (config.auth.kind === 'bearer') return { Authorization: `Bearer ${secret}` };
   return { [config.auth.headerName ?? 'X-API-Key']: secret };
+}
+
+function requestHeaders(config: StoredAiProviderConfig, secret: string | null): Record<string, string> {
+  const headers = { ...config.headers, ...authHeader(config, secret) };
+  if (config.mode === 'anthropic' && !hasHeader(headers, 'anthropic-version')) {
+    headers['anthropic-version'] = '2023-06-01';
+  }
+  return headers;
+}
+
+/** Normalize native text blocks, keeping explicit gateway/custom paths untouched. */
+function extractProviderResponse(config: StoredAiProviderConfig, payload: unknown): unknown {
+  const responses = config.mode === 'responses' && config.responsePath === 'output_text';
+  const anthropic = config.mode === 'anthropic' && config.responsePath === 'content[0].text';
+  if (!responses && !anthropic) return extractAiResponsePath(payload, config.responsePath);
+  if (!isRecord(payload)) throw new AiResponseInvalidError();
+  const text: string[] = [];
+  if (responses) {
+    if (payload['status'] !== undefined && payload['status'] !== 'completed') throw new AiResponseInvalidError();
+    // Some compatible gateways return the SDK's convenience property directly.
+    if (payload['output'] === undefined) {
+      if (typeof payload['output_text'] !== 'string' || payload['output_text'].trim() === '') throw new AiResponseInvalidError();
+      return extractAiResponsePath(payload, config.responsePath);
+    }
+    if (!Array.isArray(payload['output'])) throw new AiResponseInvalidError();
+    for (const item of payload['output']) {
+      if (!isRecord(item)) throw new AiResponseInvalidError();
+      if (item['type'] === 'reasoning') continue;
+      if (item['type'] !== 'message' || item['role'] !== 'assistant' || !Array.isArray(item['content']) ||
+          (item['status'] !== undefined && item['status'] !== 'completed')) throw new AiResponseInvalidError();
+      for (const block of item['content']) {
+        if (!isRecord(block) || block['type'] !== 'output_text' || typeof block['text'] !== 'string') throw new AiResponseInvalidError();
+        text.push(block['text']);
+      }
+    }
+  } else {
+    if (!['end_turn', 'stop_sequence'].includes(String(payload['stop_reason'])) || !Array.isArray(payload['content'])) throw new AiResponseInvalidError();
+    for (const block of payload['content']) {
+      if (!isRecord(block)) throw new AiResponseInvalidError();
+      if (block['type'] === 'thinking' || block['type'] === 'redacted_thinking') continue;
+      if (block['type'] !== 'text' || typeof block['text'] !== 'string') throw new AiResponseInvalidError();
+      text.push(block['text']);
+    }
+  }
+  const combined = text.join('');
+  if (combined.trim() === '') throw new AiResponseInvalidError();
+  return extractAiResponsePath({ text: combined }, 'text');
 }
 
 function safeMethod(method: AiHttpMethod): string {
@@ -727,7 +781,8 @@ function modelListingUrl(config: StoredAiProviderConfig): string {
   // Reject encoded separators/templates and non-canonical paths instead of guessing a gateway route.
   const rawPath = config.url.match(/^https?:\/\/[^/?#]+([^?#]*)/i)?.[1] ?? '';
   if (rawPath !== url.pathname || /%|\/\//u.test(rawPath)) return invalid();
-  const terminal = config.mode === 'chat-completions' ? /\/chat\/completions\/?$/u : /\/responses\/?$/u;
+  const terminal = config.mode === 'chat-completions' ? /\/chat\/completions\/?$/u
+    : config.mode === 'anthropic' ? /\/messages\/?$/u : /\/responses\/?$/u;
   if (!terminal.test(url.pathname)) return invalid();
   url.pathname = url.pathname.replace(terminal, '/models');
   return url.toString();
@@ -757,34 +812,54 @@ export class AiProviderService {
     config: StoredAiProviderConfig,
     secret: string | null,
   ): Promise<{ readonly items: readonly { readonly id: string }[] }> {
-    const url = modelListingUrl(config);
-    const headers = { ...config.headers, ...authHeader(config, secret) };
+    let url = modelListingUrl(config);
+    const headers = requestHeaders(config, secret);
     if (!hasHeader(headers, 'accept')) headers['Accept'] = 'application/json';
     const scope = callScope(config, {});
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const models: { readonly id: string }[] = [];
+    const cursors = new Set<string>();
+    let bytes = 0;
+    let rawRows = 0;
     try {
-      const response = await scope.race(this.fetchImpl(url, {
-        method: 'GET', headers, redirect: 'error', signal: scope.controller.signal,
-      }));
-      if (!response.ok || response.redirected || Number(response.headers.get('content-length') ?? 0) > MAX_RESPONSE_BYTES || !response.body) {
-        void response.body?.cancel().catch(() => undefined);
-        throw new AiProviderError();
-      }
-      reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8', { fatal: true });
-      let text = '';
-      let bytes = 0;
       for (;;) {
-        const chunk = await scope.race(reader.read());
-        if (chunk.done) break;
-        bytes += chunk.value.byteLength;
-        if (bytes > MAX_RESPONSE_BYTES) throw new AiProviderError();
-        text += decoder.decode(chunk.value, { stream: true });
+        const response = await scope.race(this.fetchImpl(url, {
+          method: 'GET', headers, redirect: 'error', signal: scope.controller.signal,
+        }));
+        if (!response.ok || response.redirected || Number(response.headers.get('content-length') ?? 0) > MAX_RESPONSE_BYTES || !response.body) {
+          void response.body?.cancel().catch(() => undefined);
+          throw new AiProviderError();
+        }
+        reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8', { fatal: true });
+        let text = '';
+        for (;;) {
+          const chunk = await scope.race(reader.read());
+          if (chunk.done) break;
+          bytes += chunk.value.byteLength;
+          if (bytes > MAX_RESPONSE_BYTES) throw new AiProviderError();
+          text += decoder.decode(chunk.value, { stream: true });
+        }
+        text += decoder.decode();
+        reader.releaseLock();
+        reader = undefined;
+        let payload: unknown;
+        try { payload = JSON.parse(text); } catch { throw invalidModelList(); }
+        const page = normalizeModelList(payload);
+        if (config.mode !== 'anthropic') return page;
+        if (!isRecord(payload) || !Array.isArray(payload['data']) || typeof payload['has_more'] !== 'boolean') throw invalidModelList();
+        rawRows += payload['data'].length;
+        if (rawRows > MAX_MODEL_ROWS) throw invalidModelList();
+        models.push(...page.items);
+        if (!payload['has_more']) return normalizeModelList({ data: models });
+        const cursor = payload['last_id'];
+        if (page.items.length === 0 || rawRows >= MAX_MODEL_ROWS || typeof cursor !== 'string' ||
+            cursor.trim() === '' || cursor.length > MAX_MODEL_ID_CHARS || hasModelControlCharacters(cursor) || cursors.has(cursor)) throw invalidModelList();
+        cursors.add(cursor);
+        const next = new URL(url);
+        next.searchParams.set('after_id', cursor);
+        url = next.toString();
       }
-      text += decoder.decode();
-      let payload: unknown;
-      try { payload = JSON.parse(text); } catch { throw invalidModelList(); }
-      return normalizeModelList(payload);
     } catch (error) {
       if (scope.controller.signal.aborted) throw new AiProviderTimeoutError();
       // Only locally generated errors are passed through; transport errors may contain credentials.
@@ -808,7 +883,7 @@ export class AiProviderService {
   ): Promise<unknown> {
     const url = renderAiStringTemplate(config.url, context);
     const body = requestBody(config, context, false);
-    const headers: Record<string, string> = { ...config.headers, ...authHeader(config, secret) };
+    const headers = requestHeaders(config, secret);
     if (body !== null && !hasHeader(headers, 'content-type')) headers['Content-Type'] = 'application/json';
     if (!hasHeader(headers, 'accept')) headers.Accept = 'application/json';
     const scope = callScope(config, options);
@@ -836,7 +911,7 @@ export class AiProviderService {
       text += decoder.decode();
       let payload: unknown;
       try { payload = JSON.parse(text); } catch { throw new AiResponseInvalidError(); }
-      return extractAiResponsePath(payload, config.responsePath);
+      return extractProviderResponse(config, payload);
     } catch (error) {
       if (scope.controller.signal.aborted) throw new AiProviderTimeoutError();
       if (error instanceof AiResponseInvalidError || error instanceof AiConfigValidationError) throw error;

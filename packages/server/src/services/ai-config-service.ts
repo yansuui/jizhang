@@ -99,7 +99,21 @@ function requireMethod(value: unknown): AiHttpMethod {
 }
 
 function defaultResponsePath(mode: AiProviderMode): string {
-  return mode === 'chat-completions' ? 'choices[0].message.content' : mode === 'responses' ? 'output_text' : '';
+  switch (mode) {
+    case 'chat-completions': return 'choices[0].message.content';
+    case 'responses': return 'output_text';
+    case 'anthropic': return 'content[0].text';
+    case 'custom': return '';
+  }
+}
+
+function defaultAuth(mode: AiProviderMode): StoredAiProviderConfig['auth'] {
+  return mode === 'anthropic' ? { kind: 'header', headerName: 'x-api-key' } : { kind: 'bearer' };
+}
+
+function usesDefaultAuth(config: StoredAiProviderConfig): boolean {
+  const expected = defaultAuth(config.mode);
+  return config.auth.kind === expected.kind && config.auth.headerName?.toLowerCase() === expected.headerName;
 }
 
 function validateUrlTemplate(url: string, mode: AiProviderMode, production: boolean): void {
@@ -182,7 +196,7 @@ function parseAuth(value: unknown, previous: StoredAiProviderConfig | undefined)
   if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(headerName)) {
     throw new AiConfigValidationError('认证请求头名称无效。');
   }
-  if (SECRET_HEADER_NAMES.has(headerName.toLowerCase())) {
+  if (SECRET_HEADER_NAMES.has(headerName.toLowerCase()) && headerName.toLowerCase() !== 'x-api-key') {
     throw new AiConfigValidationError('认证请求头名称不能使用 Cookie 或 Set-Cookie。');
   }
   return { kind: 'header', headerName };
@@ -328,7 +342,10 @@ export class AiConfigService {
     const model = input.model === undefined ? previous?.model ?? '' : requireString(input.model, 'AI 模型', 200);
     const timeoutMs = parseTimeout(input.timeoutMs, previous?.timeoutMs);
     const headers = parseHeaders(input.headers === undefined ? previous?.headers : input.headers);
-    const auth = parseAuth(input.auth, previous);
+    const modeChanged = previous !== undefined && mode !== previous.mode;
+    const auth = input.auth === undefined && (previous === undefined || (modeChanged && usesDefaultAuth(previous)))
+      ? defaultAuth(mode)
+      : parseAuth(input.auth, previous);
     const bodyTemplate =
       input.bodyTemplate === undefined
         ? previous?.bodyTemplate ?? null
@@ -337,14 +354,16 @@ export class AiConfigService {
           : requireString(input.bodyTemplate, '请求体模板', MAX_TEMPLATE_LENGTH);
     const responsePath =
       input.responsePath === undefined
-        ? previous?.responsePath ?? defaultResponsePath(mode)
+        ? modeChanged && previous.responsePath === defaultResponsePath(previous.mode)
+          ? defaultResponsePath(mode)
+          : previous?.responsePath ?? defaultResponsePath(mode)
         : requireString(input.responsePath, '响应字段路径', 200);
 
     if (enabled) {
       validateUrlTemplate(url, mode, this.options.production);
       if (model === '') throw new AiConfigValidationError('启用 AI 时必须填写模型名称。');
       if (mode !== 'custom' && method !== 'POST') {
-        throw new AiConfigValidationError('OpenAI-compatible 和 Responses 模式必须使用 POST。');
+        throw new AiConfigValidationError('Chat Completions、Responses 和 Anthropic 模式必须使用 POST。');
       }
       if (mode === 'custom' && bodyTemplate === null && method !== 'GET') {
         throw new AiConfigValidationError('自定义模式需要填写 JSON 请求体模板。');

@@ -4,7 +4,7 @@ import type { CycleConfig } from '@jizhang/shared';
 
 export const AI_PROVIDER_SETTING_KEY = 'ai.provider.v1';
 
-export const AI_PROVIDER_MODES = ['chat-completions', 'responses', 'custom'] as const;
+export const AI_PROVIDER_MODES = ['chat-completions', 'responses', 'anthropic', 'custom'] as const;
 export type AiProviderMode = (typeof AI_PROVIDER_MODES)[number];
 
 export const AI_HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH'] as const;

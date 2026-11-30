@@ -64,6 +64,15 @@ struct ProviderSettingsView: View {
 
     private func connectionSection(_ saved: ProviderConfiguration) -> some View {
         Section {
+            Picker("接口协议", selection: $store.draft.mode) {
+                Text("OpenAI Chat Completions").tag("chat-completions")
+                Text("OpenAI Responses").tag("responses")
+                Text("Anthropic Messages").tag("anthropic")
+                Text("自定义").tag("custom")
+            }
+            .onChange(of: store.draft.mode) { old, _ in
+                store.draft.applyModeDefaults(from: old)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 Label("服务地址", systemImage: "network").font(.subheadline.weight(.medium))
                 TextField("https://api.example.com", text: $store.draft.url)
@@ -115,7 +124,9 @@ struct ProviderSettingsView: View {
                 }
             }
         } header: { Text("连接设置") } footer: {
-            Text(store.draft.mode == "custom" ? "自定义接口请手动填写模型名称。" : "支持常用兼容接口。可直接输入模型，或从接口获取后选择。")
+            Text(store.draft.mode == "custom" ? "自定义接口请手动填写模型名称。" :
+                 store.draft.mode == "anthropic" ? "Anthropic Messages 地址通常以 /v1/messages 结尾，默认使用 x-api-key 认证；也可填写兼容中转地址。" :
+                 "支持 OpenAI 及兼容接口。可直接输入模型，或从接口获取后选择。")
         }
         .disabled(store.busy)
         .onChange(of: store.draft.secret) { _, value in if !value.isEmpty && store.draft.clearSecret { store.draft.clearSecret = false } }
@@ -131,14 +142,6 @@ struct ProviderSettingsView: View {
         Section {
             DisclosureGroup(isExpanded: $advanced) {
                 Toggle("启用 AI", isOn: $store.draft.enabled).tint(AppTheme.accent)
-                Picker("接口协议", selection: $store.draft.mode) {
-                    Text("Chat Completions").tag("chat-completions")
-                    Text("Responses").tag("responses")
-                    Text("自定义").tag("custom")
-                }
-                .onChange(of: store.draft.mode) { old, new in
-                    store.draft.applyModeDefaults(from: old)
-                }
                 Picker("认证方式", selection: $store.draft.authKind) {
                     Text("Bearer Token").tag("bearer")
                     Text("自定义请求头").tag("header")

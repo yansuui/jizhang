@@ -614,6 +614,8 @@
 
 ### 6.2 Provider 设置（A038–A062）
 
+**2026-11-30 AI 协议局部源码复核（A040/A051/A052/A060/A100）：** 本轮只新增服务端与 iOS 的 Anthropic Messages 接入及 OpenAI Responses 原始 HTTP 文本解析，Android Kotlin 源码未改。服务端 `mode: anthropic` 使用加密 `x-api-key`、版本头、`/v1/messages` 与缓冲回复；`/ai/models` 可同源推导 `/models` 并有界读取 Anthropic 分页。Android 协议按钮仍只有 Chat/Responses/custom，未新增 Anthropic 默认地址、认证或响应路径入口；即使能读到其他端保存的字符串模式，也不能视为已完整适配。既有 Responses 的 `output_text` 路径在配套服务端可读取原始 `output` 文本块；不再固定发送 temperature。API 路径、密钥空值保留与手动保存/测试不变。本轮仅复核上述条目和相关 API/缺口/日志，不推进其他日期、历史数量或设备验收状态。
+
 模型拉取/选择及设置页布局重构专项源码核对：2026-10-26，仅本节受影响项及对应API/日志；布局重构不改后端合同，本地测试不等于真机或真实服务商已验证。
 
 | ID | 选项 / 行为 | 证据文件:行 |
@@ -640,7 +642,7 @@
 | A057 | 采用 Ardot 规范极简重构：首屏聚合 New API / OpenAI 兼容中转站三要素（Base URL 智能补全、API Key 密码眼显隐、常用模型快捷填入），高级配置项折叠收拢；保留手填任意模型与 URL |[ProviderSettings.kt](app/src/main/java/com/yansuu1/jizhang/ui/ProviderSettings.kt)、[ProviderSettingsHelper.kt](app/src/main/java/com/yansuu1/jizhang/ui/ProviderSettingsHelper.kt)|
 | A058 | 当前 bodyTemplate 读取限制：后端非 custom 模式摘要返回 null；Android 不把不可读字段当清空，未编辑时省略保存该字段 |[ProviderSettings.kt](app/src/main/java/com/yansuu1/jizhang/ui/ProviderSettings.kt)、547–549；[ai-config-service.ts](../../packages/server/src/services/ai-config-service.ts)|
 | A059 | 保存后 local 草稿作为 savedDraft；密钥保存在 Compose 普通内存，不写 rememberSaveable；没有离开页面未保存确认 |[ProviderSettings.kt](app/src/main/java/com/yansuu1/jizhang/ui/ProviderSettings.kt)；文件未使用 BackHandler|
-| A060 | 服务端启用配置要求有效 URL/非空 model；首次可关闭AI后保存地址/密钥及空model，再拉取/选择/启用保存；列表支持标准chat-completions/responses末尾路径同源推导/models，custom不支持；列表最多2000原始项/2MiB、ID最长200字符、去重不截断，超时沿用配置且无重试；生产 HTTPS、禁止 URL 用户密码；custom 非 GET 需要 JSON 模板，custom 需要响应路径 |[ai-config-service.ts](../../packages/server/src/services/ai-config-service.ts)|
+| A060 | 服务端启用配置要求有效 URL/非空 model；首次可关闭AI后保存地址/密钥及空model，再拉取/选择/启用保存；列表支持标准chat-completions/responses末尾路径同源推导/models；2026-11-30服务端另支持anthropic的/messages与有界分页，Android无该协议选择入口；custom不支持；列表最多2000原始项/2MiB、ID最长200字符、去重不截断，超时沿用配置且无重试；生产 HTTPS、禁止 URL 用户密码；custom 非 GET 需要 JSON 模板，custom 需要响应路径 |[ai-config-service.ts](../../packages/server/src/services/ai-config-service.ts)|
 | A061 | 服务端 AES-256-GCM 保存密钥，随机 12 字节 IV；环境密钥为 64 hex=32 字节；保存/使用密钥需要环境密钥，环境密钥不存数据库 |[ai-crypto.ts](../../packages/server/src/services/ai-crypto.ts)；[ai-config-service.ts](../../packages/server/src/services/ai-config-service.ts)|
 | A062 | server config summary 还有 configured/encryptionKeyConfigured/updatedAt；Android provider 页面未展示 encryptionKeyConfigured 与更新时间，只使用 hasSecret 及表单字段 |[ai-config-service.ts](../../packages/server/src/services/ai-config-service.ts)；[ProviderSettings.kt](app/src/main/java/com/yansuu1/jizhang/ui/ProviderSettings.kt)|
 
@@ -715,7 +717,7 @@
 | A097 | 附件正文永不持久化；对话/消息/pending 卡持久化；归档为 archived=1，pending -> expired |[assistant.ts](../../packages/server/src/routes/assistant.ts):首行；[assistant-conversation-service.ts](../../packages/server/src/services/assistant-conversation-service.ts)|
 | A098 | 确认路由、registry与严格导入服务共同限制显式非空1–100行及最多100覆盖；超限拒绝而非静默截断；只能选择前200预览行；未知执行结果须刷新核对。 |[assistant.ts](../../packages/server/src/routes/assistant.ts)；[assistant-tool-registry.ts](../../packages/server/src/services/assistant-tool-registry.ts)|
 | A099 | Provider 自定义模板支持有限变量和点/数组下标响应路径；不运行 JS/任意代码；拒绝重定向、2 MiB 响应大小限制 |[ai-provider-service.ts](../../packages/server/src/services/ai-provider-service.ts)|
-| A100 | Chat 模式固定 JSON object + temperature 0，Responses 模式固定 JSON object + temperature 0；测试只是成功调用并提取响应，并不验证正常记账完整草稿或所有工具 |[ai-provider-service.ts](../../packages/server/src/services/ai-provider-service.ts)；[ai-transaction-service.ts](../../packages/server/src/services/ai-transaction-service.ts)|
+| A100 | Chat 模式固定 JSON object + temperature 0；2026-11-30 服务端复核：Responses 保留 JSON object，省略 temperature 以兼容不同模型，支持原始 output 文本块和网关 output_text；Anthropic 为服务端/iOS 新能力，发送 system/messages/max_tokens 并缓冲提取文本，不代表 Android 新增协议选择入口。测试只是成功调用并提取响应，并不验证正常记账完整草稿或所有工具 |[ai-provider-service.ts](../../packages/server/src/services/ai-provider-service.ts)；[ai-transaction-service.ts](../../packages/server/src/services/ai-transaction-service.ts)|
 | A101 | 疑似重复行 → 对比现有账单：来源日期/整数分金额/类型/独立退款/账户/来源分类/审核分类/完整来源及审核备注，单号/状态/交易对方按可用事实显示；服务端当前候选完整备注/历史账户分类名称/退款身份；同平台账户、服务端本地同日同类型同金额是线索而非证明。支持历史单文件行与多文件融合批次行对比。 |[AssistantImportWorkspace.kt](app/src/main/java/com/yansuu1/jizhang/ui/feature/assistant/AssistantImportWorkspace.kt)；[AssistantBatchImportWorkspace.kt](app/src/main/java/com/yansuu1/jizhang/ui/feature/assistant/AssistantBatchImportWorkspace.kt)；[assistant-import-comparison-service.ts](../../packages/server/src/services/assistant-import-comparison-service.ts)|
 | A102 | 对比候选按ID分页（手机20/页，服务端limit 1–50）和总数/读取时间展示；加载、空结果、刷新/失败重试、下一页；打开/关闭不改选择，显式保留/排除只改来源ID，遵守有效未导入（正金额且未入账）/忙碌/未知结果/100行上限；父列表保持挂载，action+row及请求代次隔离晚响应；已关闭操作关闭对比；当前有效对比请求401返回登录，失效请求不触发导航；整数事实拒绝小数/溢出而非截断。 |[AssistantDuplicateState.kt](app/src/main/java/com/yansuu1/jizhang/ui/feature/assistant/AssistantDuplicateState.kt)；[AssistantImportWorkspace.kt](app/src/main/java/com/yansuu1/jizhang/ui/feature/assistant/AssistantImportWorkspace.kt)|
 | A103 | 鉴权GET按conversation/action/前200显示row解析存储事实；取消/替换/归档操作不可读取；候选读不调用AI、不写账本。旧卡缺对比账户等事实要求重上传，候选变化不是确认快照；最终摘要/指纹/原件/事务/幂等保护不放宽，稳定ID硬去重保持。 |[assistant.ts](../../packages/server/src/routes/assistant.ts)；[portability-service.ts](../../packages/server/src/services/portability-service.ts)|
@@ -970,6 +972,7 @@
 | 物品没有 | 会计折旧参数、多照片、批量照片、独立物品回收站、终态独立编辑售价/结束日期/出售关联；抠图不会识别物品资料 |
 | AI无独立界面 | /ai/transaction-draft（无直接调用）、完整月评、整理运行历史/审计历史列表、工具目录catalog界面；智能整理旧账已有 A105/A106 专用工作区，但无历史运行列表、无跨页面撤销入口 |
 | AI工具与原生UI边界 | 周期规则、转账修改/删除、canonical工资、物品及周期日已具服务端工具（A107–A116），通用确认可提交但不等于Android专用页面/完整结果展示；旧模板/预算分配工具已退役。密码/密钥/原文件仍不作为通用模型参数；工作区可返回受信任照片/抠图、凭据、导入导出等原生入口，Android 聊天未处理，不能宣称已获得 iOS 工作区。在线备份恢复/整库下载仍不存在。 |
+| AI协议选择缺口 | 2026-11-30服务端/iOS已支持Anthropic Messages；Android仍仅Chat/Responses/custom按钮，未实现Anthropic的默认路径/认证/模式说明。Responses原始output解析由配套服务端完成；本轮没有Android编译、真机或真实模型验收。 |
 | AI工作区与每日提醒 | 新分页选择、草案字段修改/替代、确认后续接、只读日复盘和原生入口协议为服务端/iOS 能力；Android 未协商或接入。Android 没有本轮每日记账/复盘本地通知，旧周期账单生成也不是通知服务。 |
 | AI交互没有 | 纯文本流式文字与停止已源码接入（设备未验），附件仍无流式/取消；归档恢复/单条消息删除/旧消息编辑/重命名、通用PDF/照片/音频多模态分析 |
 | 平台边界 | Android APK目标含鸿蒙4待实测；本文不等同HarmonyOS5/6原生端交付；仓库Web工程已退役，生产部署状态须单独验证 |
@@ -997,7 +1000,7 @@
 | POST | `/api/v1/ai/organization-preview` | 间接工具，无完整独立UI；AI设置/独立AI | [ai.ts](../../packages/server/src/routes/ai.ts) |
 | POST | `/api/v1/ai/organization-apply` | 间接工具，无完整独立UI；AI设置/独立AI | [ai.ts](../../packages/server/src/routes/ai.ts) |
 | POST | `/api/v1/ai/organization-undo` | 间接工具，无完整独立UI；AI设置/独立AI | [ai.ts](../../packages/server/src/routes/ai.ts) |
-| POST | `/api/v1/ai/models` | 直接UI；A041已保存连接模型列表（无自动推理/保存） | [ai.ts](../../packages/server/src/routes/ai.ts) |
+| POST | `/api/v1/ai/models` | 直接UI；A041已保存连接模型列表（无自动推理/保存）；2026-11-30服务端增加Anthropic元数据分页，Android未新增协议入口 | [ai.ts](../../packages/server/src/routes/ai.ts) |
 | POST | `/api/v1/ai/organization-runs` | 直接UI；A105 智能整理旧账开始分析（支持 background/clientRequestId） | [ai.ts](../../packages/server/src/routes/ai.ts) |
 | GET | `/api/v1/ai/organization-runs/:id` | 直接UI；A105 分析状态与进度事件读取 | [ai.ts](../../packages/server/src/routes/ai.ts) |
 | POST | `/api/v1/ai/organization-runs/:id/resume` | 直接UI；A105 超时后显式继续安全断点 | [ai.ts](../../packages/server/src/routes/ai.ts) |

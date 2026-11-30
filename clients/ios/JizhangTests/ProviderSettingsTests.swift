@@ -107,6 +107,57 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertEqual(draft.responsePath, "my.custom.path")
     }
 
+    func testAnthropicRootAndVersionPathsPreserveQueriesAndTemplates() throws {
+        XCTAssertEqual(try ProviderDraft.normalizedURL("https://api.anthropic.com", mode: "anthropic"), "https://api.anthropic.com/v1/messages")
+        XCTAssertEqual(try ProviderDraft.normalizedURL("https://example.com/gateway/v1/?route={{model}}", mode: "anthropic"), "https://example.com/gateway/v1/messages?route={{model}}")
+        XCTAssertEqual(try ProviderDraft.normalizedURL("https://example.com/custom?x=1", mode: "anthropic"), "https://example.com/custom?x=1")
+    }
+
+    func testAnthropicModeChangesRecognizedDefaultsAndKeepsTheStoredSecret() throws {
+        let saved = try configuration()
+        var draft = ProviderDraft(saved)
+        draft.mode = "anthropic"; draft.applyModeDefaults(from: "chat-completions")
+        XCTAssertEqual(draft.url, "https://example.com/gateway/v1/messages?route=one")
+        XCTAssertEqual(draft.responsePath, "content[0].text")
+        XCTAssertEqual(draft.authKind, "header")
+        XCTAssertEqual(draft.headerName, "x-api-key")
+        let body = try draft.payload(saved: saved)
+        XCTAssertEqual(body["mode"].stringValue, "anthropic")
+        XCTAssertEqual(body["auth"]["headerName"].stringValue, "x-api-key")
+        XCTAssertNil(body.objectValue?["secret"])
+        XCTAssertNil(body.objectValue?["bodyTemplate"])
+        XCTAssertNil(body.objectValue?["headers"])
+        draft.mode = "responses"; draft.applyModeDefaults(from: "anthropic")
+        XCTAssertEqual(draft.url, "https://example.com/gateway/v1/responses?route=one")
+        XCTAssertEqual(draft.responsePath, "output_text")
+        XCTAssertEqual(draft.authKind, "bearer")
+        XCTAssertTrue(draft.headerName.isEmpty)
+    }
+
+    func testProtocolSwitchPreservesExplicitGatewayAndAuthenticationOverrides() throws {
+        var draft = ProviderDraft(try configuration())
+        draft.url = "https://example.com/inference?route=one"
+        draft.responsePath = "gateway.answer"
+        draft.authKind = "header"; draft.headerName = "x-gateway-token"
+        draft.mode = "anthropic"; draft.applyModeDefaults(from: "chat-completions")
+        XCTAssertEqual(draft.url, "https://example.com/inference?route=one")
+        XCTAssertEqual(draft.responsePath, "gateway.answer")
+        XCTAssertEqual(draft.headerName, "x-gateway-token")
+        draft.mode = "responses"; draft.applyModeDefaults(from: "anthropic")
+        XCTAssertEqual(draft.authKind, "header")
+        XCTAssertEqual(draft.headerName, "x-gateway-token")
+    }
+
+    func testAnthropicSwitchRecognizesTrailingSlashAndCaseInsensitiveKeyHeader() throws {
+        var draft = ProviderDraft(try configuration())
+        draft.mode = "anthropic"; draft.url = "https://example.com/proxy/v1/messages/?route=one"
+        draft.authKind = "header"; draft.headerName = "X-API-Key"; draft.responsePath = "content[0].text"
+        draft.mode = "chat-completions"; draft.applyModeDefaults(from: "anthropic")
+        XCTAssertEqual(draft.url, "https://example.com/proxy/v1/chat/completions?route=one")
+        XCTAssertEqual(draft.authKind, "bearer")
+        XCTAssertEqual(draft.responsePath, "choices[0].message.content")
+    }
+
     func testExistingMillisecondTimeoutIsPreservedUntilEdited() throws {
         let saved = try configuration(timeout: 20_500)
         var draft = ProviderDraft(saved)

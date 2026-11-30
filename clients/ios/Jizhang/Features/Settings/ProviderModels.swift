@@ -72,6 +72,23 @@ struct ProviderDraft: Equatable {
         return NSDecimalNumber(value: milliseconds).dividing(by: NSDecimalNumber(value: 1_000)).stringValue
     }
 
+    private static func endpointSuffix(for mode: String) -> String {
+        switch mode {
+        case "responses": return "responses"
+        case "anthropic": return "messages"
+        default: return "chat/completions"
+        }
+    }
+
+    private static func defaultResponsePath(for mode: String) -> String {
+        switch mode {
+        case "responses": return "output_text"
+        case "anthropic": return "content[0].text"
+        case "custom": return ""
+        default: return "choices[0].message.content"
+        }
+    }
+
     static func normalizedURL(_ value: String, mode: String) throws -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let sample = trimmed.replacingOccurrences(of: #"\{\{([A-Za-z][A-Za-z0-9_]*)\}\}"#,
@@ -84,7 +101,7 @@ struct ProviderDraft: Equatable {
         // variables. Validate a substituted sample but retain the original template text.
         guard mode != "custom" else { return trimmed }
         let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let suffix = mode == "responses" ? "responses" : "chat/completions"
+        let suffix = endpointSuffix(for: mode)
         let addition: String
         if path.isEmpty { addition = "/v1/" + suffix }
         else if path.lowercased().hasSuffix("/v1") || path.lowercased() == "v1" { addition = "/" + suffix }
@@ -103,17 +120,23 @@ struct ProviderDraft: Equatable {
 
     mutating func applyModeDefaults(from old: String) {
         guard mode != old else { return }
-        let oldPath = old == "responses" ? "output_text" : "choices[0].message.content"
-        if responsePath == oldPath {
-            responsePath = mode == "responses" ? "output_text" : (mode == "custom" ? "" : "choices[0].message.content")
+        if responsePath == Self.defaultResponsePath(for: old) {
+            responsePath = Self.defaultResponsePath(for: mode)
         }
         if mode != "custom" { method = "POST" }
         if old != "custom", mode != "custom" {
-            let oldSuffix = old == "responses" ? "/responses" : "/chat/completions"
+            let standardAuth = old == "anthropic"
+                ? authKind == "header" && headerName.lowercased() == "x-api-key"
+                : authKind == "bearer" && headerName.isEmpty
+            if standardAuth {
+                authKind = mode == "anthropic" ? "header" : "bearer"
+                headerName = mode == "anthropic" ? "x-api-key" : ""
+            }
+            let oldSuffix = "/" + Self.endpointSuffix(for: old)
             let queryIndex = url.firstIndex(of: "?") ?? url.endIndex
-            let base = String(url[..<queryIndex])
+            let base = String(url[..<queryIndex]).replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
             if base.hasSuffix(oldSuffix) {
-                url = String(base.dropLast(oldSuffix.count)) + (mode == "responses" ? "/responses" : "/chat/completions") + String(url[queryIndex...])
+                url = String(base.dropLast(oldSuffix.count)) + "/" + Self.endpointSuffix(for: mode) + String(url[queryIndex...])
             }
         }
     }

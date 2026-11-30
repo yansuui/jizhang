@@ -32,7 +32,21 @@
 
 ### 3. Contracts
 
-- Provider modes are `chat-completions`, `responses`, and `custom`.
+- Provider modes are `chat-completions`, `responses`, `anthropic`, and `custom`.
+- Anthropic Messages uses POST `/v1/messages`, the shared feature-specific system prompt,
+  a user message and `max_tokens: 8192`. Default auth is the encrypted `x-api-key` slot;
+  plaintext API keys remain forbidden in extra headers. The default version header is
+  `anthropic-version: 2023-06-01`; an explicit non-secret version override is preserved.
+  Native `content[0].text` extraction collects text blocks, skips thinking blocks and
+  rejects non-final/refused/tool-use/truncated replies. This mode is buffered.
+- Responses retains the saved `output_text` path as its built-in extraction contract,
+  normalizing raw `output[].content[]` text after reasoning items; gateway top-level
+  `output_text` still works when raw output is absent. Failed/incomplete/refused/empty
+  replies fail safely. Do not force `temperature` for Responses or Anthropic, because
+  parameter support differs across models. Explicit nondefault response paths retain
+  the existing gateway/custom extraction semantics.
+- When changing mode, update only recognized default auth/response paths if the caller
+  omits them. Preserve explicit overrides, templates, headers and encrypted secrets.
 - Custom templates may reference only `input`, `categories`, `accounts`, `model`, `today`,
   `responseSchema`, and the feature-scoped aggregate `facts` value; JavaScript, eval, JSONPath
   expressions, and `secret` references are forbidden.
@@ -66,8 +80,8 @@ HTTPS; local HTTP is for non-production development.
 ### Model discovery (2026-10-26)
 
 - Explicit authenticated CSRF-protected POST; no scheduled fetch or inference. Disabled saved configs may list models so initial setup can save URL/secret without a model. Existing inference still requires enabled config.
-- Revalidate disabled saved destinations: production HTTPS, no userinfo/fragments/templates or encoded/noncanonical paths. Only mode-matching terminal `/chat/completions` or `/responses` maps to same-prefix `/models`, preserving origin/query. Custom or unknown routes reject `AI_CONFIG_INVALID`; do not guess unrelated endpoints.
-- Reuse saved auth/decrypted credential server-side. GET without body, no redirects/retries, configured deadline including body reads, 2 MiB cap. OpenAI `{data:[{id}]}` only, at most 2000 raw rows. IDs trimmed/nonempty/max 200 UTF-16 units/control-free; deduplicate in source order. Invalid/over-cap lists reject, not truncate; empty list succeeds. Return IDs only.
+- Revalidate disabled saved destinations: production HTTPS, no userinfo/fragments/templates or encoded/noncanonical paths. Only mode-matching terminal `/chat/completions`, `/responses` or Anthropic `/messages` maps to same-prefix `/models`, preserving origin/query. Custom or unknown routes reject `AI_CONFIG_INVALID`; do not guess unrelated endpoints.
+- Reuse saved auth/decrypted credential server-side. GET without body, no redirects/retries, configured deadline including body reads, 2 MiB cap. Parse `{data:[{id}]}`, at most 2000 raw rows. Anthropic also supplies its version header and follows `has_more`/`last_id` using same-origin `after_id` pagination, with the deadline/byte/raw-row caps shared across all pages; missing/repeated cursors and incomplete lists reject without publishing partial results. IDs trimmed/nonempty/max 200 UTF-16 units/control-free; deduplicate in source order. Invalid/over-cap lists reject, not truncate; empty list succeeds. Return IDs only.
 - Fixed safe errors; never echo upstream error bodies/metadata or transport exceptions. Unified 5xx handler preserves code with generic message; Android maps codes to model-specific guidance.
 - Android fetch/save/test are mutually exclusive. Connection/secret changes must be saved before discovery; model-only edit may still list. In-memory list invalidates on connection edits; service/session guards reject late results. Selecting never saves/tests automatically; failure preserves current model. Manual input remains.
 - Mocked service/route/transport tests and Android DTO/search/bootstrap/state tests are separate from device/live-provider acceptance. A listed model is not proof of inference compatibility.
