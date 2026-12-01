@@ -1,4 +1,5 @@
 /** Typed, bounded contracts for the conversational assistant. */
+import { recoverBufferedProviderObject } from './assistant-envelope-recovery.js';
 
 export const ASSISTANT_VERSION = 1 as const;
 
@@ -610,7 +611,9 @@ export function boundedProviderMessage(text: string, maxUnits: number): string {
 }
 
 export function normalizeAssistantProviderTurn(value: unknown): AssistantProviderTurn {
-  const record = jsonObject(value, 'provider.turn') as Record<string, unknown>;
+  const envelope = typeof value === 'string' ? recoverBufferedProviderObject(value) : value;
+  if (envelope === undefined) throw new AssistantProviderTurnError();
+  const record = jsonObject(envelope, 'provider.turn') as Record<string, unknown>;
   // Providers occasionally add their own top-level members (reasoning/usage hints) or use
   // the snake_case tool_call spelling. Ignoring an unused member is safe: the tool call and
   // clarification below are still validated, and no extra data reaches the app.

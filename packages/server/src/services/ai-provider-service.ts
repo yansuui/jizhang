@@ -344,6 +344,7 @@ function extractProviderResponse(config: StoredAiProviderConfig, payload: unknow
   if (!responses && !anthropic) return extractAiResponsePath(payload, config.responsePath);
   if (!isRecord(payload)) throw new AiResponseInvalidError();
   const text: string[] = [];
+  let finalText: string[] | null = null;
   if (responses) {
     if (payload['status'] !== undefined && payload['status'] !== 'completed') throw new AiResponseInvalidError();
     // Some compatible gateways return the SDK's convenience property directly.
@@ -357,9 +358,14 @@ function extractProviderResponse(config: StoredAiProviderConfig, payload: unknow
       if (item['type'] === 'reasoning') continue;
       if (item['type'] !== 'message' || item['role'] !== 'assistant' || !Array.isArray(item['content']) ||
           (item['status'] !== undefined && item['status'] !== 'completed')) throw new AiResponseInvalidError();
+      const phase = item['phase'];
+      if (phase !== undefined && phase !== null && phase !== 'commentary' && phase !== 'final_answer') throw new AiResponseInvalidError();
+      // Responses models can emit intermediate commentary before the final JSON.
+      // Keep legacy unphased replies, but prefer an explicit final answer when present.
+      const target = phase === 'final_answer' ? (finalText ??= []) : text;
       for (const block of item['content']) {
         if (!isRecord(block) || block['type'] !== 'output_text' || typeof block['text'] !== 'string') throw new AiResponseInvalidError();
-        text.push(block['text']);
+        if (phase !== 'commentary') target.push(block['text']);
       }
     }
   } else {
@@ -371,7 +377,7 @@ function extractProviderResponse(config: StoredAiProviderConfig, payload: unknow
       text.push(block['text']);
     }
   }
-  const combined = text.join('');
+  const combined = (finalText ?? text).join('');
   if (combined.trim() === '') throw new AiResponseInvalidError();
   return extractAiResponsePath({ text: combined }, 'text');
 }

@@ -34,7 +34,11 @@ let providerCalls: number;
 
 function envelope(value: unknown, mode: AiProviderMode): Response {
   const text = JSON.stringify(value);
-  const body = mode === 'responses' ? { output_text: text } : mode === 'anthropic' ? { stop_reason: 'end_turn', content: [{ type: 'text', text }] } : { choices: [{ message: { content: text } }] };
+  const body = mode === 'responses' ? { status: 'completed', output: [
+    { type: 'reasoning', summary: [] },
+    { type: 'message', role: 'assistant', status: 'completed', phase: 'commentary', content: [{ type: 'output_text', text: '检查图片中的账单信息。' }] },
+    { type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer', content: [{ type: 'output_text', text }] },
+  ] } : mode === 'anthropic' ? { stop_reason: 'end_turn', content: [{ type: 'text', text }] } : { choices: [{ message: { content: text } }] };
   return Response.json(body);
 }
 function saveMode(mode: AiProviderMode) {
@@ -135,7 +139,8 @@ describe('assistant action result identity', () => {
 });
 
 describe('assistant bounded image flow', () => {
-  it('stores only server-computed metadata and prepares a draft without a ledger write; confirmation is exactly once', async () => {
+  it.each(['chat-completions', 'responses', 'anthropic'] as const)('stores only metadata and prepares a %s image draft without a ledger write; confirmation is exactly once', async (mode) => {
+    saveMode(mode);
     const id = await conversation(); const response = await submit(id);
     expect(response.statusCode, response.body).toBe(200);
     const items = response.json().items as AssistantMessageDto[];

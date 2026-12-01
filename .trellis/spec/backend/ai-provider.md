@@ -40,11 +40,21 @@
   Native `content[0].text` extraction collects text blocks, skips thinking blocks and
   rejects non-final/refused/tool-use/truncated replies. This mode is buffered.
 - Responses retains the saved `output_text` path as its built-in extraction contract,
-  normalizing raw `output[].content[]` text after reasoning items; gateway top-level
-  `output_text` still works when raw output is absent. Failed/incomplete/refused/empty
-  replies fail safely. Do not force `temperature` for Responses or Anthropic, because
+  normalizing raw `output[].content[]` text after reasoning items. Omit intermediate
+  `message.phase=commentary` text; prefer explicit `final_answer` messages over unphased
+  messages. Missing/null phase remains compatible; unknown phase, commentary-only output
+  and empty explicit final output fail safely. Validate message status and every content
+  block even when its phase is not selected. Gateway top-level `output_text` still works
+  when raw output is absent. Failed/incomplete/refused/empty replies fail safely.
+  Do not force `temperature` for Responses or Anthropic, because
   parameter support differs across models. Explicit nondefault response paths retain
   the existing gateway/custom extraction semantics.
+- Buffered assistant turns reuse the existing JSON syntax repair for a single complete
+  object or a single surrounding Markdown JSON fence before normal turn/tool validation.
+  Raw string controls and trailing commas may be repaired without changing values. Plain
+  prose, multiple objects/fences, truncated objects and missing/invalid semantic fields
+  remain failures; recovery never invents a tool call or confirms a ledger mutation.
+  This assistant-only recovery does not relax transaction-image draft validation.
 - When changing mode, update only recognized default auth/response paths if the caller
   omits them. Preserve explicit overrides, templates, headers and encrypted secrets.
 - Custom templates may reference only `input`, `categories`, `accounts`, `model`, `today`,
@@ -103,6 +113,10 @@ HTTPS; local HTTP is for non-production development.
   validation, and settings round trip.
 - Provider tests assert preset/custom request shapes, encoded URL variables, timeout,
   non-2xx, response-size and invalid-path handling without a real network call.
+- Responses generation regressions use native `output` with `responsePath=output_text`,
+  not a Chat envelope under a Responses mode label. Assert commentary/final selection,
+  wrapped final tool turns producing only pending cards, no ledger writes, no raw failed
+  payload persistence and no additional inference on identical generation replay.
 - Route tests assert auth/CSRF, stable error bodies, normalized draft values, and that the
   transaction row count is unchanged before confirmation.
 - Browser tests mock the draft endpoint, assert fields are filled, then assert no row exists

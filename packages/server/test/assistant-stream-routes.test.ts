@@ -38,6 +38,7 @@ let currentNow: number;
 /** One provider turn the mock is expected to serve. */
 type Turn =
   | { readonly kind: 'envelope'; readonly value: unknown }
+  | { readonly kind: 'native-responses'; readonly value: unknown }
   | { readonly kind: 'gated-envelope'; readonly value: unknown; readonly gate: Promise<void> }
   | {
       readonly kind: 'sse';
@@ -92,6 +93,11 @@ function streamingFetch(url: Parameters<typeof fetch>[0], init?: RequestInit): P
   if (turn === undefined) throw new Error('no mocked provider turn left');
   if (turn.kind === 'status') {
     return Promise.resolve(new Response('{}', { status: turn.status }));
+  }
+  if (turn.kind === 'native-responses') {
+    return Promise.resolve(new Response(JSON.stringify(turn.value), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
   }
   if (turn.kind === 'envelope') {
     return Promise.resolve(
@@ -281,6 +287,95 @@ afterEach(async () => {
   await app.close();
   closeDatabase(db);
   rmSync(testDataDir, { recursive: true, force: true });
+});
+
+describe('native Responses assistant generation', () => {
+  beforeEach(() => {
+    new AiConfigService(db, { aiEncryptionKey: KEY, production: false, now: () => currentNow }).save({
+      mode: 'responses', url: 'https://provider.example.test/v1/responses', responsePath: 'output_text',
+    });
+  });
+
+  function nativeOutput(text: string, status = 'completed') {
+    return { status, output: [
+      { type: 'reasoning', summary: [] },
+      { type: 'message', role: 'assistant', status: 'completed', phase: 'commentary', content: [
+        { type: 'output_text', text: 'INTERMEDIATE_PROVIDER_COMMENTARY' },
+      ] },
+      { type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer', content: [{ type: 'output_text', text }] },
+    ] };
+  }
+
+  it('completes a native Responses final answer without persisting commentary or retrying inference', async () => {
+    const conversationId = await createConversation();
+    turns.push({ kind: 'native-responses', value: nativeOutput(envelope('这是最终回复。')) });
+    const input = { version: 1, clientRequestId: 'native_final', input: { type: 'text', text: '查看支出' } };
+    const created = await createGeneration(conversationId, input);
+    expect(created.statusCode).toBe(202);
+    expect(created.generation?.delivery).toBe('buffered');
+    const finished = await waitForTerminal(conversationId, created.generation!.id);
+    expect(finished.status).toBe('completed');
+    expect(finished.messages).toEqual([expect.objectContaining({ content: expect.objectContaining({ text: '这是最终回复。' }) })]);
+    const history = await inject('GET', `/api/v1/assistant/conversations/${conversationId}/messages`);
+    expect(history.body).not.toContain('INTERMEDIATE_PROVIDER_COMMENTARY');
+    const replay = await createGeneration(conversationId, input);
+    expect(replay.generation?.id).toBe(created.generation!.id);
+    expect(providerBodies).toHaveLength(1);
+    expect(providerBodies[0]).toMatchObject({ model: 'test-model', text: { format: { type: 'json_object' } } });
+    expect(providerBodies[0]).not.toHaveProperty('messages');
+    expect(providerBodies[0]).not.toHaveProperty('stream', true);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+  });
+
+  it('also recovers a wrapped native Responses answer through the legacy message endpoint', async () => {
+    const conversationId = await createConversation();
+    turns.push({ kind: 'native-responses', value: nativeOutput('```json\n' + envelope('完整回复。') + '\n```') });
+    const response = await inject('POST', `/api/v1/assistant/conversations/${conversationId}/messages`, { text: '查看支出' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items).toEqual(expect.arrayContaining([expect.objectContaining({
+      kind: 'text', content: expect.objectContaining({ text: '完整回复。' }),
+    })]));
+    expect(response.body).not.toContain('INTERMEDIATE_PROVIDER_COMMENTARY');
+    expect(providerBodies).toHaveLength(1);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+  });
+
+  it('recovers a fenced native Responses tool turn as a pending card with no ledger write', async () => {
+    const conversationId = await createConversation();
+    const text = envelope('请核对这笔午饭。', { toolCall: { name: 'transaction.create', arguments: {
+      type: 'expense', amountCents: 2500, categoryId: 'builtin-expense-food', accountId: 'builtin-default-account', date: '2026-09-20', note: 'lunch',
+    } } });
+    turns.push({ kind: 'native-responses', value: nativeOutput('```json\n' + text + '\n```') });
+    const created = await createGeneration(conversationId, {
+      version: 1, clientRequestId: 'native_fenced_tool', input: { type: 'text', text: '午饭 25 元' },
+    });
+    const finished = await waitForTerminal(conversationId, created.generation!.id);
+    expect(finished.status).toBe('completed');
+    expect(finished.outcome).toBe('pending-confirmation');
+    expect(finished.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+      content: expect.objectContaining({ card: expect.objectContaining({ toolName: 'transaction.create', status: 'pending' }) }),
+    })]));
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 1 });
+    expect(providerBodies).toHaveLength(1);
+  });
+
+  it.each(['truncated', 'incomplete', 'invalid-tool'] as const)('keeps invalid native Responses %s output failed without a pending action', async (kind) => {
+    const conversationId = await createConversation();
+    const text = kind === 'truncated' ? '{"message":"PRIVATE_TRUNCATED_REPLY' : kind === 'invalid-tool'
+      ? '```json\n' + envelope('invalid', { toolCall: { name: 'database.drop', arguments: {} } }) + '\n```'
+      : envelope('PRIVATE_INCOMPLETE_REPLY');
+    turns.push({ kind: 'native-responses', value: nativeOutput(text, kind === 'incomplete' ? 'incomplete' : 'completed') });
+    const created = await createGeneration(conversationId, {
+      version: 1, clientRequestId: 'native_invalid_' + kind, input: { type: 'text', text: '查看支出' },
+    });
+    const finished = await waitForTerminal(conversationId, created.generation!.id);
+    expect(finished.status).toBe('failed');
+    expect(JSON.stringify(finished)).not.toContain('PRIVATE_');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
+    expect(providerBodies).toHaveLength(1);
+  });
 });
 
 describe('generation creation contract', () => {

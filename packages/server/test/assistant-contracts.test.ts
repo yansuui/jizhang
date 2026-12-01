@@ -96,6 +96,33 @@ describe('assistant progress / error / toolName', () => {
   });
 });
 
+describe('buffered provider envelope recovery', () => {
+  const turn = { message: '请核对草稿。', toolCall: { name: 'transaction.create', arguments: { amountCents: 2500 } } };
+
+  it.each([
+    JSON.stringify(turn),
+    '```json\n' + JSON.stringify(turn) + '\n```',
+    '```JSON\r\n' + JSON.stringify(turn) + '\r\n```',
+    '```\n' + JSON.stringify(turn) + '\n```',
+    JSON.stringify(turn).replace('请核对草稿。', '请核对\n草稿。').replace(/}$/, ',}'),
+  ])('recovers one complete buffered JSON object without losing its tool call %#', (raw) => {
+    expect(normalizeAssistantProviderTurn(raw)).toEqual({
+      ...turn, message: raw.includes('请核对\n草稿。') ? '请核对\n草稿。' : turn.message, clarification: null,
+    });
+  });
+
+  it.each([
+    '', 'ordinary prose', '42', '[{"message":"no"}]',
+    '{"message":"truncated', '{"message":"ok","toolCall":',
+    '{"toolCall":null}', '{"message":"ok","toolCall":{"name":"transaction.create","arguments":[]}}',
+    JSON.stringify(turn) + JSON.stringify({ message: 'another', toolCall: null }),
+    'prefix ' + JSON.stringify(turn),
+    '```json\n' + JSON.stringify(turn) + '\n```\n```json\n' + JSON.stringify(turn) + '\n```',
+  ])('keeps incomplete, ambiguous and invalid buffered envelopes rejected %#', (raw) => {
+    expect(() => normalizeAssistantProviderTurn(raw)).toThrow();
+  });
+});
+
 describe('provider clarification and persisted choice cards', () => {
   it('accepts a bounded clarification and normalizes the labels', () => {
     const turn = normalizeAssistantProviderTurn({

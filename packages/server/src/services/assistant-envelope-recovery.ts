@@ -146,6 +146,18 @@ function parseObject(candidate: string): { readonly value: unknown; readonly rep
 }
 
 /**
+ * Buffered replies have no provisional prose to recover. Accept one whole object or
+ * one surrounding fence, reusing syntax repair without selecting an object from prose,
+ * multiple replies or a truncated payload. Semantic/tool validation remains the caller's.
+ */
+export function recoverBufferedProviderObject(raw: string): unknown | undefined {
+  const direct = parseObject(raw);
+  if (direct !== undefined) return direct.value;
+  const fence = /^```[ \t]*(?:json)?[ \t]*\r?\n?([\s\S]*?)```$/i.exec(raw.trim());
+  return fence?.[1] === undefined ? undefined : parseObject(fence[1])?.value;
+}
+
+/**
  * True when `text` parses as JSON but is not an object (`[1,2]`, `"text"`, `42`, `true`).
  *
  * Such a reply must not be shown as prose: the model was asked for an object, so a bare JSON

@@ -91,6 +91,47 @@ describe('native provider protocol bodies and replies', () => {
     expect(body).not.toHaveProperty('temperature');
   });
 
+  it('selects the final Responses answer instead of concatenating intermediate commentary', async () => {
+    const { service } = provider({ status: 'completed', output: [
+      { type: 'reasoning', summary: [] },
+      { type: 'message', role: 'assistant', status: 'completed', phase: 'commentary', content: [
+        { type: 'output_text', text: '我先查看本月支出。' },
+      ] },
+      { type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer', content: [
+        { type: 'output_text', text: JSON.stringify(answer) },
+      ] },
+    ] });
+    expect(await service.complete(config(), SECRET, context)).toEqual(answer);
+  });
+
+  it('prefers explicit final Responses text over unphased gateway text', async () => {
+    const { service } = provider({ status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'gateway progress' }] },
+      { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: JSON.stringify(answer) }] },
+    ] });
+    expect(await service.complete(config(), SECRET, context)).toEqual(answer);
+  });
+
+  it.each([
+    { phase: 'commentary', content: [{ type: 'output_text', text: JSON.stringify(answer) }] },
+    { phase: 'unsupported', content: [{ type: 'output_text', text: JSON.stringify(answer) }] },
+    { phase: 'final_answer', content: [] },
+    { phase: 'commentary', content: [{ type: 'refusal', refusal: 'private refusal' }] },
+  ])('never treats non-final or invalid phase output as a successful Responses answer %#', async (item) => {
+    const payload = { status: 'completed', output: [{ type: 'message', role: 'assistant', status: 'completed', ...item }] };
+    await expect(provider(payload).service.complete(config(), SECRET, context)).rejects.toBeInstanceOf(AiResponseInvalidError);
+  });
+
+  it.each(['empty', 'incomplete', 'refusal'] as const)('does not fall back to legacy text when an explicit final Responses message is %s', async (kind) => {
+    const payload = { status: 'completed', output: [
+      { type: 'message', role: 'assistant', phase: null, content: [{ type: 'output_text', text: JSON.stringify(answer) }] },
+      { type: 'message', role: 'assistant', phase: 'final_answer', status: kind === 'incomplete' ? 'incomplete' : 'completed', content:
+        kind === 'empty' ? [] : kind === 'refusal' ? [{ type: 'refusal', refusal: 'private refusal' }] : [{ type: 'output_text', text: JSON.stringify(answer) }],
+      },
+    ] };
+    await expect(provider(payload).service.complete(config(), SECRET, context)).rejects.toBeInstanceOf(AiResponseInvalidError);
+  });
+
   it('retains gateway output_text and explicit response paths', async () => {
     expect(await provider({ output_text: JSON.stringify(answer) }).service.complete(config(), SECRET, context)).toEqual(answer);
     expect(await provider({ result: JSON.stringify(answer) }).service.complete(config({ responsePath: 'result' }), SECRET, context)).toEqual(answer);
