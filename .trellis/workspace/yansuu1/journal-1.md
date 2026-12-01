@@ -92,3 +92,39 @@
 ### Next Steps
 
 - 如需安装，在本机Sideloadly中使用已核验IPA签名并安装到个人iPhone。
+
+
+## Session 4: 图片记账服务上线并交付 iOS build 41
+
+**Date**: 2026-12-01
+**Task**: 图片记账服务上线并交付 iOS build 41
+**Branch**: `main`
+
+### Summary
+
+同一源码bfbec7e已部署生产API并复用成功iOS run46402147870，276 XCTest零失败和Release编译通过，build41 IPA下载验包完成。维护51秒，完整3库备份经隔离恢复及本机哈希/完整性核验，现有环境、卷和其他容器一致。
+
+### Main Changes
+
+- 修复发布验收对migration027加法变更及邀请用户账本惰性迁移的误判；未修改应用源码。
+- 保存生产镜像、完整异机备份、GitHub运行和IPA来源/校验记录。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bfbec7ece0afdb2558b5c32eeb0dfea71fdaf18a` | (see git log) |
+
+### Testing
+
+- [OK] 恢复3库原有列/数据哈希及schema比对通过；异常schema和历史迁移变更均被拒绝。
+- [OK] 线上镜像revision、SQLite完整性/外键/027索引、HTTPS健康、root404/accounts401通过。
+- [OK] CI backend/container/cutout及既有Android工作流成功；iOS276 XCTest/23 suites/0失败，Release设备编译和IPA SHA256/结构核验通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- IPA状态READY_FOR_LOCAL_INSTALL；尚未签名安装或执行真实Provider图片识别。
