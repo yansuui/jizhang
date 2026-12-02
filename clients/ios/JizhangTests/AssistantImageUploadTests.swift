@@ -34,6 +34,27 @@ final class AssistantImageUploadTests: XCTestCase {
     }
 
     @MainActor
+    func testAllStoredFilesRetainProtectionAndBackupExclusionAfterAtomicRewrite() throws {
+        let storage = makeStorage()
+        let submission = image()
+        let record = try makeRecord(submission)
+        for pass in 1...2 {
+            let response = Data(repeating: UInt8(pass), count: pass)
+            try storage.stage(submission, record: record)
+            try storage.saveResponse(response, id: record.id)
+            XCTAssertEqual(try storage.load().first, record)
+            XCTAssertEqual(try storage.submission(record).body, submission.body)
+            XCTAssertEqual(try storage.response(record.id), response)
+            for suffix in ["body", "json", "response"] {
+                let file = storage.directory.appendingPathComponent(record.id.uuidString + "." + suffix)
+                let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+                XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .completeUntilFirstUserAuthentication, suffix)
+                XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true, suffix)
+            }
+        }
+    }
+
+    @MainActor
     func testOrphanCleanupKeepsOnlyManifestOwnedImage() throws {
         let storage = makeStorage()
         let submission = image()

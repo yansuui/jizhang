@@ -136,6 +136,8 @@ final class AssistantImageUploadStore {
         var options = URLResourceValues(); options.isExcludedFromBackup = true
         try folder.setResourceValues(options)
         try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: destination.path)
         var file = destination
         try file.setResourceValues(options)
     }
