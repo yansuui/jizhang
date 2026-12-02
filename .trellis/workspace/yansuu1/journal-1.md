@@ -149,3 +149,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 6: iOS 后台图片上传与灵动岛交付验证
+
+**Date**: 2026-12-02
+**Task**: iOS 后台图片上传与灵动岛交付验证
+**Branch**: `main`
+
+### Summary
+
+修复模拟器文件保护测试的错误落盘属性假设；提交并推送修复后，GitHub iOS run 46848899929 在 Xcode 16.4/macOS-15-intel 通过 297 个 XCTest、Release arm64 app 与 Widget extension 构建并打包 unsigned IPA。Windows 下载校验 IPA commit/checksum/ZIP/plist，记录 READY_FOR_LOCAL_INSTALL 及实体 iPhone、后台恢复、Dynamic Island、签名和 Live Activity 权限边界。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6a73332` | (see git log) |
+| `9327bfd` | (see git log) |
+
+### Status
+
+[OK] **Completed**
