@@ -128,3 +128,24 @@
 ### Next Steps
 
 - IPA状态READY_FOR_LOCAL_INSTALL；尚未签名安装或执行真实Provider图片识别。
+
+
+## Session 5: iOS账单图片识别失败恢复补强
+
+**Date**: 2026-12-02
+**Task**: iOS账单图片识别失败恢复补强
+**Branch**: `main`
+
+### Summary
+
+继续完成 iOS 图片识别明确失败后的恢复验收：保留图片作为非阻塞重试缓存，用户显式重试时使用新请求 ID；对修改后的说明复用 2,000 UTF-16 长度限制，超限时保留图片且不发请求。新增对应 XCTest、更新 iOS 契约与任务 PRD。工程生成、Trellis 任务校验、git diff --check 通过，独立代码审查未发现问题；本机无 Swift/Xcode，未运行 XCTest、设备编译或真机识别。未改服务端、未部署、未构建 IPA。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7092868` | (see git log) |
+
+### Status
+
+[OK] **Completed**
