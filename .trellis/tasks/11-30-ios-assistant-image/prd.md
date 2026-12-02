@@ -38,11 +38,11 @@ Evidence: `packages/server/src/services/assistant-orchestrator.ts:388-418` 当�
 
 ### R4 — pending transaction preview
 
-图片解析成功后复用现有 `transaction.create` 预览/确认合同，生成待确认卡。确认仍由既有 action ID、指纹、服务端事务和幂等逻辑负责；失败或网络不确定时保留同一请求身份。
+图片解析成功后复用现有 `transaction.create` 预览/确认合同，生成待确认卡。确认仍由既有 action ID、指纹、服务端事务和幂等逻辑负责；网络结果不确定时保留同一请求身份。若服务端已确定返回 `AI_RESPONSE_INVALID`，重试不得复用会重放该错误的旧 `clientRequestId`，而应把原图和提示词保留为不阻塞 composer 的重试缓存，仅在用户显式重试时移入待发送状态并生成新请求编号；用户发送新消息或新附件时可放弃旧缓存。
 
 ### R5 — iOS image input and review
 
-在 Assistant composer 增加照片选择和文件选择入口，复用现有图片归一化策略：校正方向、去元数据、压缩、检查尺寸和大小。上传中显示状态；失败支持同一图片/请求重试；结果进入现有确认卡并可调整后确认。
+在 Assistant composer 增加照片选择和文件选择入口，复用现有图片归一化策略：校正方向、去元数据、压缩、检查尺寸和大小。上传中显示状态；失败后支持用户显式重试同一图片；结果进入现有确认卡并可调整后确认。
 
 ### R6 — tests and evidence
 

@@ -260,6 +260,144 @@ extension AssistantStateTests {
     }
 
     @MainActor
+    func testDefiniteImageResponseErrorKeepsImageAndMintsFreshRetryID() async throws {
+        let image = AssistantImageFile(name: "receipt.jpg", data: Data([0xFF, 0xD8, 0x01, 0xD9]), contentType: "image/jpeg")
+        let lock = NSLock()
+        var bodies: [[String: Any]] = []
+        AssistantTestURLProtocol.configure { transport in
+            if transport.request.httpMethod == "POST" {
+                let count = lock.withLock { bodies.append(transport.body()); return bodies.count }
+                transport.respond(["items": [[
+                    "id": "image-error-\(count)", "conversationId": "a", "role": "assistant", "kind": "error", "createdAt": 1_000,
+                    "content": ["version": 1, "text": "AI 服务返回内容无法识别，请检查模型配置后重试。",
+                                 "error": ["code": "AI_RESPONSE_INVALID", "message": "AI 服务返回内容无法识别，请检查模型配置后重试。"]]
+                ]]])
+            } else { transport.respond(["items": []]) }
+        }
+        let api = try makeClient(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        await store.sendImage(image, in: "a")
+        let first = try XCTUnwrap(store.thread("a").retryableImageSubmission)
+        XCTAssertNil(store.thread("a").pendingImageSubmission)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertTrue(store.thread("a").notice?.contains("图片识别") == true)
+        XCTAssertEqual(first.file.data, image.data)
+        XCTAssertEqual(first.text, "请识别这张账单图片，先给我核对草案，确认后再记账。")
+        store.setDraft("请重点读取付款金额和日期", for: "a")
+        XCTAssertEqual(store.thread("a").draft, "请重点读取付款金额和日期")
+        await store.retryImage(in: "a")
+        let sent = lock.withLock { bodies }
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertNotEqual(sent[0]["clientRequestId"] as? String, sent[1]["clientRequestId"] as? String)
+        XCTAssertEqual(sent[1]["text"] as? String, "请重点读取付款金额和日期")
+        XCTAssertEqual((sent[0]["attachment"] as? [String: Any])?["fileBase64"] as? String,
+                       (sent[1]["attachment"] as? [String: Any])?["fileBase64"] as? String)
+        let nextRetry = try XCTUnwrap(store.thread("a").retryableImageSubmission)
+        XCTAssertNotEqual(nextRetry.requestID, sent[1]["clientRequestId"] as? String)
+        XCTAssertEqual(nextRetry.file.data, image.data)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertFalse(store.thread("a").sending)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
+    func testDefiniteImageFailureAllowsEditingAndReplacingImage() async throws {
+        let lock = NSLock()
+        var bodies: [[String: Any]] = []
+        AssistantTestURLProtocol.configure { transport in
+            if transport.request.httpMethod == "POST" {
+                let count = lock.withLock { bodies.append(transport.body()); return bodies.count }
+                transport.respond(["items": [[
+                    "id": "replace-error-\(count)", "conversationId": "a", "role": "assistant", "kind": "error", "createdAt": Int64(count),
+                    "content": ["version": 1, "text": "AI 服务返回内容无法识别，请检查模型配置后重试。",
+                                 "error": ["code": "AI_RESPONSE_INVALID", "message": "AI 服务返回内容无法识别，请检查模型配置后重试。"]]
+                ]]])
+            } else { transport.respond(["items": []]) }
+        }
+        let api = try makeClient(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        let firstImage = AssistantImageFile(name: "first.jpg", data: Data([0xFF, 0xD8, 0x01, 0xD9]), contentType: "image/jpeg")
+        let secondImage = AssistantImageFile(name: "second.jpg", data: Data([0xFF, 0xD8, 0x02, 0xD9]), contentType: "image/jpeg")
+        await store.sendImage(firstImage, in: "a")
+        XCTAssertNotNil(store.thread("a").retryableImageSubmission)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        store.setDraft("请识别另一张照片里的账单", for: "a")
+        XCTAssertEqual(store.thread("a").draft, "请识别另一张照片里的账单")
+        await store.sendImage(secondImage, in: "a")
+        let sent = lock.withLock { bodies }
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent[1]["text"] as? String, "请识别另一张照片里的账单")
+        XCTAssertNotEqual((sent[0]["attachment"] as? [String: Any])?["fileBase64"] as? String,
+                          (sent[1]["attachment"] as? [String: Any])?["fileBase64"] as? String)
+        XCTAssertEqual(store.thread("a").retryableImageSubmission?.file.data, secondImage.data)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
+    func testImageRetryValidatesEditedTextBeforeReleasingCachedImage() async throws {
+        let image = AssistantImageFile(name: "receipt.jpg", data: Data([0xFF, 0xD8, 0x01, 0xD9]), contentType: "image/jpeg")
+        let lock = NSLock()
+        var bodies: [[String: Any]] = []
+        AssistantTestURLProtocol.configure { transport in
+            let count = lock.withLock { bodies.append(transport.body()); return bodies.count }
+            if count == 1 {
+                transport.respond(["items": [[
+                    "id": "image-error", "conversationId": "a", "role": "assistant", "kind": "error", "createdAt": 1_000,
+                    "content": ["version": 1, "error": ["code": "AI_RESPONSE_INVALID", "message": "返回内容无法识别"]]
+                ]]])
+            } else { transport.respond(Self.actionHistory("a")) }
+        }
+        let api = try makeClient(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        await store.sendImage(image, in: "a")
+        let cached = try XCTUnwrap(store.thread("a").retryableImageSubmission)
+        let overlong = String(repeating: "🧾", count: 1_001)
+        store.setDraft(overlong, for: "a")
+        await store.retryImage(in: "a")
+        XCTAssertEqual(lock.withLock { bodies.count }, 1, "Invalid edited text must not start a request")
+        XCTAssertEqual(store.thread("a").retryableImageSubmission?.requestID, cached.requestID)
+        XCTAssertEqual(store.thread("a").retryableImageSubmission?.file.data, image.data)
+        XCTAssertNil(store.thread("a").pendingImageSubmission)
+        XCTAssertEqual(store.thread("a").draft, overlong)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertTrue(store.thread("a").notice?.contains("2,000") == true)
+
+        let validText = String(repeating: "🧾", count: 1_000)
+        store.setDraft(validText, for: "a")
+        await store.retryImage(in: "a")
+        let sent = lock.withLock { bodies }
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.last?["text"] as? String, validText)
+        XCTAssertNotEqual(sent.first?["clientRequestId"] as? String, sent.last?["clientRequestId"] as? String)
+        XCTAssertEqual((sent.last?["attachment"] as? [String: Any])?["fileBase64"] as? String, image.data.base64EncodedString())
+        XCTAssertNil(store.thread("a").retryableImageSubmission)
+        XCTAssertNil(store.thread("a").pendingImageSubmission)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertEqual(store.thread("a").messages.first?.content.card?["status"].stringValue, "pending")
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
+    func testUnsupportedImageResponseDoesNotOfferRecognitionRetry() async throws {
+        AssistantTestURLProtocol.configure { transport in
+            transport.respond(["items": [[
+                "id": "image-unsupported", "conversationId": "a", "role": "assistant", "kind": "error", "createdAt": 1_000,
+                "content": ["version": 1, "text": "当前 AI 配置不支持图片识别。",
+                             "error": ["code": "AI_IMAGE_UNSUPPORTED", "message": "当前 AI 配置不支持图片识别。"]]
+            ]]])
+        }
+        let api = try makeClient(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        await store.sendImage(AssistantImageFile(name: "receipt.jpg", data: Data([0xFF, 0xD8, 0x01, 0xD9]), contentType: "image/jpeg"), in: "a")
+        XCTAssertNil(store.thread("a").pendingImageSubmission)
+        XCTAssertNil(store.thread("a").retryableImageSubmission)
+        XCTAssertFalse(store.thread("a").composerLocked)
+        XCTAssertEqual(store.thread("a").messages.first?.content.error?.code, "AI_IMAGE_UNSUPPORTED")
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
     func testImageTimeoutAndServerFailureRetainSubmissionForExplicitRetry() async throws {
         for status in [408, 500] {
             AssistantTestURLProtocol.configure { transport in
@@ -272,6 +410,7 @@ extension AssistantStateTests {
             await store.retryImage(in: "a")
             XCTAssertEqual(store.thread("a").pendingImageSubmission?.requestID, pending.requestID)
             XCTAssertEqual(store.thread("a").pendingImageSubmission?.file.data, pending.file.data)
+            XCTAssertNil(store.thread("a").retryableImageSubmission)
             XCTAssertTrue(store.thread("a").composerLocked)
             XCTAssertFalse(store.thread("a").sending)
             XCTAssertTrue(store.thread("a").notice?.contains("同一") == true)

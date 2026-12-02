@@ -30,6 +30,8 @@ struct AssistantThread {
     var actionNotice: String?
     var pendingFileSubmission: AssistantFileSubmission?
     var pendingImageSubmission: AssistantImageSubmission?
+    /// A completed parse failure's image can be explicitly retried without freezing the composer.
+    var retryableImageSubmission: AssistantImageSubmission?
     var workflow: JSONValue?
 
     var messages: [AssistantMessage] { generation?.merged(with: history) ?? history.filter(\.isVisible) }
@@ -208,7 +210,7 @@ final class AssistantStore: ObservableObject {
         let read = UUID()
         update(id) {
             $0.loading = true
-            if $0.pendingSubmission == nil && $0.pendingFileSubmission == nil && $0.pendingImageSubmission == nil { $0.notice = nil }
+            if $0.pendingSubmission == nil && $0.pendingFileSubmission == nil && $0.pendingImageSubmission == nil && $0.retryableImageSubmission == nil { $0.notice = nil }
             $0.readTicket = read; $0.reconnectNeeded = false
         }
         defer {
@@ -288,7 +290,7 @@ final class AssistantStore: ObservableObject {
         }
         update(id) {
             $0.readTicket = UUID(); $0.loading = false; $0.sending = true
-            $0.pendingSubmission = submission; $0.notice = nil; $0.reconnectNeeded = false
+            $0.pendingSubmission = submission; $0.retryableImageSubmission = nil; $0.notice = nil; $0.reconnectNeeded = false
         }
         defer {
             if threads[id]?.pendingSubmission?.requestID == submission.requestID || threads[id]?.pendingSubmission == nil {
@@ -704,19 +706,34 @@ final class AssistantStore: ObservableObject {
         let text = thread(id).draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf16.count <= 2_000 else { update(id) { $0.notice = "消息不能超过 2,000 个字符。" }; return }
         let submission = AssistantImageSubmission(file: image, text: text.isEmpty ? "请识别这张账单图片，先给我核对草案，确认后再记账。" : text)
-        update(id) { $0.pendingImageSubmission = submission }
+        update(id) { $0.pendingImageSubmission = submission; $0.retryableImageSubmission = nil }
         await retryImage(in: id)
     }
 
     func retryImage(in id: String) async {
-        guard let submission = thread(id).pendingImageSubmission else { return }
-        // Reuse the frozen submission: preparing the image again could change both bytes and ID.
+        let state = thread(id)
+        guard !state.sending, !state.isGenerating else { return }
+        let submission: AssistantImageSubmission
+        if let retryable = state.retryableImageSubmission {
+            let editedText = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard editedText.utf16.count <= 2_000 else { update(id) { $0.notice = "消息不能超过 2,000 个字符。" }; return }
+            submission = AssistantImageSubmission(file: retryable.file, text: editedText.isEmpty ? retryable.text : editedText)
+            update(id) { $0.retryableImageSubmission = nil; $0.pendingImageSubmission = submission }
+        } else if let pending = state.pendingImageSubmission {
+            submission = pending
+        } else {
+            return
+        }
+        // Reuse the frozen submission while uncertain; a definite parse failure gets a fresh request.
         await retryAttachment(in: id, requestID: submission.requestID, body: submission.body, image: true)
     }
 
     private func retryAttachment(in id: String, requestID: String, body: JSONValue, image: Bool) async {
         guard !thread(id).sending, !thread(id).isGenerating else { return }
-        update(id) { $0.sending = true; $0.notice = nil; $0.loading = false; $0.readTicket = UUID() }
+        update(id) {
+            $0.sending = true; $0.notice = nil; $0.loading = false; $0.readTicket = UUID()
+            if !image { $0.retryableImageSubmission = nil }
+        }
         defer { if threads[id] != nil { update(id) { $0.sending = false } } }
         do {
             let response: AssistantItems<AssistantMessage> = try await api.request(AssistantPath.conversation(id) + "/messages", method: "POST", body: body)
@@ -724,7 +741,22 @@ final class AssistantStore: ObservableObject {
             guard (image ? threads[id]?.pendingImageSubmission?.requestID : threads[id]?.pendingFileSubmission?.requestID) == requestID else { return }
             update(id) {
                 $0.readTicket = UUID(); $0.loading = false; $0.history = response.items; $0.loaded = true; $0.generation = nil
-                if image { $0.pendingImageSubmission = nil } else { $0.pendingFileSubmission = nil }
+                let responseErrorCode = response.items.last?.content.error?.code
+                if image, responseErrorCode == "AI_RESPONSE_INVALID", let failed = $0.pendingImageSubmission {
+                    // The server persisted this clientRequestId with a definite parse failure.
+                    // Replaying it would return the same error, so keep the normalized bytes
+                    // in a non-blocking retry cache and offer a fresh explicit request.
+                    $0.pendingImageSubmission = nil
+                    $0.retryableImageSubmission = AssistantImageSubmission(file: failed.file, text: failed.text)
+                    $0.notice = "图片识别未成功，原图片仍保留，可重新识别。"
+                } else {
+                    if image {
+                        $0.pendingImageSubmission = nil
+                        $0.retryableImageSubmission = nil
+                    } else {
+                        $0.pendingFileSubmission = nil
+                    }
+                }
                 $0.draft = ""; $0.draftRequestID = UUID().uuidString
                 if response.items.last?.content.progress?.state == "running" || response.items.last?.kind == "attachment" {
                     $0.notice = image ? "图片已上传，识别可能仍在处理中。稍后刷新对话核对草案，确认前不会记账。" : "文件已接收，预览可能仍在处理中。稍后刷新对话查看结果。"
@@ -734,7 +766,10 @@ final class AssistantStore: ObservableObject {
             guard (image ? threads[id]?.pendingImageSubmission?.requestID : threads[id]?.pendingFileSubmission?.requestID) == requestID else { return }
             if let apiError = error as? APIError, (400..<500).contains(apiError.status), apiError.status != 408 {
                 update(id) {
-                    if image { $0.pendingImageSubmission = nil } else { $0.pendingFileSubmission = nil }
+                    if image {
+                        $0.pendingImageSubmission = nil
+                        $0.retryableImageSubmission = nil
+                    } else { $0.pendingFileSubmission = nil }
                     $0.notice = image && apiError.code == "AI_IMAGE_UNSUPPORTED" ? "当前 AI 配置不支持图片识别，请切换支持图片的模型后重新选择图片。" : apiError.localizedDescription
                 }
             } else {

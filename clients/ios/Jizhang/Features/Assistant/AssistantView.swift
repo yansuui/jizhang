@@ -204,6 +204,7 @@ private struct AssistantChatView: View {
     private var composerLocked: Bool { state.composerLocked || loadingPhoto }
     private var noticeButtonTitle: String {
         if !state.isGenerating {
+            if state.retryableImageSubmission != nil { return "重新识别图片" }
             if state.pendingImageSubmission != nil { return "重试同一图片上传" }
             if state.pendingSubmission != nil || state.pendingFileSubmission != nil { return "核对并重试" }
         }
@@ -226,7 +227,7 @@ private struct AssistantChatView: View {
             if let notice = state.notice {
                 AssistantNotice(message: notice, buttonTitle: noticeButtonTitle) {
                     Task {
-                        if state.pendingImageSubmission != nil && !state.isGenerating { await store.retryImage(in: conversation.id) }
+                        if (state.retryableImageSubmission != nil || state.pendingImageSubmission != nil) && !state.isGenerating { await store.retryImage(in: conversation.id) }
                         else if state.pendingFileSubmission != nil && !state.isGenerating { await store.retryFile(in: conversation.id) }
                         else if state.pendingSubmission != nil && !state.isGenerating { await store.retrySubmission(in: conversation.id) }
                         else { await store.reconnect(in: conversation.id) }
