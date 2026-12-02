@@ -127,6 +127,7 @@ final class AppSession: ObservableObject {
 
     func signOut() async {
         guard !isBusy, let client = api else { return }
+        client.assistantImageUploads?.deactivate(apiIdentity: client.identity)
         let ticket = begin(restoring: false)
         var logoutNotice: String?
         do {
@@ -149,6 +150,7 @@ final class AppSession: ObservableObject {
     }
 
     private func endSession() {
+        AssistantImageUploadCoordinator.shared.deactivate()
         endedSessionCount &+= 1
     }
 
@@ -175,6 +177,9 @@ final class AppSession: ObservableObject {
             throw APIError.sessionMissing
         }
         api?.invalidate()
+        let uploads = AssistantImageUploadCoordinator.shared
+        try uploads.activate(api: client, user: user)
+        client.assistantImageUploads = uploads
         let identity = client.identity
         client.onUnauthorized = { [weak self] in
             guard let self, self.api?.identity == identity else { return }

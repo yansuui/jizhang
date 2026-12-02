@@ -116,6 +116,45 @@ Provider URL templates retain literal `{{model}}`/`{{input}}` placeholders. Vali
 
 CI uses GitHub macOS/Xcode to build the device app with signing disabled. Package `Payload/Jizhang.app` in `Jizhang-unsigned.ipa`, include SHA-256 and commit metadata, and sign locally using Sideloadly. Apple ID credentials and signing certificates do not belong in the workflow. Artifacts are downloaded only from an identified successful run, with checksum and commit verification.
 
+## Background bill-image upload and Live Activity
+
+### Scope / signatures
+
+Image messages in an authenticated app session use `AssistantImageUploadCoordinator.upload(_:conversationID:api:)`, `activate(api:user:)`, `cancel(conversationID:api:)` and `deactivate(apiIdentity:)`. `APIClient.imageUploadRequest(conversationID:)` constructs the authenticated request. The app delegate reattaches `com.yansuu1.jizhang.ios.assistant-image-upload.v1` and hands the OS completion to `AssistantImageBackgroundCompletion`; call it once after delegate events are persisted. Ordinary API and spreadsheet paths retain the ephemeral session. The new widget configuration is in the existing extension, not another target.
+
+### Contracts
+
+- Wire body remains `{clientRequestId,text,attachment:{kind,fileName,contentType,fileBase64}}` for the existing messages POST. Normalized JPEG/PNG bytes are at most 2 MiB; the complete encoded file is capped at 3 MiB. `uploadTask(with:fromFile:)` sends the file; the URLRequest has no memory body/stream.
+- App-private Application Support files use `completeUntilFirstUserAuthentication`, atomic writes, UUID filenames and backup exclusion. The manifest holds owner hash, credential fingerprint, API origin, conversation/request identity, task ID and lifecycle only. It has no plaintext cookie/prompt/photo. A completed response is bounded at 32 MiB and remains protected until its original assistant store adopts it. Clear body/manifest/response on adoption or cancellation; uncertain outcomes retain exact bytes for an explicit retry.
+- Match both immutable account/origin ownership and a one-way credential fingerprint, with the current API UUID for live publication. Legacy users use the credential fingerprint rather than username. Reattach by taskDescription UUID plus persisted task ID and original URL/method; missing tasks become uncertain, never automatic POSTs. Old invalidation cannot end a new API owner. Logout/401/account or credential replacement cancel and clear owned tasks/files/activities.
+- Initial requests reuse Cookie/CSRF/HTTPS headers; validate response original origin/path, JSON MIME, maximum length and message conversation/IDs. **Background-session exception:** Apple automatically follows redirects and does not invoke redirect rejection. Exact HTTPS trust-challenge host/port checks are additional defense, not a daemon-wide no-redirect guarantee. The existing endpoint/proxy must respond directly. Never claim that inspecting the final URL prevents an earlier redirected send; ordinary ephemeral no-redirect policy is unchanged.
+- `AssistantImageActivityAttributes` carries only a random local submission UUID; ContentState is fixed `phase` plus an uploading-only clamped percent. Start only in foreground with OS permission, look up existing activities by submission UUID, serialize update/end and invalidate old queued operations on owner cleanup. Use 0.8-second finite transitions and `jizhang://assistant`; no bill amount/image/name/note/account/session/request ID, APNs or forever animation. Disabled/dismissed activity UI cannot cancel or own a transfer.
+
+### Validation / error matrix
+
+| Condition | Required behavior |
+|---|---|
+| Process resumes with matching task | Adopt existing task; zero new model POSTs |
+| Task missing / network outcome uncertain | Frozen identity and image; explicit retry only |
+| Definite non-408 4xx | Release pending upload; safe allowlisted error; remove body |
+| Completed `AI_RESPONSE_INVALID` | Adopt error, retain image in editable memory retry cache; explicit retry gets fresh ID |
+| New owner / logout / matching 401 / cancel | Cancel owned system task, clear files/activity; reject late old results |
+| Foreign/oversized/non-JSON response | Safe uncertain failure, never adopt content |
+| Live Activities disabled or user-dismissed | Transfer unaffected; ordinary in-app status remains |
+| Force-quit / app suspended / Always-On | No force-quit completion or continuous percentage/animation promise |
+
+### Good / base / bad cases
+
+Good: a protected file-backed upload completes, its original conversation gets a pending card and ledgerRevision stays unchanged. Base: system scheduling leaves the activity at its last phase; foreground history/retry remains explicit. Bad: relaunch automatically uploads again, an old account's response updates the new one, or a Live Activity is treated as proof of a recorded bill.
+
+### Required tests
+
+`AssistantImageUploadTests` asserts file bytes/identity/protection/backup/cleanup, auth+CSRF headers with no in-memory body, response origin/path/MIME/size, explicit uncertain retry, cold orphan restoration with zero POST, original-thread completed adoption, owner/cancellation/401 isolation and once-only background completion. `AssistantImageActivityTests` asserts state/percent normalization and exact encoded-field privacy. Injected ephemeral URLProtocol tests prove app logic only, not daemon scheduling/redirects. Run real XCTest/app+extension/device builds in GitHub macOS; signed-device background/lock-screen/force-quit/permissions/Dynamic Island acceptance remains separate.
+
+### Wrong vs correct
+
+Wrong: `willPerformHTTPRedirection` rejects every background redirect, or successful unsigned CI proves a signed phone's island. Correct: record the platform redirect exception, require a direct endpoint, preserve checks that actually run, and keep native build evidence separate from phone/system evidence.
+
 ## 4. Validation and error matrix
 
 | Condition | Required result |

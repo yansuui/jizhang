@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 
 struct APIBinaryResponse {
@@ -43,6 +44,7 @@ final class APIClient: ObservableObject {
     @Published private(set) var ledgerRevision = 0
     let baseURL: URL
     var onUnauthorized: (() -> Void)?
+    var assistantImageUploads: AssistantImageUploadCoordinator?
 
     private let credentialStore: SessionCredentialStore
     private let session: URLSession
@@ -196,6 +198,33 @@ final class APIClient: ObservableObject {
         }
     }
 
+    /// The credential remains in the URLRequest owned by URLSession, never in our outbox.
+    func imageUploadOwner(user: AuthenticatedUser) throws -> AssistantImageUploadOwner {
+        try requireCurrent()
+        guard let cookie, hasSession else { throw APIError.sessionMissing }
+        let fingerprint = SHA256.hash(data: Data(cookie.requestHeader.utf8)).map { String(format: "%02x", $0) }.joined()
+        let account = user.id ?? "session:\(fingerprint)"
+        let key = SHA256.hash(data: Data((baseURL.absoluteString + "\n" + account).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return AssistantImageUploadOwner(key: key, credentialFingerprint: fingerprint, apiIdentity: identity)
+    }
+
+    func imageUploadRequest(conversationID: String) throws -> URLRequest {
+        try requireCurrent()
+        var request = try APIRequestBuilder.make(baseURL: baseURL,
+            path: AssistantPath.conversation(conversationID) + "/messages", method: "POST", cookie: cookie)
+        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 240
+        return request
+    }
+
+    func acceptImageUploadResponse(_ response: HTTPURLResponse, data: Data) throws {
+        try requireCurrent()
+        let http = try checkedResponse(response)
+        try checkStatus(http.statusCode, data: data)
+        try captureCookie(http)
+    }
+
     func clearStoredSession() throws {
         cookie = nil
         try credentialStore.save(nil, server: baseURL.absoluteString)
@@ -205,6 +234,8 @@ final class APIClient: ObservableObject {
     func invalidate() {
         guard !invalidated else { return }
         invalidated = true
+        assistantImageUploads?.deactivate(apiIdentity: identity)
+        assistantImageUploads = nil
         onUnauthorized = nil
         session.invalidateAndCancel()
     }

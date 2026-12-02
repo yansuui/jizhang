@@ -6,5 +6,6 @@ struct JizhangWidgetBundle: WidgetBundle {
     var body: some Widget {
         LedgerBalanceWidget()
         LedgerPurposeWidget()
+        AssistantImageLiveActivityWidget()
     }
 }

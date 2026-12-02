@@ -75,9 +75,13 @@ enum AssistantImageError: LocalizedError {
 }
 
 struct AssistantImageSubmission {
-    let requestID = UUID().uuidString
+    let requestID: String
     let file: AssistantImageFile
     let text: String
+
+    init(requestID: String = UUID().uuidString, file: AssistantImageFile, text: String) {
+        self.requestID = requestID; self.file = file; self.text = text
+    }
 
     var body: JSONValue {
         .object(["clientRequestId": .string(requestID), "text": .string(text),

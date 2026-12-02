@@ -97,7 +97,7 @@ struct AssistantView: View {
                             }
                             .contextMenu {
                                 Button { archiveTarget = conversation } label: { Label("归档对话", systemImage: "archivebox") }
-                                    .disabled(store.archivingID != nil || store.thread(conversation.id).sending)
+                                    .disabled(store.archivingID != nil || store.thread(conversation.id).sending || store.thread(conversation.id).pendingImageSubmission != nil)
                             }
                         }
                     }
@@ -221,7 +221,14 @@ private struct AssistantChatView: View {
                 HStack(spacing: 7) {
                     if state.sending || (state.isGenerating && !state.reconnectNeeded) { ProgressView().controlSize(.mini) }
                     Text(status).font(.caption).foregroundStyle(.secondary)
+                    if let percent = state.imagePercent, state.imagePhase == .uploading {
+                        Text("\(percent)%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                     Spacer(minLength: 0)
+                    if state.pendingImageSubmission != nil || state.backgroundImageID != nil {
+                        Button("取消传输", role: .destructive) { store.cancelImage(in: conversation.id) }
+                            .font(.caption)
+                    }
                 }.padding(.horizontal, 20).padding(.vertical, 8).background(Color(uiColor: .secondarySystemGroupedBackground))
             }
             if let notice = state.notice {

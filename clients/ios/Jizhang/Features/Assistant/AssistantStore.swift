@@ -32,14 +32,17 @@ struct AssistantThread {
     var pendingImageSubmission: AssistantImageSubmission?
     /// A completed parse failure's image can be explicitly retried without freezing the composer.
     var retryableImageSubmission: AssistantImageSubmission?
+    var backgroundImageID: UUID?
+    var imagePhase: AssistantImagePhase?
+    var imagePercent: Int?
     var workflow: JSONValue?
 
     var messages: [AssistantMessage] { generation?.merged(with: history) ?? history.filter(\.isVisible) }
     var isGenerating: Bool { generation.map { !$0.status.isTerminal } ?? false }
-    var composerLocked: Bool { loading || sending || stopping || isGenerating || pendingSubmission != nil || pendingFileSubmission != nil || pendingImageSubmission != nil || actingID != nil }
+    var composerLocked: Bool { loading || sending || stopping || isGenerating || pendingSubmission != nil || pendingFileSubmission != nil || pendingImageSubmission != nil || backgroundImageID != nil || actingID != nil }
     var statusLabel: String? {
-        if sending { return pendingImageSubmission != nil ? "正在上传图片" : "正在发送" }
-        if pendingImageSubmission != nil { return "图片上传结果待核对" }
+        if sending { return pendingImageSubmission != nil ? (imagePhase?.title ?? "正在上传图片") : "正在发送" }
+        if pendingImageSubmission != nil || backgroundImageID != nil { return "图片上传结果待核对" }
         if stopping { return "正在停止" }
         if reconnectNeeded { return "连接已中断" }
         guard let generation else { return nil }
@@ -96,8 +99,21 @@ final class AssistantStore: ObservableObject {
     private var dailyUncertain: [String: () -> Void] = [:]
     private var dailyWillSubmit: [String: () -> Bool] = [:]
     private var completedNativeRequests = Set<String>()
+    private let imageUploads: AssistantImageUploadCoordinator?
+    private var imageUploadObservation: AnyCancellable?
+    private var imageRequestsInFlight = Set<String>()
 
-    init(api: APIClient) { self.api = api }
+    init(api: APIClient) {
+        self.api = api
+        imageUploads = api.assistantImageUploads
+        if let imageUploads {
+            imageUploadObservation = imageUploads.$revision.sink { [weak self] _ in
+                // @Published fires before mutation; inspect the coordinator on the next turn.
+                Task { @MainActor [weak self] in self?.restoreImageUploads() }
+            }
+            restoreImageUploads()
+        }
+    }
     deinit { streamTask?.cancel() }
 
     func thread(_ id: String) -> AssistantThread { threads[id] ?? AssistantThread() }
@@ -176,7 +192,8 @@ final class AssistantStore: ObservableObject {
     }
 
     func archive(_ conversation: AssistantConversation) async {
-        guard archivingID == nil, !thread(conversation.id).sending, thread(conversation.id).actingID == nil else { return }
+        guard archivingID == nil, !thread(conversation.id).sending, thread(conversation.id).pendingImageSubmission == nil,
+              thread(conversation.id).actingID == nil else { return }
         archivingID = conversation.id
         listError = nil
         listTicket = UUID()
@@ -706,6 +723,9 @@ final class AssistantStore: ObservableObject {
         let text = thread(id).draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf16.count <= 2_000 else { update(id) { $0.notice = "消息不能超过 2,000 个字符。" }; return }
         let submission = AssistantImageSubmission(file: image, text: text.isEmpty ? "请识别这张账单图片，先给我核对草案，确认后再记账。" : text)
+        if let imageUploads {
+            imageUploads.cancel(conversationID: id, api: api)
+        }
         update(id) { $0.pendingImageSubmission = submission; $0.retryableImageSubmission = nil }
         await retryImage(in: id)
     }
@@ -725,7 +745,114 @@ final class AssistantStore: ObservableObject {
             return
         }
         // Reuse the frozen submission while uncertain; a definite parse failure gets a fresh request.
-        await retryAttachment(in: id, requestID: submission.requestID, body: submission.body, image: true)
+        if imageUploads != nil { await uploadImage(submission, in: id) }
+        else { await retryAttachment(in: id, requestID: submission.requestID, body: submission.body, image: true) }
+    }
+
+    func cancelImage(in id: String) {
+        guard thread(id).pendingImageSubmission != nil || thread(id).backgroundImageID != nil else { return }
+        imageUploads?.cancel(conversationID: id, api: api)
+        update(id) {
+            $0.pendingImageSubmission = nil; $0.retryableImageSubmission = nil; $0.sending = false
+            $0.backgroundImageID = nil; $0.imagePhase = nil; $0.imagePercent = nil
+            $0.notice = "已停止本机图片传输。服务器可能已接收，请刷新对话核对；确认草案前不会记账。"
+        }
+    }
+
+    private func uploadImage(_ submission: AssistantImageSubmission, in id: String) async {
+        guard let imageUploads, !imageRequestsInFlight.contains(submission.requestID) else { return }
+        imageRequestsInFlight.insert(submission.requestID)
+        update(id) {
+            $0.sending = true; $0.notice = nil; $0.loading = false; $0.readTicket = UUID()
+            $0.imagePhase = .uploading; $0.imagePercent = nil
+        }
+        defer { imageRequestsInFlight.remove(submission.requestID) }
+        do {
+            let response = try await imageUploads.upload(submission, conversationID: id, api: api)
+            guard imageUploads.isActive(for: api), threads[id]?.pendingImageSubmission?.requestID == submission.requestID else { return }
+            applyImageResponse(response.items, submission: submission, in: id)
+            if let record = imageUploads.visibleRecords(for: api).first(where: { $0.requestID == submission.requestID }) {
+                imageUploads.acknowledge(record.id, api: api)
+            }
+        } catch {
+            guard imageUploads.isActive(for: api), threads[id]?.pendingImageSubmission?.requestID == submission.requestID else { return }
+            applyImageFailure(error, in: id)
+            if let record = imageUploads.visibleRecords(for: api).first(where: { $0.requestID == submission.requestID }), record.state == .rejected {
+                imageUploads.acknowledge(record.id, api: api)
+            }
+        }
+    }
+
+    private func applyImageResponse(_ messages: [AssistantMessage], submission: AssistantImageSubmission, in id: String) {
+        update(id) {
+            $0.readTicket = UUID(); $0.loading = false; $0.sending = false
+            $0.history = messages; $0.loaded = true; $0.generation = nil
+            $0.pendingImageSubmission = nil; $0.backgroundImageID = nil; $0.imagePhase = nil; $0.imagePercent = nil
+            if messages.last?.content.error?.code == "AI_RESPONSE_INVALID" {
+                $0.retryableImageSubmission = AssistantImageSubmission(file: submission.file, text: submission.text)
+                $0.notice = "图片识别未成功，原图片仍保留，可重新识别。"
+            } else {
+                $0.retryableImageSubmission = nil; $0.notice = nil
+            }
+            $0.draft = ""; $0.draftRequestID = UUID().uuidString
+            if messages.last?.content.progress?.state == "running" || messages.last?.kind == "attachment" {
+                $0.notice = "图片已上传，识别可能仍在处理中。稍后刷新对话核对草案，确认前不会记账。"
+            }
+        }
+    }
+
+    private func applyImageFailure(_ error: Error, in id: String) {
+        update(id) {
+            $0.sending = false; $0.imagePhase = nil; $0.imagePercent = nil
+            if let error = error as? APIError, (400..<500).contains(error.status), error.status != 408 {
+                $0.pendingImageSubmission = nil; $0.retryableImageSubmission = nil; $0.backgroundImageID = nil
+                $0.notice = error.code == "AI_IMAGE_UNSUPPORTED" ? "当前 AI 配置不支持图片识别，请切换支持图片的模型后重新选择图片。" : error.localizedDescription
+            } else {
+                $0.notice = "图片上传结果尚未核实，请先刷新对话核对。可重试同一次上传，将保留同一请求编号和原图片；确认草案前不会记账。"
+            }
+        }
+    }
+
+    private func restoreImageUploads() {
+        guard let imageUploads, imageUploads.isActive(for: api) else { return }
+        for record in imageUploads.visibleRecords(for: api) {
+            let id = record.conversationID
+            update(id) { $0.backgroundImageID = record.id }
+            if imageRequestsInFlight.contains(record.requestID) {
+                if record.state.isTransferring {
+                    update(id) {
+                        $0.imagePhase = record.state == .recognizing ? .recognizing : .uploading
+                        $0.imagePercent = record.percent
+                    }
+                }
+                continue
+            }
+            if record.state == .rejected {
+                applyImageFailure(imageUploads.failure(record), in: id)
+                imageUploads.acknowledge(record.id, api: api)
+                continue
+            }
+            do {
+                let retained = threads[id]?.pendingImageSubmission
+                let submission = try (retained?.requestID == record.requestID ? retained! : imageUploads.submission(record, api: api))
+                if record.state == .completed {
+                    let response = try imageUploads.completedResponse(record, api: api)
+                    applyImageResponse(response.items, submission: submission, in: id)
+                    imageUploads.acknowledge(record.id, api: api)
+                } else {
+                    update(id) {
+                        $0.pendingImageSubmission = submission; $0.retryableImageSubmission = nil
+                        $0.sending = record.state.isTransferring
+                        $0.imagePhase = record.state == .recognizing ? .recognizing : (record.state.isTransferring ? .uploading : nil)
+                        $0.imagePercent = record.percent
+                        $0.notice = record.state.isTransferring ? "图片正在后台处理，进度尽力更新；确认草案前不会记账。" :
+                            "图片上传结果尚未核实，请先刷新对话核对。可重试同一次上传，将保留同一请求编号和原图片；确认草案前不会记账。"
+                    }
+                }
+            } catch {
+                update(id) { $0.sending = false; $0.notice = "无法读取保留的图片，请取消本机传输后重新选择图片，并先核对对话历史。" }
+            }
+        }
     }
 
     private func retryAttachment(in id: String, requestID: String, body: JSONValue, image: Bool) async {

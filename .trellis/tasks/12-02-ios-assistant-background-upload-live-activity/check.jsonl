@@ -1,0 +1,3 @@
+{"file":".trellis/spec/frontend/ios-client.md","reason":"Quality checks: native project generation, request identity/ownership, no sensitive data in user-visible surfaces and separate device acceptance."}
+{"file":".trellis/spec/frontend/index.md","reason":"Quality-check routing for native iOS client and CI delivery."}
+{"file":".trellis/tasks/12-02-ios-assistant-background-upload-live-activity/research/apple-platform-contracts.md","reason":"Check evidence for background URLSession delegate/file-backed upload and ActivityKit availability, duration, privacy and force-quit limits."}
