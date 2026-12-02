@@ -1,4 +1,5 @@
 import ActivityKit
+import Foundation
 
 /// Generic, privacy-safe state shared by the app and the widget extension.
 enum AssistantImagePhase: String, Codable, Hashable, CaseIterable {
