@@ -35,6 +35,11 @@ struct AssistantImageUploadRecord: Codable, Equatable, Identifiable {
 final class AssistantImageUploadStore {
     static let maximumBodyBytes = 3 * 1_024 * 1_024
     static let maximumResponseBytes = 32 * 1_024 * 1_024
+    static let fileProtectionType: FileProtectionType = .completeUntilFirstUserAuthentication
+    static let protectedWritingOptions: Data.WritingOptions = [
+        .atomic,
+        .completeFileProtectionUntilFirstUserAuthentication
+    ]
     let directory: URL
     private let files = FileManager.default
 
@@ -131,13 +136,11 @@ final class AssistantImageUploadStore {
 
     private func protectedWrite(_ data: Data, to destination: URL) throws {
         try files.createDirectory(at: directory, withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            attributes: [.protectionKey: Self.fileProtectionType])
         var folder = directory
         var options = URLResourceValues(); options.isExcludedFromBackup = true
         try folder.setResourceValues(options)
-        try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: destination.path)
+        try data.write(to: destination, options: Self.protectedWritingOptions)
         var file = destination
         try file.setResourceValues(options)
     }

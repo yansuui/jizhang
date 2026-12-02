@@ -25,8 +25,7 @@ final class AssistantImageUploadTests: XCTestCase {
         for forbidden in ["private merchant note", "receipt.jpg", "fileBase64", "jizhang_session", "fixture-token"] {
             XCTAssertFalse(text.contains(forbidden))
         }
-        let attributes = try FileManager.default.attributesOfItem(atPath: storage.bodyURL(record.id).path)
-        XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .completeUntilFirstUserAuthentication)
+        try assertFileProtection(storage.bodyURL(record.id), suffix: "body")
         XCTAssertEqual(try storage.bodyURL(record.id).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
         try storage.remove(record.id)
         XCTAssertTrue(try storage.load().isEmpty)
@@ -47,8 +46,7 @@ final class AssistantImageUploadTests: XCTestCase {
             XCTAssertEqual(try storage.response(record.id), response)
             for suffix in ["body", "json", "response"] {
                 let file = storage.directory.appendingPathComponent(record.id.uuidString + "." + suffix)
-                let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-                XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .completeUntilFirstUserAuthentication, suffix)
+                try assertFileProtection(file, suffix: suffix)
                 XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true, suffix)
             }
         }
@@ -284,6 +282,26 @@ final class AssistantImageUploadTests: XCTestCase {
         let second = AssistantImageBackgroundCompletion()
         second.finish(); second.receive { calls += 1 }; second.finish()
         XCTAssertEqual(calls, 3)
+    }
+
+    @MainActor
+    private func assertFileProtection(
+        _ file: URL,
+        suffix: String,
+        filePath: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        XCTAssertEqual(AssistantImageUploadStore.fileProtectionType,
+                       .completeUntilFirstUserAuthentication, suffix, file: filePath, line: line)
+        XCTAssertEqual(AssistantImageUploadStore.protectedWritingOptions,
+                       [.atomic, .completeFileProtectionUntilFirstUserAuthentication], suffix, file: filePath, line: line)
+#if targetEnvironment(simulator)
+        // Simulator filesystems don't expose persisted iOS protection-key evidence.
+#else
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType,
+                       .completeUntilFirstUserAuthentication, suffix, file: filePath, line: line)
+#endif
     }
 
     @MainActor
