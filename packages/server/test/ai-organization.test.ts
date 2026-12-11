@@ -6,6 +6,8 @@ import { loadConfig } from '../src/config.js';
 import { closeDatabase, initializeDatabase, type Db } from '../src/db/index.js';
 import { SESSION_COOKIE } from '../src/plugins/auth.js';
 import { AuthService } from '../src/services/auth-service.js';
+import { allocateRefundIncome } from '../src/services/financial-fund-refund-allocation.js';
+import { financialTransactionToken } from '../src/services/financial-purpose-store.js';
 
 const USERNAME = 'quiz';
 const PASSWORD = 'correct horse battery staple';
@@ -33,12 +35,12 @@ async function post(url: string, payload?: Record<string, unknown>) {
   });
 }
 
-function insertCategory(id: string, name: string): void {
+function insertCategory(id: string, name: string, type = 0): void {
   db.prepare(
     `INSERT INTO categories
        (id, name, type, parent_id, icon, color, sort_order, is_builtin, deleted, updated_at)
-     VALUES (?, ?, 0, NULL, 'folder', 1, 20, 0, 0, ?)`,
-  ).run(id, name, NOW);
+     VALUES (?, ?, ?, NULL, 'folder', 1, 20, 0, 0, ?)`,
+  ).run(id, name, type, NOW);
 }
 
 function insertTransaction(id: string, categoryId: string, tags: string[], note: string): void {
@@ -243,6 +245,46 @@ describe('AI organization preview and category merge', () => {
       (db.prepare('SELECT category_id FROM recurring_occurrences WHERE id = ?').get('organization-pending') as { category_id: string }).category_id,
     ).toBe('organization-source');
     expect((db.prepare('SELECT COUNT(*) AS count FROM ai_organization_audit').get() as { count: number }).count).toBe(4);
+  });
+
+  it('refreshes an existing refund allocation when category merge is applied and undone', async () => {
+    seedDependencies();
+    insertCategory('organization-income-source', '其他收入', 1);
+    insertCategory('organization-income-target', '其他收入', 1);
+    db.prepare(`INSERT INTO transactions
+      (id,type,amount_cents,category_id,account_id,date,note,tags_json,is_refund,deleted,updated_at)
+      VALUES ('organization-refund',1,3000,'organization-income-source',?,?,'退款','[]',1,0,?)`)
+      .run(ACCOUNT, NOW, NOW);
+    allocateRefundIncome(db, { transactionId: 'organization-refund', actorId: null, operationId: null, now: NOW, sourceCreated: true });
+
+    const initial = db.prepare('SELECT source_token FROM financial_fund_income_allocations WHERE transaction_id=?')
+      .get('organization-refund') as { source_token: string };
+    const preview = (await post('/api/v1/ai/organization-preview')).json() as {
+      previewHash: string;
+      actions: { actionId: string; kind: string; sourceId: string; targetId: string; status: string }[];
+    };
+    const merge = preview.actions.find((action) => action.kind === 'category-merge' && action.sourceId === 'organization-income-source');
+    expect(merge).toMatchObject({ sourceId: 'organization-income-source', status: 'ready' });
+    const applied = await post('/api/v1/ai/organization-apply', { previewHash: preview.previewHash, actionIds: [merge!.actionId] });
+    expect(applied.statusCode).toBe(200);
+    const afterApply = db.prepare('SELECT source_token,revision FROM financial_fund_income_allocations WHERE transaction_id=?')
+      .get('organization-refund') as { source_token: string; revision: number };
+    expect(afterApply.revision).toBe(2);
+    expect(afterApply.source_token).not.toBe(initial.source_token);
+    expect(afterApply.source_token).toBe(financialTransactionToken({
+      id: 'organization-refund', type: 1, amountCents: 3000, categoryId: merge!.targetId,
+      accountId: ACCOUNT, date: NOW, isRefund: true, deleted: false,
+    }));
+
+    const undone = await post('/api/v1/ai/organization-undo', { operationId: applied.json().operationId as string });
+    expect(undone.statusCode).toBe(200);
+    const afterUndo = db.prepare('SELECT source_token,revision FROM financial_fund_income_allocations WHERE transaction_id=?')
+      .get('organization-refund') as { source_token: string; revision: number };
+    expect(afterUndo.revision).toBe(3);
+    expect(afterUndo.source_token).toBe(financialTransactionToken({
+      id: 'organization-refund', type: 1, amountCents: 3000, categoryId: 'organization-income-source',
+      accountId: ACCOUNT, date: NOW, isRefund: true, deleted: false,
+    }));
   });
 
   it('rejects a stale preview before writing', async () => {

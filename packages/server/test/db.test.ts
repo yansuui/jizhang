@@ -79,7 +79,7 @@ describe('migrations', () => {
     const result = '{"transaction":{"id":"legacy-transaction"}}';
     db.prepare('INSERT INTO assistant_pending_actions(id,conversation_id,source_message_id,tool_name,arguments_json,preview_json,fingerprint,status,result_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
       .run('legacy-action', 'legacy-chat', 'legacy-source', 'transaction.create', '{}', '{}', 'fingerprint', 'confirmed', result, 1, 1);
-    expect(runMigrations(db, null).applied).toEqual([27]);
+    expect(runMigrations(db, null).applied).toEqual(MIGRATIONS.filter((migration) => migration.version >= 27).map((migration) => migration.version));
     expect(db.prepare('SELECT status,result_json,result_message_id FROM assistant_pending_actions WHERE id=?').get('legacy-action')).toEqual({ status: 'confirmed', result_json: result, result_message_id: null });
     expect(runMigrations(db, null).applied).toEqual([]);
   });
@@ -88,7 +88,7 @@ describe('migrations', () => {
     const result = JSON.stringify({ inserted: 2, skipped: 0, total: 2 });
     db.prepare('INSERT INTO assistant_csv_previews(id,request_id,request_hash,kind,file_hash,fingerprint,preview_json,result_json,expires_at) VALUES(?,?,?,?,?,?,?,?,?)')
       .run('legacy-csv', 'legacy-request', 'request-hash', 'transactions', 'file-hash', 'fingerprint', '{}', result, 1000);
-    expect(runMigrations(db, null).applied).toEqual([25, 26, 27]);
+    expect(runMigrations(db, null).applied).toEqual(MIGRATIONS.filter((migration) => migration.version >= 25).map((migration) => migration.version));
     expect(db.prepare('SELECT result_json,confirmed_at FROM assistant_csv_previews WHERE id=?').get('legacy-csv')).toEqual({ result_json: result, confirmed_at: null });
     expect(runMigrations(db, null).applied).toEqual([]);
   });

@@ -1642,6 +1642,10 @@ describe('financial planning refund lifecycle', () => {
     const a = await createExpense({ accountId: base.accountId, categoryId: base.essentialsCategoryId, amountCents: 10_000 });
     const b = await createExpense({ accountId: base.accountId, categoryId: base.essentialsCategoryId, amountCents: 10_000 });
     const refund = await createRefund({ accountId: base.accountId, categoryId: base.incomeCategoryId, amountCents: 5_000, linkedOriginalIds: [a.id, b.id] });
+    // This case exercises a pre-auto-allocation refund whose funding still follows legacy splits.
+    // New refunds have a ratio decision and intentionally do not consume these split credits.
+    db.prepare('DELETE FROM financial_fund_income_allocations WHERE transaction_id=?').run(refund.id);
+    db.prepare('DELETE FROM financial_fund_income_allocation_revisions WHERE transaction_id=?').run(refund.id);
     expect((await putSplits(refund.id, [{ originalTransactionId: a.id, amountCents: 3_000 }, { originalTransactionId: b.id, amountCents: 2_000 }])).statusCode).toBe(200);
     db.prepare('UPDATE financial_refund_splits SET amount_cents = 6000 WHERE refund_tx_id = ? AND original_tx_id = ?').run(refund.id, a.id);
     const review = await refundReview(refund.id);

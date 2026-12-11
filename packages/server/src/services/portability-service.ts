@@ -45,6 +45,7 @@ import { createBackup } from '../cli-db.js';
 import type { Db } from '../db/index.js';
 import { decodeBillFile } from './bill-decode.js';
 import { parseFundPurpose, TransactionService, ValidationError } from './transaction-service.js';
+import { allocateRefundIncome } from './financial-fund-refund-allocation.js';
 import { writeFundPurpose } from './financial-fund-purpose-store.js';
 import { writeBillPurposeOverride } from './financial-purpose-store.js';
 
@@ -664,6 +665,9 @@ export class PortabilityService {
             });
           }
         }
+        if (row.isRefund) {
+          allocateRefundIncome(this.db, { transactionId: row.id, actorId: this.actorId, operationId: null, now: at, sourceCreated: true });
+        }
       }
     });
     insertMany(pendingRows);
@@ -1073,6 +1077,9 @@ export class PortabilityService {
           item.isRefund ? 1 : 0,
           at,
         );
+        if (item.isRefund) {
+          allocateRefundIncome(this.db, { transactionId: item.id, actorId: this.actorId, operationId: null, now: at, sourceCreated: true });
+        }
       }
       return {
         accountId: resolved.accountId,

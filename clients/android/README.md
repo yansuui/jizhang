@@ -1,5 +1,7 @@
 # 记账 Android App：当前功能目录
 
+**2026-12-11 退款四用途分配后端契约局部复核：** 服务端成功新建/导入退款、或将现有收入转为退款时，会在同一账本事务内按有效当前比例自动写入四用途分配；已有退款分摊决定保留原复核路径。Android 源码未读取/展示响应 `fundIncomeAllocated` 字段，也未新增页面或请求字段；本轮仅更新 L04.07、API 对照、已知缺口与变更记录。此处记录服务端源码契约，不表示后端已部署、退款账本数据已回填、Android 已重建/装机或完成设备验收。
+
 **2026-11-06 native completion contract source recheck:** Only A020/A093/A113 and sections6.5/9.3/10/11.0/12.3 were rechecked. POST native-completions is additive backend/iOS capability; Android has no consumer, native result callback or continuation UI. Existing feature IDs, unrelated audit dates and historical totals remain. No Android product code, device/live-provider or deployment verification is claimed.
 
 
@@ -249,7 +251,7 @@
 | L04.04 | 分类网格按收支类型展示子分类、可选；有子类的支出父分类展示但不可选并提示“父分类不能直接记账”（服务端拒绝父分类记账）。账户列表选择；旧ID不在可用列表时显示已选项目暂不可用且保留ID，服务端决定可保存性；没有可用项时提示先添加。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)|
 | L04.05 | 日期支持文本和Material DatePicker，确认应用、取消不改；DatePicker用UTC转换确保日期显示，API保存用设备本地日期解析；parseDateInput不宽松且需解析完整文本，但没有固定宽度YYYY-MM-DD正则。服务端日期须≥2000-01-01且不超过服务器当前时间+1天。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)、[format.kt](app/src/main/java/com/yansuu1/jizhang/ui/format.kt)、[transaction-service.ts](../../packages/server/src/services/transaction-service.ts)|
 | L04.06 | 备注与标签收进默认折叠的“更多”区；新建时不展开，编辑中已有备注/标签/用途或退款种子时自动展开。折叠仅控制可见性，不清空草稿；展开后的备注为单行（IME避让），点金额可切回数字键盘。标签可手动输入或点“选择已有标签（可多选）”弹出可搜索列表，GET /tags读取，选择只更新草稿、保存前不写入；现有去重/长度/数量限制不变。源码与JVM检查通过，真机IME待验。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)、[tags.ts](../../packages/server/src/services/tags.ts)|
-| L04.07 | 仅收入提供退款标记；标记后可多选原支出，原支出不被改写；非退款收入/支出保存均强制空refundLinkedTxIds。服务端允许退款不关联任何原支出；不验证退款金额≤原支出金额。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)、[transaction-service.ts](../../packages/server/src/services/transaction-service.ts)|
+| L04.07 | 仅收入提供退款标记；标记后可多选原支出，原支出不被改写；非退款收入/支出保存均强制空refundLinkedTxIds。服务端允许退款不关联任何原支出；不验证退款金额≤原支出金额。2026-12-11 后端契约：新建/导入退款及普通收入转退款在账本写入事务内按有效当前比例自动分配四用途，自动分配不创建工资记录；已有退款分摊决定不会被普通编辑覆盖。Android 尚未读取/展示 `fundIncomeAllocated`，此为服务端行为，不代表 Android 专用分配界面已适配。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)、[transaction-service.ts](../../packages/server/src/services/transaction-service.ts)、[financial-fund-refund-allocation.ts](../../packages/server/src/services/financial-fund-refund-allocation.ts)|
 | L04.08 | 统一顶部与底部保存按钮为单次同步门控提交函数 `submit()`，保存中拦截重复点击防双写；表单校验失败与保存错误在顶部浮层显示（默认 4500ms，同文新事件重置，支持手动 ✕ 关闭与无障碍推荐延时延长）；保存成功触发父级刷新令牌就地刷新来源数据。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)、[TransactionEditorHelper.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditorHelper.kt)、[TransactionTopErrorHelper.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionTopErrorHelper.kt)|
 | L04.09 | 取消和系统返回统一requestClose；加载后与baseline比较所有账单字段/关联，修改后提示放弃修改/继续编辑；saving时拦截离开。草稿不持久化。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)|
 | L04.10 | 固定金额/键盘/保存；滚动区顺序为收支类型、分类、账户/日期、“更多”（备注/标签/用途，折叠状态仅影响显示），收入退款关联仍独立显示。折叠时若备注/标签拥有焦点会先收起输入法但保留值；小屏/IME遮挡仍待设备验收。 |[TransactionEditSheet.kt](app/src/main/java/com/yansuu1/jizhang/ui/TransactionEditSheet.kt)|
@@ -380,7 +382,7 @@
 
 | Android 功能 | 接口 | 与后端的差异 |
 |---|---|---|
-| 月账单/搜索/关联picker/最近列表 | GET `/api/v1/transactions`（`accountId` 为单个资金账户 ID，全部账户时省略）；GET `/:id`；POST；PATCH `/:id`；DELETE `/:id` | 新 `search` 与账户/类型等条件组合，全部历史省略 from/to；搜索逐页要求顶层 `searchVersion=1` 及一致的64位十六进制 `searchRevision`。旧 `q` 协议不变且账单搜索不使用它。自动500/批完整读取（100000笔上限）；picker仍50/页，首页5笔。历史元数据 includeDeleted 不等于包含已删除账单 |
+| 月账单/搜索/关联picker/最近列表 | GET `/api/v1/transactions`（`accountId` 为单个资金账户 ID，全部账户时省略）；GET `/:id`；POST；PATCH `/:id`；DELETE `/:id` | 新 `search` 与账户/类型等条件组合，全部历史省略 from/to；搜索逐页要求顶层 `searchVersion=1` 及一致的64位十六进制 `searchRevision`。旧 `q` 协议不变且账单搜索不使用它。自动500/批完整读取（100000笔上限）；picker仍50/页，首页5笔。成功新建/导入或转换成退款后，服务端原子分配四用途并返回既有 additive `fundIncomeAllocated: true` 标记；Android 当前模型未读取该字段。历史元数据 includeDeleted 不等于包含已删除账单 |
 | 四用途交易 | POST `/api/v1/transactions`；PATCH `/api/v1/transactions/:id` | 服务端 `fundPurpose` 支持 `growth`、`reserve`、`essentials`、`joy` 及显式清除；用途 PATCH 要求操作键、`expectedFundPurposeRevision` 与交易 token。Android 仅使用旧的两值支出 `financialPurpose`；canonical 显式用途存在后，旧用途修改缺少基金 revision 会返回 409，尚未接入新合同（L04.11）。 |
 | 原支出退款反查 | GET `/api/v1/transactions/:id` 返回refundSummary/refundDetails | 当前Android详情未展示这些字段 |
 | 分类/账户 | GET、POST `/categories` `/accounts`；PATCH/DELETE `/:id`；POST `/:id/move`；GET `/:id/usage` | 后端可传sortOrder，Android仅上下移动；分类类型编辑未开放；includeDeleted用于历史显示但管理列表不显示已删除项 |
@@ -951,7 +953,7 @@
 - **B-GAP01：预算页待处理卡不是处理入口**；普通成功预算页面没有显式刷新按钮，需切页/切周期等触发重新加载。工资流程onSaved为空，直到退出流程回预算重新组合才更新预算。
 - **B-GAP02：近30天上界已源码修复（2026-10-30）**。统计页只用服务端window返回的同次now−720小时至now；无接口时明确不可用，不退回设备日历。JVM/API回归与设备/跨时区交互验收分别记录，设备待验。
 - **S-GAP01：工资只列最近200笔，无分页；工资删除不进入交易回收站。** Android 旧工资创建现已带操作键并保留原请求供核对/重放；但当前服务端对未提交的旧创建请求返回 410，仅已提交相同用户/键/原载荷可重放。版本 1 基金工资创建和其编辑/删除合同尚未接入 Android（§4.8），不能把旧键重放等同于新建已兼容。设备及最终整合待验。
-- **L-GAP09：四用途基金交易未接入 Android。** 表单仍仅支出两值旧 `financialPurpose`，不发送 `expectedFundPurposeRevision`；对已有显式 canonical 用途的旧字段变更，服务端拒绝为 409。服务端四值支持不等于客户端四用途录入/编辑可用；设备及最终整合待验。
+- **L-GAP09：四用途基金交易未接入 Android。** 表单仍仅支出两值旧 `financialPurpose`，不发送 `expectedFundPurposeRevision`；对已有显式 canonical 用途的旧字段变更，服务端拒绝为 409。2026-12-11 服务端已将新建/导入/转换的退款收入原子加入四用途；Android 尚未解析/显示 `fundIncomeAllocated` 或退款分配余额状态，普通非工资收入仍需既有服务端确认分配流程。服务端退款能力不等于客户端四用途录入/完整 UI 已接入；设备及最终整合待验。
 - **L-GAP04：账单金额允许多余小数并四舍五入，与工资的最多两位小数正则、账户初始余额的精确整数分转换不同**；初始余额可接受指数或多余末尾零但拒绝非零厘精度。账单编辑/工资日期表单支持范围仍由服务端最终拒绝，DatePicker本身未限制2000..now+1天。
 - **L-GAP05：详情关联读取的runCatching吞掉所有Exception**，其中可能包含AuthExpiredException与取消，局部无法区分失败原因。但 ApiClient 拦截器与 MainActivity 仍会处理任一非登录 HTTP401，不能据此断言关联阶段401缺少全局登录导航。这是局部静态错误边界，不是本轮改动。
 - **L-GAP06：旧注释与现行函数冲突**。首页/图表用“净支出”文案，但退款已不冲减支出；shared/budget-engine开头、AccountFlow字段注释及旧frontend规范残留旧口径，功能README应明确实际运行函数。
@@ -1366,6 +1368,7 @@
 
 | 日期 | 变更 | 证据等级 |
 |---|---|---|
+| 2026-12-11（退款四用途后端契约局部复核） | 保留 L04.07 与 L-GAP09 稳定 ID；记录服务端新建/导入/转换退款时原子按当前有效比例自动分配、历史分摊复核保护及响应 `fundIncomeAllocated` 标记。Android 源码未读取标记、未新增 UI/API 字段；本轮不重算功能总数，不推进其他审计日期。 | 后端源码与隔离回归见[本任务验证记录](../../.trellis/tasks/12-10-refund-auto-allocation/implement.md)；不表示 Android 编译/装机、服务部署或真实账本回填。 |
 | 2026-11-04（工资与用途协议局部复核） | 保留 S01.02/04–09/12、L04.11 稳定 ID；修正工资/API/缺口为 Android 旧模板请求与当前服务端新基金合同不兼容，并区分已提交旧请求原键重放、未提交旧请求 410 及旧用途缺基金 CAS 的 409；不声称四用途 Android UI 已实现。不推进全库审计日期。 | 本轮仅局部源码核对；工资实现代理报告其执行时 4 文件 32 测试通过，交易实现代理报告其执行时 3 文件 139 测试通过，服务端 lint/typecheck 由代理报告通过；并行变化下最终整合待复核。未新增 Android JVM/设备/部署验证，设备待验。 |
 | 2026-11-01（账单搜索局部复核） | 保留 L02 稳定 ID：新增名称或金额搜索，默认全部历史、可切所选月并组合账户/收支类型；清空回月视图；逐页和月汇总校验 `searchVersion=1` 与64位 `searchRevision` 快照一致性，全历史不请求汇总且日期含年份；保留完整分页安全上限和查询代次隔离。 | 本地 Android JVM 63 套/580 项通过，lintDebug 0 error/43 warnings，assembleDebug 通过（APK 22,112,428 字节，SHA-256 `E29593BE7FE956F25C142514CA1854EEA3CBD19251EB7924A34CEC66D76B7C4A`）；连线测试不等于触摸验证。配套服务端须单独部署，未安装或进行设备交互验证。 |
 | 2026-10-31（T12财务与导入外层离开守卫） | P017–P020/B03.08/S01.10/A001/D014：新增 `NavigationLeaveGuard.kt`（`NavigationLeaveCoordinator`、`LeaveGuard` 与 `ActiveNavigationHandlers`），严格遵循同一 owner 未决请求只保留首次目标、代次提升后拒绝旧 owner 延迟允许、失活仅能注销自身 ownerKey；MainShell 底栏切换与底层系统返回优先咨询 leaveCoordinator；FinancialHostScreen（联动 MonthlyPlan/ManualGoals、FinancialExecution 及 Scenario）在包含脏草稿或打开手动目标时向外注册离开守卫并分层拦截返回；PlatformImportHost 在所有分支前注册，且 AssistantBatchImportWorkspace 内部包含草稿、内存原件、提交中或未决恢复状态（UNKNOWN）时弹窗二次确认；离开只停止本地等待，绝不删除重放元数据或撤销服务端提交。 | 单元测试 `NavigationLeaveGuardTest`（覆盖底栏拦截/允许恰好一次、重复点击防重弹、旧owner延迟允许失效、内层先于外层关闭）与 `FinancialHostAndWorkOwnerTest` 全部通过；系统 Back 硬件按键、TalkBack 与手势离开仍 DEVICE PENDING，未部署/未真机安装。 |

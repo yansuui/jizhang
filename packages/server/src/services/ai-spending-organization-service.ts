@@ -26,6 +26,7 @@ import {
 } from './ai-types.js';
 import { normaliseTags, parseTagsJson, serialiseTags } from './tags.js';
 import { TagCatalogService } from './tag-catalog-service.js';
+import { refreshRefundIncomeAllocation } from './financial-fund-refund-allocation.js';
 
 /** Provisional cap/batch calibrated synthetically; NOT production-accepted numbers. */
 const MAX_ELIGIBLE_ROWS = 500;
@@ -838,12 +839,14 @@ export class AiSpendingOrganizationService {
     const afterTransactions: { id: string; category_id: string; tags_json: string }[] = [];
     const createdCategoryIds: string[] = [];
     const catalog = new TagCatalogService(this.db, this.now);
+    const operationId = randomUUID();
 
     const run = this.db.transaction((): string => {
       for (const suggestion of selectedSuggestions) {
         if (suggestion.kind === 'category' && suggestion.transactionId !== null && suggestion.afterCategoryId !== null) {
           this.db.prepare('UPDATE transactions SET category_id = ?, updated_at = ? WHERE id = ?')
             .run(suggestion.afterCategoryId, nowMs, suggestion.transactionId);
+          refreshRefundIncomeAllocation(this.db, { transactionId: suggestion.transactionId, operationId, now: nowMs });
           afterTransactions.push({
             id: suggestion.transactionId,
             category_id: suggestion.afterCategoryId,
@@ -878,7 +881,6 @@ export class AiSpendingOrganizationService {
         transactions: afterTransactions,
         createdCategoryIds,
       };
-      const operationId = randomUUID();
       this.db
         .prepare(
           `INSERT INTO ai_organization_operations
@@ -889,7 +891,7 @@ export class AiSpendingOrganizationService {
       return operationId;
     });
 
-    const operationId = run();
+    run();
     return { operationId, status: 'applied', appliedActions: appliedIds };
   }
 
@@ -931,10 +933,14 @@ export class AiSpendingOrganizationService {
       if (current === undefined || current.modules_json !== update.before_modules) throw new AiOrganizationConflictError('模板已变化，无法撤销。');
     }
 
+    const afterById = new Map(after.transactions.map((tx) => [tx.id, tx]));
     const run = this.db.transaction((): void => {
       for (const tx of before.transactions) {
         this.db.prepare('UPDATE transactions SET category_id = ?, tags_json = ?, updated_at = ? WHERE id = ?')
           .run(tx.category_id, tx.tags_json, nowMs, tx.id);
+        if (afterById.get(tx.id)?.category_id !== tx.category_id) {
+          refreshRefundIncomeAllocation(this.db, { transactionId: tx.id, operationId, now: nowMs });
+        }
       }
       for (const categoryId of after.createdCategoryIds) {
         this.db.prepare('UPDATE categories SET deleted = 1, updated_at = ? WHERE id = ?').run(nowMs, categoryId);

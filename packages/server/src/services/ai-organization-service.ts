@@ -21,6 +21,7 @@ import {
 } from './ai-types.js';
 import { normaliseTags, parseTagsJson, serialiseTags } from './tags.js';
 import { TagCatalogService } from './tag-catalog-service.js';
+import { refreshRefundIncomeAllocation } from './financial-fund-refund-allocation.js';
 
 const MAX_SELECTED_ACTIONS = 100;
 const MAX_SAMPLE_IDS = 5;
@@ -986,12 +987,13 @@ export class AiOrganizationService {
     }
   }
 
-  private applyProjection(projection: AuditProjection, at: number): void {
+  private applyProjection(projection: AuditProjection, at: number, operationId: string | null = null): void {
     for (const row of projection.transactions ?? []) {
       if (row.categoryId !== undefined) {
         this.db
           .prepare('UPDATE transactions SET category_id = ?, updated_at = ? WHERE id = ?')
           .run(row.categoryId, at, row.id);
+        refreshRefundIncomeAllocation(this.db, { transactionId: row.id, operationId, now: at });
       }
       if (row.tagsJson !== undefined) {
         const catalog = new TagCatalogService(this.db, () => at);
@@ -1095,7 +1097,7 @@ export class AiOrganizationService {
     this.db.transaction(() => {
       for (const plan of selected) {
         this.assertProjection(plan.before, 'before');
-        this.applyProjection(plan.after, at);
+        this.applyProjection(plan.after, at, operationId);
         this.insertAudit(operationId, 'apply', plan, plan.before, plan.after, 'applied', at);
       }
     })();
@@ -1146,7 +1148,7 @@ export class AiOrganizationService {
           sourceId: event.source_id,
           targetId: event.target_id,
         } as const;
-        this.applyProjection(before, at);
+        this.applyProjection(before, at, operationId);
         this.insertAudit(operationId, 'undo', plan, after, before, 'undone', at);
       }
     })();

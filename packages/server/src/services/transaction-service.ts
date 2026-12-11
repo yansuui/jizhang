@@ -43,6 +43,8 @@ import {
   writeBillPurposeOverride,
 } from './financial-purpose-store.js';
 import { invalidateFinancialRefundSources } from './financial-source-lifecycle.js';
+import { invalidateIncomeAllocation } from './financial-fund-income-allocation.js';
+import { allocateRefundIncome } from './financial-fund-refund-allocation.js';
 import { assertFundPurposeRevision, writeFundPurpose } from './financial-fund-purpose-store.js';
 import { ConflictError, NotFoundError, ValidationError } from './transaction-errors.js';
 import type {
@@ -673,6 +675,9 @@ export class TransactionService {
       writeFundPurpose(this.db, rowId, prepared.fundPurpose, actorId ?? this.resolveActorId(), operationId, nowMs, hasFundPurpose(input));
     }
 
+    if (prepared.isRefund) {
+      allocateRefundIncome(this.db, { transactionId: rowId, actorId: actorId ?? this.actorId ?? null, operationId, now: nowMs, sourceCreated: true });
+    }
     return this.getByIdOrThrow(rowId);
   }
 
@@ -962,6 +967,10 @@ export class TransactionService {
       explicitPurpose || (current.financialPurpose !== null && next.type !== TYPE_EXPENSE);
     const auditActorId = needsPurposeWrite ? (actorId ?? this.resolveActorId()) : null;
 
+    if (current.isRefund && !next.isRefund) {
+      invalidateIncomeAllocation(this.db, id, nowMs);
+    }
+
     if (explicitPurpose) {
       writeBillPurposeOverride(this.db, {
         transactionId: id,
@@ -988,6 +997,9 @@ export class TransactionService {
       writeFundPurpose(this.db, id, next.fundPurpose, auditActorId, operationId, nowMs, hasFundPurpose(input));
     }
 
+    if (next.isRefund) {
+      allocateRefundIncome(this.db, { transactionId: id, actorId: actorId ?? this.actorId ?? null, operationId, now: nowMs });
+    }
     return this.getByIdOrThrow(id);
   }
 
@@ -1080,6 +1092,7 @@ export class TransactionService {
         reason: 'purge',
         now: nowMs,
       });
+      invalidateIncomeAllocation(this.db, id, nowMs);
       this.db
         .prepare('DELETE FROM refund_links WHERE refund_tx_id = ? OR original_tx_id = ?')
         .run(id, id);
@@ -1127,6 +1140,7 @@ export class TransactionService {
           reason: 'purge',
           now: nowMs,
         });
+        for (const id of ids) invalidateIncomeAllocation(this.db, id, nowMs);
         // A subquery keeps the parameter count constant for any table size;
         // binding every deleted id here would hit SQLite's variable limit.
         this.db

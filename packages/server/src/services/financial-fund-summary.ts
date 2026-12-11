@@ -79,6 +79,8 @@ export function readFundSummary(db: Db, now: number): FundSummaryView {
     for (const row of allocationRows) {
       const id = row['transaction_id'];
       const tx = text(id) ? txMap.get(id) : undefined;
+      // Removed receipts retain their audit history but represent no live funding or issue.
+      if (tx === undefined || tx['deleted'] === 1) continue;
       try {
         if (!text(id) || tx === undefined || !positive(row['revision']) || !positive(row['amount_cents'])) throw new Error('missing');
         if (tx['deleted'] !== 0 || tx['type'] !== 1) throw new Error('not a live income');

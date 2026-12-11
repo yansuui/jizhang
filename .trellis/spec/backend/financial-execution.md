@@ -41,3 +41,69 @@ Implements Phase 1 of the four-purpose execution system (`/api/v1/financial-plan
 - `GET/PUT /api/v1/financial-planning/bill-purposes/:transactionId`: bill-level purpose override with CAS.
 - `GET/PUT /api/v1/financial-planning/refunds/:refundId/splits`: refund review queue and multi-original split confirmation.
 - `GET /api/v1/financial-planning/operations/:operationId`: operation replay recovery.
+
+## 4. Automatic Refund-Income Allocation
+
+### 1. Scope / Trigger
+
+Apply this contract when a refund income is newly saved/imported, edited, reclassified by either AI organization service, or when migration 028 upgrades a ledger. The allocation is a four-purpose fund decision attached to the existing transaction; it never creates a salary or changes ordinary income/expense totals.
+
+### 2. Signatures
+
+- Ledger writers call `allocateRefundIncome(db, { transactionId, actorId, operationId, now, sourceCreated? })` inside their existing SQLite transaction.
+- AI category rewrite/undo calls `refreshRefundIncomeAllocation(db, { transactionId, operationId?, now })`; this refreshes only an already active ratio allocation and does not create one for an undecided bill.
+- Migration 028 calls `backfillRefundAllocations(db)` once through the existing versioned migration runner.
+- No new HTTP route or request field is added. The bill response's existing additive `fundIncomeAllocated` marker is true when an active allocation exists.
+
+### 3. Contracts
+
+- A newly created refund, including native CSV/platform CSV/confirmed merged import, is allocated using the current valid fund ratios in the same transaction as the bill. Preview/review remains read-only. A failed allocation rolls back the whole bill/import write.
+- Editing a refund with an active allocation updates its source token and cents using its frozen ratios; ratio-config changes do not rebalance it. Note/tag-only edits are token no-ops.
+- AI category apply/undo refreshes the active allocation token after updating `category_id`, before the encompassing SQLite transaction commits. No active allocation means no refresh and no automatic creation.
+- Migration 028 allocates only live refund-income rows lacking both any income-allocation history and any refund split set/split row. Existing confirmed, cleared, invalidated or purged decisions remain on their pre-existing review path. Invalid fund configuration is not guessed: migration skips the backfill; a regular new refund write fails atomically.
+- `sourceCreated: true` is reserved for genuinely inserted receipts, including a new/imported refund reusing a purged ID. An edit must not use it: historical split audits (including purged tombstones) block automatic creation. Deleted/purged transactions fund nothing; restoring an old refund does not revive its prior split attribution.
+- An allocated refund is counted once by continuous four-purpose funds and no longer credits original-purpose refund splits. The ledger still reports the gross income and account arithmetic remains unchanged.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required outcome |
+|---|---|
+| New live income refund and valid current config | Store one frozen allocation revision in the bill writer's transaction; report `fundIncomeAllocated: true` |
+| Ordinary income or expense | Do not auto-allocate |
+| Active allocation with identical source token | No-op; preserve revision and ratios |
+| Existing allocation with changed refund source facts | Append a revision under the frozen ratios |
+| Historical split decision exists, no active ratio allocation, ordinary edit | Keep the decision unresolved for its original review path; do not create allocation |
+| New source reuses an ID with old purged split audit | Allocate the new source; old audit remains immutable |
+| Invalid configuration during ordinary new refund write | Fail and roll back ledger plus allocation |
+| Invalid configuration during upgrade backfill | Leave refund unresolved; do not guess ratios or block ordinary ledger startup |
+
+### 5. Good / Base / Bad Cases
+
+- **Good:** Insert 3000 cents under 25/15/50/10 and atomically persist 750/450/1500/300 cents. AI recategorization updates the token while preserving those ratios.
+- **Base:** Replaying an import or editing only note/tags leaves the active allocation revision unchanged.
+- **Bad:** Automatically allocate a historical refund that has an invalidated/purged split-set audit during an ordinary edit, or refresh only the transaction but not its active allocation token during AI reclassification; either loses the user's review decision or makes the fund summary report a stale source.
+
+### 6. Tests Required
+
+- `refund-auto-allocation.test.ts`: assert direct and import writes, rollback, integer-cent conservation, one-time/idempotent migration, ratio freezing, purged-ID reuse, and that a historical split decision survives ordinary edits.
+- `ai-spending-organization.test.ts` and `ai-organization.test.ts`: assert allocation token/revision changes on category apply and undo in the same transaction; the token must equal the current transaction facts after each operation.
+- Related ledger/fund/financial-refund tests must continue to assert gross account/income semantics and no double credit from legacy refund splits.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```ts
+allocateRefundIncome(db, { transactionId, actorId, operationId, now, sourceCreated: true });
+// Called from PATCH/AI edit: bypasses a prior split-review audit.
+```
+
+#### Correct
+
+```ts
+// New row/import only: may reuse an old purged ID's audit identity.
+allocateRefundIncome(db, { transactionId, actorId, operationId, now, sourceCreated: true });
+
+// Existing AI category rewrite: refresh only an existing allocation, preserving frozen ratios.
+refreshRefundIncomeAllocation(db, { transactionId, operationId, now });
+```

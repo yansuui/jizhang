@@ -91,8 +91,9 @@ describe('canonical fund purpose on ordinary transactions', () => {
     expect(income).toMatchObject({ fundPurpose: 'reserve', financialPurpose: null });
     expect(readFundSummary(db, NOW).totals.income.reserve).toBe(1999);
     const refund = service.update(income.id, { isRefund: true });
-    expect(refund).toMatchObject({ isRefund: true, fundPurpose: 'reserve' });
+    expect(refund).toMatchObject({ isRefund: true, fundPurpose: null, fundIncomeAllocated: true });
     expect(readFundSummary(db, NOW).totals.income.reserve).toBe(0);
+    expect(readFundSummary(db, NOW).totals.funded).toEqual({ growth: 500, reserve: 300, essentials: 999, joy: 200 });
     expect(() => service.update(refund.id, patchPurpose(refund, 'joy'))).toThrow();
   });
   it.each(['growth', 'reserve', 'essentials', 'joy'])('sets %s using guarded PATCH', (purpose) => {

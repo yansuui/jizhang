@@ -21,6 +21,7 @@ import { AiConfigService } from './ai-config-service.js';
 import { decodeBillFile, DecodeBillLimitError } from './bill-decode.js';
 import { XlsxLimitError } from './xlsx-lite.js';
 import { MasterDataService } from './master-data-service.js';
+import { allocateRefundIncome } from './financial-fund-refund-allocation.js';
 import {
   MERGED_MAX_CATEGORY_NAME_CHARS,
   MERGED_MAX_CELL_CHARS,
@@ -2869,6 +2870,9 @@ export class ImportBatchService {
             item.isRefund ? 1 : 0,
             at,
           );
+          if (item.isRefund) {
+            allocateRefundIncome(this.db, { transactionId: item.ledgerId, actorId: null, operationId: null, now: at, sourceCreated: true });
+          }
           if (item.type === 0) expenseCents += item.amountCents;
           else incomeCents += item.amountCents;
         }

@@ -116,9 +116,10 @@ export interface AllocateIncomeInput {
   readonly transactionId: string;
   readonly expectedTransactionToken: string;
   readonly expectedFundConfigRevision: number;
-  readonly operationId: string;
-  readonly actorId: string;
+  readonly operationId: string | null;
+  readonly actorId: string | null;
   readonly now: number;
+  readonly reason?: 'income-allocation' | 'refund-auto-allocation' | 'refund-auto-backfill';
 }
 
 /**
@@ -134,7 +135,11 @@ export function allocateIncome(
   currentRevision: number,
 ): FundIncomeAllocationResponse {
   if (!Number.isSafeInteger(input.now) || input.now < 0) throw new FinancialInvalidError('Invalid allocation time.');
-  if (!input.actorId.trim()) throw new FinancialInvalidError('Invalid actor.');
+  const reason = input.reason ?? 'income-allocation';
+  if (input.actorId !== null && !input.actorId.trim()) throw new FinancialInvalidError('Invalid actor.');
+  if (reason === 'income-allocation' && (input.actorId === null || input.operationId === null)) {
+    throw new FinancialInvalidError('Manual allocation requires an actor and operation.');
+  }
   if (currentRevision !== input.expectedFundConfigRevision) {
     throw new FinancialRevisionConflictError('The fund configuration changed. Reload it before allocating.');
   }
@@ -156,7 +161,7 @@ export function allocateIncome(
     .prepare(`SELECT transaction_id,revision,source_token,amount_cents,ratios_json,targets_json,status,created_at
       FROM financial_fund_income_allocations WHERE transaction_id=?`)
     .get(input.transactionId) as AllocationRow | undefined;
-  if (existing !== undefined && existing.source_token === input.expectedTransactionToken) {
+  if (existing !== undefined && existing.status === 'active' && existing.source_token === input.expectedTransactionToken) {
     return { contractVersion: 1, allocation: view(existing) };
   }
 
@@ -174,7 +179,7 @@ export function allocateIncome(
     (transaction_id,revision,amount_cents,ratios_json,targets_json,source_token,actor_id,operation_id,created_at,reason)
     VALUES (?,?,?,?,?,?,?,?,?,?)`)
     .run(input.transactionId, revision, row.amount_cents, JSON.stringify(ratios), JSON.stringify(targets),
-      input.expectedTransactionToken, input.actorId, input.operationId, input.now, 'income-allocation');
+      input.expectedTransactionToken, input.actorId, input.operationId, input.now, reason);
   // A single-purpose assignment would contradict the split; clear it (audited) so the bill
   // no longer reports one purpose while the balance is split across four.
   writeFundPurpose(db, input.transactionId, null, input.actorId, input.operationId, input.now, false);
@@ -189,6 +194,12 @@ export function allocateIncome(
       createdAt: input.now,
     },
   };
+}
+
+export function invalidateIncomeAllocation(db: Db, transactionId: string, now: number): void {
+  if (!Number.isSafeInteger(now) || now < 0) throw new FinancialInvalidError('Invalid allocation time.');
+  db.prepare(`UPDATE financial_fund_income_allocations SET status='invalidated', updated_at=?
+    WHERE transaction_id=? AND status='active'`).run(now, transactionId);
 }
 
 /** Validates the HTTP body before the replayable operation runs. */

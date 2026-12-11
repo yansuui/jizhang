@@ -10,6 +10,8 @@ import {
   AiSpendingRunsInputError,
 } from '../src/services/ai-types.js';
 import { AiSpendingOrganizationService } from '../src/services/ai-spending-organization-service.js';
+import { allocateRefundIncome } from '../src/services/financial-fund-refund-allocation.js';
+import { financialTransactionToken } from '../src/services/financial-purpose-store.js';
 
 function day(year: number, month: number, date: number, hour = 12): number {
   return new Date(year, month - 1, date, hour, 0, 0, 0).getTime();
@@ -320,6 +322,48 @@ describe('AI spending organization analysis', () => {
       const replay = service.apply(run.runId, ids);
       expect(replay.operationId).toBe(result.operationId);
       expect(replay.status).toBe('applied');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refreshes a refund allocation source token during category reclassification and undo', async () => {
+    const db = makeDb();
+    try {
+      seedCategory(db, 'refund-source', '退款来源', 1);
+      seedCategory(db, 'refund-target', '退款目标', 1);
+      db.prepare(`INSERT INTO transactions
+        (id,type,amount_cents,category_id,account_id,date,note,tags_json,is_refund,deleted,updated_at)
+        VALUES ('refund',1,3000,'refund-source','builtin-default-account',?,'refund','[]',1,0,0)`)
+        .run(day(2026, 8, 5));
+      allocateRefundIncome(db, { transactionId: 'refund', actorId: null, operationId: null, now: 0, sourceCreated: true });
+      const initial = db.prepare('SELECT source_token FROM financial_fund_income_allocations WHERE transaction_id=?')
+        .get('refund') as { source_token: string };
+      const provider = fakeProvider(() => ({
+        reclassifications: [{ transactionId: 'refund', targetCategoryId: 'refund-target', reason: 'R', confidence: 0.9 }],
+        tagSuggestions: [], noteSuggestions: [], newCategories: [], templateProposals: [],
+      }));
+      const service = new AiSpendingOrganizationService(db, fakeConfig(), provider, { now: () => 1000 });
+      const run = await service.startAnalysis({ startDate: '2026-08-01', endDate: '2026-08-31' });
+      const action = service.getCard(run.runId).actions.find((item) => item.kind === 'category')!;
+      const applied = service.apply(run.runId, [action.actionId]);
+      const afterApply = db.prepare('SELECT source_token,revision FROM financial_fund_income_allocations WHERE transaction_id=?')
+        .get('refund') as { source_token: string; revision: number };
+      expect(afterApply.revision).toBe(2);
+      expect(afterApply.source_token).not.toBe(initial.source_token);
+      expect(afterApply.source_token).toBe(financialTransactionToken({
+        id: 'refund', type: 1, amountCents: 3000, categoryId: 'refund-target',
+        accountId: 'builtin-default-account', date: day(2026, 8, 5), isRefund: true, deleted: false,
+      }));
+
+      expect(service.undo(applied.operationId).status).toBe('undone');
+      const afterUndo = db.prepare('SELECT source_token,revision FROM financial_fund_income_allocations WHERE transaction_id=?')
+        .get('refund') as { source_token: string; revision: number };
+      expect(afterUndo.revision).toBe(3);
+      expect(afterUndo.source_token).toBe(financialTransactionToken({
+        id: 'refund', type: 1, amountCents: 3000, categoryId: 'refund-source',
+        accountId: 'builtin-default-account', date: day(2026, 8, 5), isRefund: true, deleted: false,
+      }));
     } finally {
       db.close();
     }
