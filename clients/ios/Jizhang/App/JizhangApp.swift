@@ -99,7 +99,7 @@ struct JizhangApp: App {
 }
 
 @MainActor
-private struct MainTabView: View {
+struct MainTabView: View {
     let api: APIClient
     let user: AuthenticatedUser
     @Binding var selectedTab: JizhangTab
@@ -142,9 +142,7 @@ private struct MainTabView: View {
             NavigationStack { PlanView(api: api).toolbar { recordButton } }
                 .tabItem { Label("计划", systemImage: "chart.pie") }
                 .tag(JizhangTab.plan)
-            NavigationStack {
-                AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
-            }
+            AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
                 .onAppear { assistantVisible = true }
                 .onDisappear { assistantVisible = false }
                 .tabItem { Label("AI 助手", systemImage: "sparkles") }

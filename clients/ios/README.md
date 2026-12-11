@@ -66,7 +66,7 @@ The generated project contains app, `JizhangWidgets` extension and XCTest target
 | File import | Existing single-file assistant import; native reviewed transaction/transfer CSV; 1–5 merged WeChat/Alipay files with pages, conflict comparison, category/note review, replacement/removal and selected confirmation | Original-file identity, current version/review token and frozen retry body are required; parser limits refuse oversized inputs rather than cropping them |
 | Export | Authenticated transaction/salary/recurring/transfer CSV download and system sharing | Same-origin transport; protected temporary files are removed on dismissal, including late responses |
 | Item photos | Native photo/file selection, preview/save/remove; cutout progress/cancel/candidate preview and explicit application | JPEG/PNG/WebP input, existing byte/pixel limits; metadata stripped on-device, transparent candidate alpha retained |
-| Daily reminders | Device-local 20:00 recording and 21:00 review defaults, independently editable, permission status, entry and review tap routing | Local notifications require OS permission; review begins only after a tap, with persisted owner/date/request recovery; no unattended daily inference |
+| Daily reminders | Device-local 20:00 recording and 21:00 review defaults, independently editable, permission status; tapping a review opens its dated AI conversation automatically, with preparation/generation status and the existing result card | Local notifications require OS permission. The Assistant owns its NavigationStack and review launch outside the disappearing conversation list, so a tap can replace another pushed chat. Persisted owner/date/request recovery keeps repeat taps on the original result without another inference; late completions cannot override a newer reminder or manual navigation. No unattended daily inference |
 | Protected native actions | Trusted conversation cards open provider/invitation/password/import/export/photo/reminder flows | Enum routes and actual account capabilities; passwords, invitation plaintext, files and existing API keys stay outside model arguments/history |
 | Backups/admin | Existing read results and trusted UI | No model access to account secrets, unrestricted filesystem operations or offline restore |
 
@@ -113,6 +113,19 @@ The current plan surface follows the backend's continuous four-purpose fund cont
 - The app and the extension both declare `com.apple.security.application-groups` (`CODE_SIGN_ENTITLEMENTS`) and the app embeds `JizhangWidgets.appex` with the same version/build as the app; CI asserts the embedded extension point, package type, versions and arm64 slice. Whether local signing (for example Sideloadly with a free Apple ID) grants the App Group is an installation-time property, not something a successful unsigned CI build proves.
 
 ## Verification record
+
+2026-12-11 daily-review reminder navigation (source implementation only): the Assistant now
+owns one explicit NavigationStack, with the review launch outside the disappearing list.
+The app tab integrates that container; current tap receipts and manual-navigation revisions
+prevent late replies from stealing the screen. Added `AssistantDailyReviewNavigationTests`
+with nine navigation-state cases and one hosted MainTabView reminder/result/repeat-tap
+integration case, using only synthetic notification and API fixtures. Windows verified
+project regeneration twice with identical output and `git diff --check`; the generated
+project includes the new test file. **Not executed:** Swift compilation, XCTest, simulator
+preview review, a new IPA, signed-device notification delivery/clicks or live-provider
+analysis. The workstation has no Swift/Xcode tools. Existing reminder times/permissions,
+outbox identities and the server daily-review endpoint are unchanged. See the
+[implementation and validation record](../../.trellis/tasks/12-11-ios-daily-ai-push/verification.md).
 
 Native compilation, XCTest, simulator launch and device installation are recorded separately in the task delivery evidence. A Windows source review alone is not a build. Live-provider behavior also requires a configured backend and explicit interaction.
 

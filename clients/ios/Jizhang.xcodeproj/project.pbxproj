@@ -943,6 +943,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "614D47762E502DE0D7EE239D";
 		};
+		"B44A886813A76B2768167472" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "JizhangTests/AssistantDailyReviewNavigationTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"BB10EE78CBC87B9D380ED70D" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "B44A886813A76B2768167472";
+		};
 		"A663791455D06148CE712401" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1365,6 +1375,7 @@
 		"D60409337774CCE94860379A" = {
 			"isa" = "PBXGroup";
 			"children" = (
+				"B44A886813A76B2768167472",
 				"A663791455D06148CE712401",
 				"04522FB068A204CBB9930AC6",
 				"80043992FCFE15B3855AD66E",
@@ -1542,6 +1553,7 @@
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = 2147483647;
 			"files" = (
+				"BB10EE78CBC87B9D380ED70D",
 				"EE6140226915FDC535D37379",
 				"46EB6858EB9D0A704D68704B",
 				"B8CF0D4255E9872207E90B1B",

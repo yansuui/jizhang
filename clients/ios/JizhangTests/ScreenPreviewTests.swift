@@ -216,7 +216,7 @@ final class ScreenPreviewTests: XCTestCase {
         ready.expectedFulfillmentCount = 2
         let api = try previewClient { ready.fulfill() }
         defer { api.invalidate(); ScreenPreviewProtocol.setHandler(nil) }
-        try await capture("conversation-list-compact", ready: ready) {
+        try await capture("conversation-list-compact", ready: ready, wrapsInNavigationStack: false) {
             AssistantView(api: api)
         }
     }
@@ -244,14 +244,17 @@ final class ScreenPreviewTests: XCTestCase {
     }
 
     @MainActor
-    private func capture<Content: View>(_ name: String, ready: XCTestExpectation,
+    private func capture<Content: View>(_ name: String, ready: XCTestExpectation, wrapsInNavigationStack: Bool = true,
                                       @ViewBuilder content: () -> Content) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let controller = UIHostingController(rootView:
-            NavigationStack { content() }
+            Group {
+                if wrapsInNavigationStack { NavigationStack { content() } }
+                else { content() }
+            }
                 .tint(AppTheme.accent)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     Text("界面预览 · 测试数据")

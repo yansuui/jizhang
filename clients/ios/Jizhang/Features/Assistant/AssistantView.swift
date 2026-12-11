@@ -22,10 +22,66 @@ struct AssistantConversationGroup: Identifiable {
     }
 }
 
+/// Navigation belongs to the Assistant container, not its disappearing list destination.
+/// A tap may finish after a newer reminder or a manual navigation; only its own receipt
+/// can replace the current path. The store still owns inference and request deduplication.
+struct AssistantReviewNavigation {
+    let apiIdentity: UUID
+    private(set) var path: [AssistantConversation] = []
+    private(set) var pendingReview: AssistantLaunchIntent?
+    private var navigationRevision = UUID()
+
+    init(apiIdentity: UUID) { self.apiIdentity = apiIdentity }
+    var preparingReviewDate: String? { pendingReview?.date }
+
+    @discardableResult
+    mutating func beginReview(_ intent: AssistantLaunchIntent) -> Bool {
+        guard intent.apiIdentity == apiIdentity else { return false }
+        navigationRevision = UUID()
+        pendingReview = intent
+        return true
+    }
+
+    mutating func open(_ conversation: AssistantConversation) {
+        invalidateReview()
+        path = [conversation]
+    }
+
+    mutating func beginManualNavigation() -> UUID {
+        invalidateReview()
+        return navigationRevision
+    }
+
+    @discardableResult
+    mutating func resolveManualNavigation(_ conversation: AssistantConversation, revision: UUID) -> Bool {
+        guard navigationRevision == revision else { return false }
+        open(conversation)
+        return true
+    }
+
+    mutating func updatePath(_ value: [AssistantConversation]) {
+        if path != value { invalidateReview() }
+        path = value
+    }
+
+    @discardableResult
+    mutating func resolveReview(_ conversation: AssistantConversation?, for intent: AssistantLaunchIntent) -> Bool {
+        guard intent.apiIdentity == apiIdentity, pendingReview == intent else { return false }
+        pendingReview = nil
+        if let conversation { path = [conversation] }
+        return true
+    }
+
+    mutating func invalidateReview() {
+        pendingReview = nil
+        navigationRevision = UUID()
+    }
+}
+
 struct AssistantView: View {
     @StateObject private var store: AssistantStore
     @State private var query = ""
-    @State private var openedConversation: AssistantConversation?
+    @State private var navigation: AssistantReviewNavigation
     @State private var archiveTarget: AssistantConversation?
     @State private var showingCapabilities = false
     let launch: AssistantLaunchIntent?
@@ -34,10 +90,39 @@ struct AssistantView: View {
     init(api: APIClient, launch: AssistantLaunchIntent? = nil,
          onLaunchCheckpoint: ((AssistantLaunchIntent, DailyReviewCheckpoint) -> Bool)? = nil) {
         _store = StateObject(wrappedValue: AssistantStore(api: api))
+        _navigation = State(initialValue: AssistantReviewNavigation(apiIdentity: api.identity))
         self.launch = launch; self.onLaunchCheckpoint = onLaunchCheckpoint
     }
 
     var body: some View {
+        NavigationStack(path: Binding(get: { navigation.path }, set: { navigation.updatePath($0) })) {
+            conversationList
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let date = navigation.preparingReviewDate {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("正在准备 \(date) 的每日复盘…").font(.footnote)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.regularMaterial)
+            }
+        }
+        // Keep this task on the NavigationStack: the list disappears when a chat is pushed.
+        // A new reminder must still launch and replace that chat with its own result.
+        .task(id: launch?.presentationID) {
+            guard let launch, let onLaunchCheckpoint else { navigation.invalidateReview(); return }
+            guard navigation.beginReview(launch) else { return }
+            let conversation = await store.launchDailyReview(launch, checkpoint: onLaunchCheckpoint)
+            guard !Task.isCancelled else { return }
+            navigation.resolveReview(conversation, for: launch)
+        }
+        .onDisappear { navigation.invalidateReview() }
+        .task { await store.loadConversations(); await store.loadProviderStatus(); await store.loadCapabilities() }
+    }
+
+    private var conversationList: some View {
         List {
             Section {
                 HStack(alignment: .top, spacing: 14) {
@@ -85,7 +170,7 @@ struct AssistantView: View {
                 ForEach(groups) { group in
                     Section(group.title) {
                         ForEach(group.conversations) { conversation in
-                            Button { openedConversation = conversation } label: {
+                            Button { navigation.open(conversation) } label: {
                                 AssistantConversationRow(conversation: conversation, selected: store.selectedID == conversation.id,
                                                          archiving: store.archivingID == conversation.id)
                             }
@@ -118,17 +203,18 @@ struct AssistantView: View {
                 }.accessibilityLabel("新建对话").disabled(store.creating || store.archivingID != nil)
             }
         }
-        .navigationDestination(item: $openedConversation) { conversation in
+        .navigationDestination(for: AssistantConversation.self) { conversation in
             AssistantChatView(store: store, conversation: conversation)
         }
         .sheet(isPresented: $showingCapabilities) {
             NavigationStack { AssistantCapabilityView(assistant: store) { item in
-                Task { if let conversation = await store.beginCapability(item) { openedConversation = conversation } }
+                let revision = navigation.beginManualNavigation()
+                Task {
+                    if let conversation = await store.beginCapability(item) {
+                        navigation.resolveManualNavigation(conversation, revision: revision)
+                    }
+                }
             } }
-        }
-        .task(id: launch?.presentationID) {
-            guard let launch, let onLaunchCheckpoint else { return }
-            if let conversation = await store.launchDailyReview(launch, checkpoint: onLaunchCheckpoint), !Task.isCancelled { openedConversation = conversation }
         }
         .onReceive(NotificationCenter.default.publisher(for: .jizhangNativeWorkspaceCompleted).receive(on: RunLoop.main)) { notification in
             guard let completion = notification.object as? NativeWorkspaceCompletion,
@@ -144,11 +230,15 @@ struct AssistantView: View {
             Button("取消", role: .cancel) { archiveTarget = nil }
         } message: { Text("对话会从列表移除，正在进行的回复也会停止。账本数据不受影响。") }
         .refreshable { await store.loadConversations(); await store.loadProviderStatus() }
-        .task { await store.loadConversations(); await store.loadProviderStatus(); await store.loadCapabilities() }
     }
 
     private func create() {
-        Task { if let conversation = await store.createConversation() { openedConversation = conversation } }
+        let revision = navigation.beginManualNavigation()
+        Task {
+            if let conversation = await store.createConversation() {
+                navigation.resolveManualNavigation(conversation, revision: revision)
+            }
+        }
     }
 }
 

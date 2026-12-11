@@ -239,6 +239,41 @@ re-armed. A request whose bounded wait times
 out is re-armed automatically a bounded number of times (falling back to the explicit retry
 button) instead of waiting for a manual retry tap.
 
+### Daily-review result navigation
+
+1. **Scope / trigger:** A review reminder tap must open its dated conversation even when
+   another Assistant chat is already pushed. The Assistant owns its NavigationStack;
+   the app tab must not wrap it in a second stack.
+2. **Signatures:** `AssistantReviewNavigation.beginReview(_:)`,
+   `resolveReview(_:for:)`, `open(_:)`, `updatePath(_:)`,
+   `beginManualNavigation()` and `resolveManualNavigation(_:revision:)` own the
+   destination only. `AssistantStore.launchDailyReview(_:checkpoint:)` still owns
+   the existing durable read-only generation/reconciliation path.
+3. **Contracts:** Attach the review `.task(id: launch?.presentationID)` to the stable
+   navigation container, not the disappearing List. Publish a result only for the exact
+   pending tap receipt and API identity; replace the path with one conversation, never
+   stack duplicates. Manual choices/back navigation/departure invalidate that receipt;
+   delayed manual creation/capability callbacks carry their own navigation revision.
+   Preparing a review shows its frozen date; inference stays behind the persisted tap.
+4. **Validation / error matrix:** Wrong owner or changed receipt -> no navigation;
+   old A after B/manual choice -> retain A's store result but keep the current path;
+   nil launch result -> clear matching preparation and retain the store's existing error;
+   duplicate tap -> reopen original conversation with no new generation POST.
+5. **Good / base / bad:** Good: tap B while chat A is pushed and automatically read B.
+   Base: an uncertain request opens the existing recovery state with its frozen ID.
+   Bad: merely selecting the Assistant tab is treated as result display, or reopening
+   silently creates another model request.
+6. **Tests required:** `AssistantDailyReviewNavigationTests` covers receipt/manual/back/
+   departure ownership and hosts the actual `MainTabView` with synthetic notification/API
+   fixtures for A -> B -> repeated A; assert exactly two daily-review POSTs, original
+   dates, two conversation creations and zero ledgerRevision changes. The chat's workspace
+   GET proves its destination task ran, not real OS notification delivery. Keep existing
+   DailyReminder/AssistantWorkspace/NativePresentationGate regressions. Native XCTest and
+   signed-device delivery remain unverified until actually executed.
+7. **Wrong vs correct:** Wrong: start review in the list's `.task` and set a hidden item
+   binding after await. Correct: a stable stack task resolves only its current receipt's
+   explicit path; it reuses the existing store instead of duplicating inference.
+
 ## 8. Wrong vs correct
 
 - Wrong: defaulting a failed balance response to zero. Correct: typed decoding and visible error/retry.
