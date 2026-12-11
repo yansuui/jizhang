@@ -171,3 +171,38 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 7: 退款四用途生产发布与 iOS build 49 交付
+
+**Date**: 2026-12-11
+**Task**: 退款四用途生产发布与 iOS build 49 交付
+**Branch**: `main`
+
+### Summary
+
+退款修复已推送并部署生产API，19秒维护；owner27到28补分配2笔，原账务与既有决定精确比对通过，私有未打开账本仍21。三库完整备份经隔离恢复双启动及本机SHA/完整性/绑定核验，运行环境和其他容器保持一致。GitHub iOS run48704985761通过297 XCTest与Release编译，build49 IPA下载和来源/结构/arm64核验完成。
+
+### Main Changes
+
+- 记录并复核028精确数据白名单、离线迁移比较、Node配置语义及旧镜像回退门禁。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e8affe47407996a8c2a7ed5dc4467840f97faa85` | (see git log) |
+| `5adaa8c258749c50b48ed7c0b68bc23d1411645c` | (see git log) |
+
+### Testing
+
+- [OK] 本地定向318项历史与发布前102项复验、shared/server构建及server lint/typecheck通过；6项合成发布门禁通过。
+- [OK] GitHub backend/container/cutout/android run48704985859成功；iOS297项零失败、Release设备编译及IPA SHA/结构通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- IPA为READY_FOR_LOCAL_INSTALL；未签名安装或进行真机/真实Provider验证。

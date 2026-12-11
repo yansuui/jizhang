@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 6
-- **Last Active**: 2026-12-02
+- **Total Sessions**: 7
+- **Last Active**: 2026-12-11
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~173 | Active |
+| `journal-1.md` | ~208 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 7 | 2026-12-11 | 退款四用途生产发布与 iOS build 49 交付 | `e8affe47407996a8c2a7ed5dc4467840f97faa85`, `5adaa8c258749c50b48ed7c0b68bc23d1411645c` | `main` |
 | 6 | 2026-12-02 | iOS 后台图片上传与灵动岛交付验证 | `6a73332`, `9327bfd` | `main` |
 | 5 | 2026-12-02 | iOS账单图片识别失败恢复补强 | `7092868` | `main` |
 | 4 | 2026-12-01 | 图片记账服务上线并交付 iOS build 41 | `bfbec7ece0afdb2558b5c32eeb0dfea71fdaf18a` | `main` |
