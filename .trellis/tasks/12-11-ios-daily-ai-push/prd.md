@@ -52,4 +52,4 @@
 
 ## Artifact Status
 
-用户已在展示最终方案后的下一条消息明确回复“好”，批准实施。iOS 导航与准备状态源码、定向 XCTest 测试源码和工程成员已完成；本机可用检查与最后差异审阅记录在 `verification.md`。尚未运行 macOS 编译/XCTest、生成新 IPA 或进行签名真机验收；未 push、部署或触碰真实账本。任务保持 `in_progress`，不将未执行的原生验收标记通过。
+用户批准实施后，又明确要求推送 GitHub 构建 IPA。源码 `2e0a64f3e4e10a81eb08acd5174391b07636e358` 已推送；iOS run `48727398539` / build 50 成功，307 XCTest 零失败（新增10条全通过），Release app/widget 编译成功。IPA 已下载，提交/校验和/ZIP/plist/arm64 与版本核验通过，模拟器重复提醒结果截图已审阅；状态 `READY_FOR_LOCAL_INSTALL`。详见 `verification.md`。仅完成实现、原生 CI 和包交付，未安装手机、未发送真实通知/调用真实 Provider，也未部署或触碰生产数据。

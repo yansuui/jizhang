@@ -12,10 +12,10 @@
   "assignee": "yansuu1",
   "createdAt": "2026-12-11",
   "completedAt": null,
-  "branch": null,
+  "branch": "main",
   "base_branch": "main",
   "worktree_path": null,
-  "commit": null,
+  "commit": "2e0a64f3e4e10a81eb08acd5174391b07636e358",
   "pr_url": null,
   "subtasks": [],
   "children": [],
@@ -29,6 +29,6 @@
     "clients/ios/README.md",
     ".trellis/spec/frontend/ios-client.md"
   ],
-  "notes": "用户批准最终 iOS-only 方案。源码和测试源码已完成，本地静态/工程检查通过；原生编译/XCTest/真机验收未执行，代码未提交/push，任务保留 in_progress。详见 verification.md。",
+  "notes": "源码2e0a64f已提交/push。iOS run48727398539/build50成功，307 XCTest/0失败（新增10全通过）及Release app/widget编译成功；IPA4080656字节，SHA987b187750c480e4d23531c800248b937f9bddd0cf7e662d0b6afbff499472ff，来源/结构/arm64核验通过。READY_FOR_LOCAL_INSTALL，未安装、真实通知/Provider或生产操作；详见verification.md。",
   "meta": {}
 }

@@ -1,98 +1,105 @@
-# Daily-review reminder result navigation — validation record
+# Daily-review reminder result navigation — build and delivery verification
 
-## Status / scope
+## Result
 
-2026-12-11. The user approved the final iOS-only plan in a subsequent message (`好`).
-Source implementation and available Windows checks are complete; native compilation and
-acceptance are **pending**, not passed. The task remains `in_progress` and is not archived.
-No code commit/push, cloud build, production deployment, actual Provider request, real
-notification delivery or phone installation was performed.
+**READY_FOR_LOCAL_INSTALL**. The user approved the iOS-only feature and subsequently
+explicitly requested GitHub push and IPA build. Source was normally pushed to the existing
+PUBLIC `yansuui/jizhang` main branch. The matching native run succeeded, the unsigned IPA
+was downloaded and independently verified on Windows. No phone installation, production
+deployment, live Provider/ledger operation or real notification sending was performed.
 
-Base: `main`, `073ee6821a3ce73f39aaa742478345273d8c4026`.
-The worktree was clean before this task's planning files. Source changes remain uncommitted.
+## Exact source and native build
 
-## Implemented change boundary
+- Initial local base: `073ee6821a3ce73f39aaa742478345273d8c4026` (`main`).
+- App/test source commit: `2e0a64f3e4e10a81eb08acd5174391b07636e358`
+  (`fix(ios): open daily review results from reminders`). Remote main SHA was checked after push.
+- [iOS build #50 / run 48727398539](https://github.com/yansuui/jizhang/actions/runs/48727398539)
+  was triggered by that push; no duplicate dispatch or rerun was needed.
+- Xcode **16.4 / 16F6**, `macos-15-intel`, iPhone SE (3rd generation) simulator.
+- **307 XCTest cases, 0 failures**; new `AssistantDailyReviewNavigationTests`: **10 cases,
+  0 failures**. The hosted A -> B -> repeated A result-navigation case passed in 18.511 s.
+- Native log confirms `TEST SUCCEEDED` and Release `BUILD SUCCEEDED`; app + embedded
+  WidgetKit extension, device arm64 checks, packaging and both artifact uploads succeeded.
+- The build job took 21m29s. Existing pinned Actions emitted a non-blocking Node.js 20
+  deprecation/forced-Node.js-24 warning; no workflow or dependency change was needed.
 
-- `AssistantView.swift`: owns the one Assistant NavigationStack; the daily launch task and
-  initial read-only capability/list loads are on that stable container, not the pushed-away
-  list. One explicit conversation path opens the dated review result. The preparation state
-  shows the frozen date. Exact pending tap/API identity and manual-navigation revisions reject
-  late result navigation after a newer reminder, manual chat/back navigation or departure.
-- `JizhangApp.swift`: removes only the Assistant tab's former outer NavigationStack. The
-  other tabs and existing native-presentation gates are unchanged. `MainTabView` is internal
-  instead of private so the new XCTest can host the actual production tab integration.
-- `AssistantDailyReviewNavigationTests.swift`: nine navigation state cases plus one hosted
-  MainTabView scenario: notification A -> its chat -> notification B while A is pushed ->
-  repeated A. It uses isolated UserDefaults/outbox, a synthetic notification center and an
-  intercepted example-host API. It asserts the two original dates, only two conversation
-  creations/two daily-review POSTs and zero ledgerRevision changes. The chat's workspace GET
-  signals its destination task, not actual OS delivery. This test source has **not run**.
-- `ScreenPreviewTests.swift`: mounts the now self-navigating Assistant without another stack;
-  all other previews retain the original default wrapper.
-- The generated Xcode project includes the added XCTest source. The README and iOS code-spec
-  record the new ownership rule and the source/native/device boundary.
+Log evidence: `clients/ios/build/logs/ios-48727398539.log` (terminal control sequences
+removed before inspection): new suite lines 2260–2289, total 307/0 at 3025–3027,
+`TEST SUCCEEDED` at 3035, `BUILD SUCCEEDED` at 4099. The first raw log request was refused
+by the CLI's escape-sequence guard; the subsequent file capture stripped ANSI/control data
+instead of displaying or interpreting it.
 
-No changes to `AssistantStore`, `DailyReminderStore`, notification payload/scheduling,
-server endpoints, Android, monetary calculations, dependencies or entitlements.
+## Local IPA and integrity
 
-## Checks actually executed on Windows
+- File: `clients/ios/build/downloads/48727398539/Jizhang-unsigned.ipa`.
+- Size: **4,080,656 bytes**.
+- SHA-256: `987b187750c480e4d23531c800248b937f9bddd0cf7e662d0b6afbff499472ff`.
+- `SHA256SUMS.txt`, downloaded metadata and independent SHA computation agree.
+- `build-metadata.json.commit` equals the run head SHA and the intended source commit;
+  `runId=48727398539`, version **0.1.0**, build **50**, minimum iOS **17.0**.
+- Main bundle: `com.yansuu1.jizhang.ios`, platform `iPhoneOS`.
+- Embedded bundle: `com.yansuu1.jizhang.ios.widgets`, package `XPC!`, extension point
+  `com.apple.widgetkit-extension`; same version/build as the app.
+- ZIP integrity/traversal checks passed; both Mach-O headers are arm64. No embedded
+  mobile provisioning profile is present. Signing is disabled in CI; this is an unsigned
+  device IPA that still needs local Sideloadly signing.
 
-| Check | Result / meaning |
-|---|---|
-| Baseline source ownership check | Failed intentionally: no self-owned Assistant NavigationStack; launch was attached to the list. This is source-structure evidence, **not a reproduced phone failure** |
-| Final navigation source contracts | Passed: one stable stack launch task, exact pending receipt/API guards, current manual revision checks, no old item binding and no outer nested Assistant stack |
-| `python clients/ios/scripts/generate_project.py`, twice | Passed: 79 application, 7 shared, 5 widget and 25 test Swift files; second project SHA-256 identical to first |
-| New test membership | Passed: single source reference and its build ID in the XCTest sources phase |
-| Test source inventory / whitespace | Passed: 10 uniquely named added XCTest methods, hosted reminder assertions and no trailing whitespace in the new file; **not test execution** |
-| Native scheme / plist parsing | Passed: XML scheme and five app/widget plist documents parse |
-| `git diff --check` | Passed after final source/docs changes |
-| Complete source/project diff review | Done; scope limited to the iOS files, necessary iOS spec and this task record |
-| Tool discovery | `swift`, `swiftc` and `xcodebuild` all unavailable on this Windows workstation |
+`clients/ios/scripts/download-ipa.ps1` checked successful run, artifact SHA and source
+commit. The skill's `verify_ipa.py` plus an independent ZIP/plist/Mach-O check confirmed
+package structure. These checks do not prove signing, installation or physical delivery.
 
-## Native / device checks not executed
+## Actual visual / navigation verification
 
-- Swift type-check, focused XCTest suites or Release app/widget compilation.
-- Review of the new simulator screenshot attachment, or a new unsigned IPA.
-- Signed iPhone notification permission/delivery, lock-screen/closed-app tap and session restoration.
-- Real Provider / live-ledger daily summaries, next-day delivered-notification taps and failure recovery.
+The exported simulator attachments were inspected:
 
-Do not re-use an old IPA or a past successful 297-test run as evidence for these changes.
-A later authorized macOS run should execute `AssistantDailyReviewNavigationTests` and the
-existing DailyReminder/AssistantWorkspace/NativePresentationGate regressions, plus the
-updated compact conversation preview. Keep simulator and signed-device outcomes separate.
+- `previews/9F2BB4FB-F339-439E-94B4-6C425152397A.png`: actual MainTabView hosted fixture
+  after A -> B -> repeated A. The AI Assistant tab is selected, navigation title is the
+  original **2026-12-09** review, its read-only result shows income 50 / expense 36 /
+  balance 14, category/account evidence and the explicitly labelled synthetic AI answer.
+- `previews/A2D9E1C4-5B97-4096-8A2B-BD4BC16353F2.png`: updated compact conversation-list
+  preview mounts the Assistant's one self-owned stack and retains the normal list/history.
 
-## Acceptance mapping
+These are synthetic API/notification fixtures and real simulator renders, not actual
+financial data, a real Provider answer or a signed iPhone notification tap.
 
-- AC1–AC2: stable result navigation and date-specific preparation implemented; hosted UI
-  test and existing result-card path are ready, native execution pending.
-- AC3: original store/outbox deduplication unchanged; repeated-tap integration asserts no
-  additional inference, native execution pending.
-- AC4: current receipt/manual revision and API guards covered by new state test sources;
-  runtime/native verification pending.
-- AC5–AC6: original delivered-day, safe error/retry, reminder settings and no-startup-inference
-  contracts retained; existing regressions and signed-device checks still need to run.
+## Implemented boundary
 
-No acceptance item is marked runtime-verified solely from these static checks.
+- Assistant owns its stable NavigationStack, daily launch and initial read-only loads;
+  its list can disappear behind a chat without owning/cancelling the review launch.
+- Exact tap/API receipt and manual-navigation revisions prevent late results or old manual
+  creations from stealing the current destination. Preparing a review displays its date.
+- MainTabView integrates that container without a second Assistant stack. It is internal
+  for the production-tab hosted regression test; other tabs/modal gates are unchanged.
+- Existing store/outbox/date/idempotency/read-only generation paths were reused unchanged.
+  Repeat-tap integration asserts exactly two original daily POSTs/two conversations and
+  zero ledgerRevision writes; all new state tests and existing native regressions passed.
+- No changes to Android/server code, notification scheduling/payload, dependencies,
+  financial calculations or entitlements. No Bark/APNs or unattended daily inference.
 
-## Authorized GitHub build follow-up
+## Earlier Windows evidence
 
-The user subsequently explicitly requested GitHub push and IPA build. This authorizes
-committing this task's reviewed iOS changes/docs, a normal push to the existing
-`yansuui/jizhang` main branch, the existing iOS macOS workflow and downloading/verifying
-the successful artifact. It does not authorize production deployment, live Provider/ledger
-operations, real notification sending or phone installation.
+The initial source-ownership check failed intentionally because the launch was attached
+to the list; this was a structural regression signal, not a reproduced physical failure.
+Final navigation contracts, new XCTest project membership, scheme + five plist documents
+and `git diff --check` passed. Generator output was deterministic across two runs:
+79 application / 7 shared / 5 widget / 25 test Swift files. Windows still has no Swift/Xcode;
+all native results above are from the exact successful GitHub macOS run.
 
-Preflight: existing GitHub CLI login is active; origin/main equals the local source baseline
-(0 ahead / 0 behind). Git's default proxy could not connect; a one-command override through
-the already-running Linker endpoint `127.0.0.1:7890` fetched the remote successfully, without
-changing saved proxy settings. The repository is already PUBLIC; no repository setting was
-changed. Only the iOS workflow matches this change's paths; Android/backend workflow paths
-and the production environment are unaffected. Native results and artifact identifiers
-will be recorded only after the corresponding run exists and succeeds.
+Git's saved/default proxy could not connect during preflight. A one-command override
+through the already-running Linker `127.0.0.1:7890` fetched and pushed successfully,
+without changing saved settings. Origin matched the base (0 ahead / 0 behind) before commit.
+Only the iOS workflow matched the changed paths; no Android/backend workflow or deployment
+was triggered by this feature push.
 
-## Finish-work boundary
+## Remaining / closeout
 
-The available local check gate passed, but the native quality gate is not established and
-current-task code is uncommitted. Per finish-work sanity checks, no archive/journal auto-commit
-was run. Continue at the native verification / Phase 3.4 gate when authorized; do not
-silently push source or activate real notifications to close this task.
+Signed-device notification permission/delivery, cold/locked app taps, actual Provider
+responses and phone installation remain unverified and were not authorized by this build
+request. Keep the existing bundle ID and sign locally to update the phone; do not equate
+this IPA or simulator success with installation. No production data/environment was touched.
+
+Follow-up delivery/documentation and archive/journal commits do not change any app/test/
+project/workflow source from `2e0a64f`. The documentation-only work commit uses `[skip ci]`
+to avoid another identical native build; source build #50 remains the artifact's identity.
+The task is closed on implementation + native CI/package evidence, with signed-device/live
+checks explicitly left as later follow-up work.

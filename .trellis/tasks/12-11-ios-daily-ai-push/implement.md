@@ -7,11 +7,12 @@
 - [x] Added nine navigation-state test sources and one hosted reminder A -> B -> repeated A integration test source.
 - [x] Established the list-level launch/source ownership gap with a failing structural check; no physical failure is claimed.
 - [x] Moved launch and initial reads to the stable Assistant NavigationStack, added owned explicit path/preparation state and integrated the shell. Existing inference/outbox and modal gates unchanged.
-- [ ] Execute the synthetic UI/result/progress fixture and inspect its simulator attachment on macOS (not available on Windows).
+- [x] Executed the synthetic MainTabView A -> B -> repeated A fixture on the iPhone SE 3 simulator; its 18.511-second test passed and the exported dated-result screenshot was inspected.
 - [x] Added assertions for current/late/manual/back/departure receipt ownership, original dates, no repeated POST and zero ledgerRevision writes; retained existing daily regressions.
 - [x] Updated iOS inventory/code-spec and recorded exact local evidence in `verification.md`.
 - [x] Reviewed the complete code/project diff; passed deterministic project regeneration, source/membership/plist checks and `git diff --check`.
-- [ ] Run authorized native compile/XCTest and signed-device acceptance; proceed to Phase 3.4 only after the actual quality gate. No push, deployment or installation in this turn.
+- [x] User authorized commit/push and GitHub IPA build; source 2e0a64f was pushed, run48727398539/build50 passed 307 XCTest/0 failures and Release app+widget compilation; IPA/source/SHA/plist/arm64 checks passed on Windows.
+- [ ] Signed-device permission/notification/lock-screen/cold-start/live-Provider acceptance and installation remain separate later work; no production or phone operation in this delivery.
 
 ## Local validation commands
 

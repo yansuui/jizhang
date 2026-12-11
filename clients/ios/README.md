@@ -114,18 +114,20 @@ The current plan surface follows the backend's continuous four-purpose fund cont
 
 ## Verification record
 
-2026-12-11 daily-review reminder navigation (source implementation only): the Assistant now
-owns one explicit NavigationStack, with the review launch outside the disappearing list.
-The app tab integrates that container; current tap receipts and manual-navigation revisions
-prevent late replies from stealing the screen. Added `AssistantDailyReviewNavigationTests`
-with nine navigation-state cases and one hosted MainTabView reminder/result/repeat-tap
-integration case, using only synthetic notification and API fixtures. Windows verified
-project regeneration twice with identical output and `git diff --check`; the generated
-project includes the new test file. **Not executed:** Swift compilation, XCTest, simulator
-preview review, a new IPA, signed-device notification delivery/clicks or live-provider
-analysis. The workstation has no Swift/Xcode tools. Existing reminder times/permissions,
-outbox identities and the server daily-review endpoint are unchanged. See the
-[implementation and validation record](../../.trellis/tasks/12-11-ios-daily-ai-push/verification.md).
+2026-12-11 daily-review reminder navigation is verified at source commit
+`2e0a64f3e4e10a81eb08acd5174391b07636e358` by
+[iOS build #50 / run 48727398539](https://github.com/yansuui/jizhang/actions/runs/48727398539):
+Xcode 16.4 on `macos-15-intel` passed **307 XCTest cases with 0 failures**, including all
+10 new navigation/hosted reminder regression cases, and built the Release arm64 app plus
+embedded WidgetKit extension. The Assistant owns one explicit NavigationStack, with review
+launch outside the disappearing list; tap receipts and manual revisions reject late result
+navigation. Simulator attachments for repeated-tap dated results and the compact list were
+inspected. The matching **0.1.0 (50)** unsigned IPA was downloaded and independently checked:
+4,080,656 bytes, SHA-256 `987b187750c480e4d23531c800248b937f9bddd0cf7e662d0b6afbff499472ff`,
+iOS 17.0+, app/widget versions and arm64 headers matching. It is **READY_FOR_LOCAL_INSTALL**,
+not installed. Reminder times/permissions, outbox identity and the server endpoint are
+unchanged. Signed-device notification delivery/clicks and actual Provider responses remain
+unverified. See the [delivery verification record](../../.trellis/tasks/archive/2026-12/12-11-ios-daily-ai-push/verification.md).
 
 Native compilation, XCTest, simulator launch and device installation are recorded separately in the task delivery evidence. A Windows source review alone is not a build. Live-provider behavior also requires a configured backend and explicit interaction.
 
