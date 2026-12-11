@@ -206,3 +206,38 @@
 ### Next Steps
 
 - IPA为READY_FOR_LOCAL_INSTALL；未签名安装或进行真机/真实Provider验证。
+
+
+## Session 8: iOS 每日复盘导航与 build50 IPA交付
+
+**Date**: 2026-12-11
+**Task**: iOS 每日复盘导航与 build50 IPA交付
+**Branch**: `main`
+
+### Summary
+
+仅iOS完善每日复盘通知到对应助手结果的稳定导航与点击归属；源提交2e0a64f已push，GitHub run48727398539/build50通过307 XCTest零失败及Release app/widget编译。IPA已下载并独立核验commit/SHA/ZIP/plist/arm64，模拟器复盘与列表截图已审阅；READY_FOR_LOCAL_INSTALL，未安装或执行真实通知/Provider/生产操作。
+
+### Main Changes
+
+- 复用原有只读复盘与outbox，稳定导航容器和manual/tap票据拒绝迟到抢占。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2e0a64f3e4e10a81eb08acd5174391b07636e358` | (see git log) |
+| `8986fe8091f0e401e2cfcb7b82f04424637e9b11` | (see git log) |
+
+### Testing
+
+- [OK] iOS307 XCTest/0失败（新增10全通过），Release arm64 app与Widget extension成功。
+- [OK] 本机IPA4080656字节、SHA987b187750c480e4d23531c800248b937f9bddd0cf7e662d0b6afbff499472ff、源提交/版本/iOS17+/arm64核验通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- IPA需本地Sideloadly签名；实体iPhone通知权限、冷启动、实际Provider与安装仍待单独验证。
