@@ -164,6 +164,46 @@ final class ScreenPreviewTests: XCTestCase {
         }
     }
 
+    /// The write receipt answers "how much, and for what" on the card face; the
+    /// account, bill date, tags and type stay behind the folded 更多信息 row.
+    @MainActor
+    func testAssistantTransactionReceiptAtCompactWidth() async throws {
+        let ready = expectation(description: "Receipt fixtures ready")
+        ready.fulfill()
+        func decode<Value: Decodable>(_ json: String, as: Value.Type) throws -> Value {
+            try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+        }
+        let expense = try decode(#"""
+            {"id":"receipt-preview-expense","type":0,"amountCents":2800,"categoryId":"preview-food",
+             "accountId":"preview-account","date":1793808000000,"note":"猪肘饭","tags":["午饭"],
+             "isRefund":false,"fundPurpose":"essentials","updatedAt":1793808000000}
+            """#, as: LedgerTransaction.self)
+        let income = try decode(#"""
+            {"id":"receipt-preview-income","type":1,"amountCents":120000,"categoryId":"preview-other-income",
+             "accountId":"preview-account","date":1793808000000,"note":"","tags":[],
+             "isRefund":false,"fundPurpose":null,"updatedAt":1793808000000}
+            """#, as: LedgerTransaction.self)
+        let categories = [try decode(#"""
+            {"id":"preview-food","name":"餐饮","type":0,"parentId":null,"icon":"fork.knife","color":0,"isBuiltin":true}
+            """#, as: LedgerCategory.self), try decode(#"""
+            {"id":"preview-other-income","name":"其他收入","type":1,"parentId":null,"icon":"tray","color":0,"isBuiltin":true}
+            """#, as: LedgerCategory.self)]
+        let account = try decode(#"""
+            {"id":"preview-account","name":"微信","type":4,"initialBalanceCents":0,"isBuiltin":false}
+            """#, as: LedgerAccount.self)
+        let metadata = LedgerMetadata(categories: categories, accounts: [account])
+        try await capture("assistant-transaction-receipt-compact", ready: ready) {
+            ScrollView {
+                VStack(spacing: 12) {
+                    AssistantTransactionReceipt(transaction: expense, metadata: metadata)
+                    AssistantTransactionReceipt(transaction: income, metadata: metadata)
+                }.padding()
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("AI 助手")
+        }
+    }
+
     @MainActor
     func testHistoricalSuggestionsAtLargeText() async throws {
         let ready = expectation(description: "Historical preview ready")

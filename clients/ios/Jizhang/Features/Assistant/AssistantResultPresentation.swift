@@ -79,12 +79,20 @@ extension EnvironmentValues {
 }
 
 /// The compact receipt used for one written/updated bill.
+///
+/// The card face answers only "how much, and for what": amount, the note or
+/// category someone recognises, and the four-purpose label. Type, account, bill
+/// date, tags and refund evidence stay one tap away in 更多信息 instead of
+/// competing with the amount, because a confirmed write is read in a glance.
 struct AssistantTransactionReceipt: View {
     let transaction: LedgerTransaction
     let metadata: LedgerMetadata?
 
     private var category: String { metadata?.categoryName(transaction.categoryId) ?? "分类未知" }
     private var account: String { metadata?.accountName(transaction.accountId) ?? "账户未知" }
+    private var title: String { transaction.note.isEmpty ? category : transaction.note }
+    private var purpose: String { transaction.fundPurpose?.title ?? "未设置" }
+    private var amount: String { transaction.sign + LedgerFormat.money(transaction.amountCents) }
     private var symbol: String {
         transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right")
     }
@@ -92,37 +100,66 @@ struct AssistantTransactionReceipt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(tint).frame(width: 32, height: 32)
-                    .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(transaction.note.isEmpty ? category : transaction.note)
-                        .font(.subheadline.weight(.semibold)).lineLimit(2)
-                    Text([category, account, LedgerFormat.date(transaction.date)].joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer(minLength: 6)
-                Text(transaction.sign + LedgerFormat.money(transaction.amountCents))
-                    .font(.headline).monospacedDigit().foregroundStyle(tint)
-                    .minimumScaleFactor(0.7).lineLimit(1)
-            }
-            HStack(spacing: 12) {
-                Text(transaction.kindTitle)
-                Text("资金用途 " + (transaction.fundPurpose?.title ?? "未设置"))
-                if !transaction.tags.isEmpty { Text("标签 " + transaction.tags.joined(separator: "、")).lineLimit(1) }
-            }.font(.caption).foregroundStyle(.secondary)
-            if let refund = transaction.refundSummary, refund.refundCount > 0 {
-                Text("已关联退款 \(refund.refundCount) 笔，共 \(LedgerFormat.money(refund.totalRefundCents))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            summary
+            details
         }
         .padding(12)
         .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var summary: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint).frame(width: 32, height: 32)
+                .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(purposeLine).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 6)
+            Text(amount)
+                .font(.headline).monospacedDigit().foregroundStyle(tint)
+                .minimumScaleFactor(0.7).lineLimit(1)
+        }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(transaction.kindTitle)，\(transaction.note.isEmpty ? category : transaction.note)，\(category)，\(account)，\(LedgerFormat.date(transaction.date))，\(transaction.sign + LedgerFormat.money(transaction.amountCents))")
+        .accessibilityLabel("\(transaction.kindTitle)，\(title)，\(category)，资金用途 \(purpose)，\(amount)")
+    }
+
+    /// When the note is empty the category already is the title, so repeating it
+    /// would only make the card longer.
+    private var purposeLine: String {
+        transaction.note.isEmpty ? "资金用途 " + purpose : category + " · 资金用途 " + purpose
+    }
+
+    private var details: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) { detailRows }.padding(.top, 8)
+        } label: {
+            Text("更多信息").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var detailRows: some View {
+        detailRow(AssistantPreviewFormat.label("type"), transaction.kindTitle)
+        detailRow(AssistantPreviewFormat.label("accountId"), account)
+        detailRow(AssistantPreviewFormat.label("date"), LedgerFormat.date(transaction.date))
+        if !transaction.tags.isEmpty {
+            detailRow(AssistantPreviewFormat.label("tags"), transaction.tags.joined(separator: "、"))
+        }
+        if let refund = transaction.refundSummary, refund.refundCount > 0 {
+            detailRow("退款", "已关联 \(refund.refundCount) 笔，共 \(LedgerFormat.money(refund.totalRefundCents))")
+        }
+    }
+
+    private func detailRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(value).multilineTextAlignment(.trailing)
+        }.font(.caption)
     }
 }
 
