@@ -114,6 +114,20 @@ The current plan surface follows the backend's continuous four-purpose fund cont
 
 ## Verification record
 
+2026-12-13 the recorded-bill receipt is verified at source commit
+`b08a4a09740205cc93ad687da1fe7da665a4d957` by
+[iOS build #51 / run 49072187765](https://github.com/yansuui/jizhang/actions/runs/49072187765):
+Xcode 16.4 on `macos-15-intel` passed **308 XCTest cases with 0 failures** (one new
+compact-width receipt preview: expense with a purpose, income without one) and built the
+Release arm64 app plus embedded WidgetKit extension. The rendered attachment showed the
+card face as intended — amount and note on the first line, `分类 · 资金用途` beneath, and a
+collapsed 更多信息 row instead of the bill date, account, tags and kind. The matching
+**0.1.0 (51)** unsigned IPA was downloaded and independently checked: 4,085,327 bytes,
+SHA-256 `b7c60667c828660c3f3ede45653f0d7cd28bf098f04d366abc3482465718ab37`, bundle
+`com.yansuu1.jizhang.ios` device app with app/widget versions at build 51 and a matching
+arm64 slice. It is **READY_FOR_LOCAL_INSTALL**, not installed. The expanded 更多信息 content,
+physical-device rendering and a real assistant conversation remain unverified.
+
 2026-12-11 daily-review reminder navigation is verified at source commit
 `2e0a64f3e4e10a81eb08acd5174391b07636e358` by
 [iOS build #50 / run 48727398539](https://github.com/yansuui/jizhang/actions/runs/48727398539):
