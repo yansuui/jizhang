@@ -1,0 +1,5 @@
+{"file":".trellis/tasks/12-15-project-defect-review/research/stream.md","reason":"Streaming control cases and failure variations."}
+{"file":".trellis/spec/backend/index.md","reason":"Server boundaries and backend guidelines."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Regression tests and local verification."}
+{"file":".trellis/spec/backend/ai-provider.md","reason":"Responses and Chat framing, completion and error handling."}
+{"file":".trellis/spec/backend/assistant-streaming.md","reason":"Strict envelope, permitted prose and streaming limits."}
