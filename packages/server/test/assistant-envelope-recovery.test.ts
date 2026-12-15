@@ -71,6 +71,14 @@ describe('provider envelope recovery', () => {
     expect(recovered?.object).toBeUndefined();
   });
 
+  it('distinguishes bracket-led prose from malformed arrays when recovering a final turn', () => {
+    const text = '[摘要] 本月 [支出]';
+    expect(recoverProviderEnvelope(text)).toEqual({ text, repaired: true });
+    expect(recoverProviderEnvelope('[1,2')).toBeNull();
+    expect(recoverProviderEnvelope('[1,2] trailing')).toBeNull();
+    expect(recoverProviderEnvelope('[not-json]')).toBeNull();
+  });
+
   it('never presents a broken object as prose', () => {
     expect(recoverProviderEnvelope('{"message":"被截断了')).toBeNull();
     expect(recoverProviderEnvelope('{"message":oops}')).toBeNull();

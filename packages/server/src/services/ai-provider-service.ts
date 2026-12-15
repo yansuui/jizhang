@@ -18,6 +18,7 @@ import {
   MAX_STREAM_TOTAL_BYTES,
 } from './assistant-stream-types.js';
 import { AssistantMessageJsonTokenizer } from './assistant-stream-tokenizer.js';
+import { AiResponsesStreamAdapter } from './ai-responses-stream.js';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TEMPLATE_PATTERN = /\{\{([A-Za-z][A-Za-z0-9_]*)\}\}/g;
@@ -293,8 +294,7 @@ function requestBody(
       ],
       response_format: { type: 'json_object' },
       temperature: 0,
-      // Only Chat-completions exposes a true incremental transport. Responses and
-      // custom templates keep the buffered reply path (protocol-v1 §"Provider").
+      // Assistant openStream opts in; buffered complete keeps this flag absent.
       ...(stream ? { stream: true } : {}),
     };
   }
@@ -311,6 +311,7 @@ function requestBody(
     instructions: systemPrompt(context),
     input: imageUrl === undefined ? context.input : [{ role: 'user', content: [{ type: 'input_text', text: context.input }, { type: 'input_image', image_url: imageUrl }] }],
     text: { format: { type: 'json_object' } },
+    ...(stream ? { stream: true } : {}),
   };
 }
 
@@ -329,11 +330,30 @@ function authHeader(
   return { [config.auth.headerName ?? 'X-API-Key']: secret };
 }
 
-function requestHeaders(config: StoredAiProviderConfig, secret: string | null): Record<string, string> {
-  const headers = { ...config.headers, ...authHeader(config, secret) };
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+  }
+  // Node can drop lowercase __proto__ on the wire; HTTP field names are case-insensitive.
+  const fieldName = name === '__proto__' ? '__Proto__' : name;
+  Object.defineProperty(headers, fieldName, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function requestHeaders(
+  config: StoredAiProviderConfig,
+  secret: string | null,
+  assistant = false,
+): Record<string, string> {
+  if (assistant && config.auth.kind === 'header' && config.auth.headerName?.toLowerCase() === 'user-agent') {
+    throw new AiConfigValidationError('User-Agent 是助手的保留身份头，不能作为认证请求头。');
+  }
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(config.headers)) setHeader(headers, name, value);
+  for (const [name, value] of Object.entries(authHeader(config, secret))) setHeader(headers, name, value);
   if (config.mode === 'anthropic' && !hasHeader(headers, 'anthropic-version')) {
     headers['anthropic-version'] = '2023-06-01';
   }
+  if (assistant || !hasHeader(headers, 'user-agent')) setHeader(headers, 'User-Agent', 'dsh');
   return headers;
 }
 
@@ -393,10 +413,12 @@ const INVALID_ENVELOPE = 'AI 返回内容无法识别，本次生成未产生结
  * `choices[0].delta.content`. These constants make the transport depend on the
  * configured response path instead of a hard-coded one.
  */
-/** Only the frozen Chat extraction contract is eligible for genuine streaming. */
+/** Only canonical native Chat/Responses extraction contracts can stream assistant turns. */
 export function supportsAssistantStream(config: StoredAiProviderConfig): boolean {
-  return config.mode === 'chat-completions' && config.method === 'POST' &&
-    config.responsePath === 'choices[0].message.content';
+  return config.method === 'POST' && (
+    (config.mode === 'chat-completions' && config.responsePath === 'choices[0].message.content') ||
+    (config.mode === 'responses' && config.responsePath === 'output_text')
+  );
 }
 
 export function extractStreamDeltaContent(payload: unknown, responsePath: string): unknown {
@@ -422,17 +444,16 @@ export interface AiProviderStreamOptions {
 }
 
 /**
- * Bounded SSE/UTF-8 transport for one Chat-completions provider turn.
+ * Bounded SSE/UTF-8 transport for one Chat-completions or native Responses provider turn.
  *
  * Design notes (protocol-v1 §"Provider"):
- *   * framing is real SSE — CRLF, comments used as heartbeats, multi-line `data:` —
- *     not a regex over the body;
+ *   * SSE framing supports CR, LF, CRLF, heartbeat comments and multi-line `data:`;
  *   * `TextDecoder` with `fatal: true` guarantees a multi-byte UTF-8 character is never
  *     split across chunks, and the JSON tokenizer guarantees the same for JSON escapes
  *     and surrogate pairs before anything is emitted;
- *   * only `choices[0].delta.content` may produce output. Reasoning traces, tool calls
- *     and any other structural field fail the stream instead of being ignored, so an
- *     unsupported provider can never masquerade as a working one;
+ *   * Chat only accepts `choices[0].delta.content`; unsupported structural fields still
+ *     fail. The Responses adapter owns native item/part/phase selection and completion,
+ *     keeping reasoning/commentary out of the shared message tokenizer;
  *   * the deadline is armed for the whole call, so a stalled body aborts.
  */
 export class AiProviderStream {
@@ -447,12 +468,15 @@ export class AiProviderStream {
   };
   private readonly controller = new AbortController();
   private readonly tokenizer: AssistantMessageJsonTokenizer;
+  private readonly responses: AiResponsesStreamAdapter | null;
   /** Rejects with a timeout as soon as the whole-body deadline fires. */
   private readonly aborted: Promise<never>;
   private signalAbort: (error: unknown) => void = () => undefined;
 
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private pending = '';
+  private lineBytes = 0;
+  private skipLF = false;
   private totalBytes = 0;
   private event = { name: '', data: [] as string[], bytes: 0 };
   /** Decoded message fragments awaiting a caller; bounded by the envelope per-event limit. */
@@ -491,6 +515,8 @@ export class AiProviderStream {
         this.options.onText?.(text, this.step);
       },
     });
+    this.responses = options.contentPath === 'output_text'
+      ? new AiResponsesStreamAdapter((content) => this.tokenizer.push(content)) : null;
     this.aborted = new Promise<never>((_resolve, reject) => {
       this.signalAbort = (error: unknown) => reject(error);
     });
@@ -516,7 +542,7 @@ export class AiProviderStream {
    * persisted, so it is accumulated verbatim here and never exposed incrementally.
    */
   get envelope(): string {
-    return this.envelopeText;
+    return this.responses?.envelope ?? this.envelopeText;
   }
 
   /**
@@ -581,62 +607,70 @@ export class AiProviderStream {
       return;
     }
     this.pushBytes(result.value);
-    this.processLines();
   }
 
   private pushBytes(bytes: Uint8Array): void {
-    if (bytes.byteLength === 0) return;
-    this.totalBytes += bytes.byteLength;
-    if (this.totalBytes > MAX_STREAM_TOTAL_BYTES || this.totalBytes > MAX_PROVIDER_ENVELOPE_BYTES) {
-      throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回内容超出大小上限，本次生成未产生结果。');
+    let start = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      this.totalBytes++;
+      if (this.totalBytes > MAX_STREAM_TOTAL_BYTES || this.totalBytes > MAX_PROVIDER_ENVELOPE_BYTES) {
+        throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回内容超出大小上限，本次生成未产生结果。');
+      }
+      const byte = bytes[i];
+      // CR ends a line immediately. Suppress just its optional LF, even across reads.
+      if (this.skipLF) {
+        this.skipLF = false;
+        if (byte === 10) {
+          start = i + 1;
+          continue;
+        }
+      }
+      if (byte !== 10 && byte !== 13) {
+        this.lineBytes++;
+        if (this.lineBytes > MAX_STREAM_LINE_BYTES) {
+          throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回内容格式异常，本次生成未产生结果。');
+        }
+        continue;
+      }
+      this.skipLF = byte === 13;
+      // Decode through the delimiter so an incomplete UTF-8 sequence fails on this line.
+      const line = this.pending + this.decode(bytes.subarray(start, i + 1)).slice(0, -1);
+      this.pending = '';
+      this.lineBytes = 0;
+      start = i + 1;
+      this.processLine(line);
+      if (this.responses?.completed) return; // Native completion excludes any optional tail.
     }
-    let text: string;
+    if (start < bytes.length) this.pending += this.decode(bytes.subarray(start));
+  }
+
+  private decode(bytes: Uint8Array): string {
     try {
-      text = this.decoder.decode(bytes, { stream: true });
+      return this.decoder.decode(bytes, { stream: true });
     } catch {
       throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', INVALID_ENVELOPE);
     }
-    this.pending += text;
-    if (!this.pending.includes(String.fromCharCode(10)) && Buffer.byteLength(this.pending, 'utf8') > MAX_STREAM_LINE_BYTES) {
-      throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回内容格式异常，本次生成未产生结果。');
-    }
   }
 
-  private takeLine(): string | null {
-    const index = this.pending.indexOf('\n');
-    if (index === -1) return null;
-    let line = this.pending.slice(0, index);
-    this.pending = this.pending.slice(index + 1);
-    if (line.endsWith('\r')) line = line.slice(0, -1);
-    return line;
-  }
-
-  private processLines(): void {
-    for (;;) {
-      const line = this.takeLine();
-      if (line === null) {
-        if (Buffer.byteLength(this.pending, 'utf8') > MAX_STREAM_LINE_BYTES) throw new AiProviderError();
-        return;
-      }
-      if (line === '') {
-        this.dispatchEvent();
-        continue;
-      }
-      if (line.startsWith(':')) continue; // heartbeat / comment
-      const colon = line.indexOf(':');
-      const field = colon === -1 ? line : line.slice(0, colon);
-      let value = colon === -1 ? '' : line.slice(colon + 1);
-      if (value.startsWith(' ')) value = value.slice(1);
-      if (field === 'event') this.event.name = value;
-      else if (field === 'data') {
-        this.event.bytes += Buffer.byteLength(value, 'utf8') + 1;
-        if (this.event.bytes > MAX_STREAM_EVENT_BYTES) {
-          throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回内容超出大小上限，本次生成未产生结果。');
-        }
-        this.event.data.push(value);
-      }
-      // `id`/`retry` are ignored: this stream's identity is the generation envelope.
+  private processLine(line: string): void {
+    if (line === '') {
+      this.dispatchEvent();
+      return;
     }
+    if (line.startsWith(':')) return; // heartbeat / comment
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') this.event.name = value;
+    else if (field === 'data') {
+      this.event.bytes += Buffer.byteLength(value, 'utf8') + 1;
+      if (this.event.bytes > MAX_STREAM_EVENT_BYTES) {
+        throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回内容超出大小上限，本次生成未产生结果。');
+      }
+      this.event.data.push(value);
+    }
+    // `id`/`retry` are ignored: this stream's identity is the generation envelope.
   }
 
   private resetEvent(): void {
@@ -648,6 +682,7 @@ export class AiProviderStream {
     const name = this.event.name;
     this.resetEvent();
     if (payload === '') return;
+    if (this.responses?.completed && payload === '[DONE]') return;
     if (this.streamDone) {
       throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', INVALID_ENVELOPE);
     }
@@ -665,6 +700,28 @@ export class AiProviderStream {
       throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', INVALID_ENVELOPE);
     }
     if (!isRecord(parsed)) throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', INVALID_ENVELOPE);
+    if (this.responses !== null) {
+      try {
+        this.responses.accept(parsed, name);
+        if (this.responses.completed) {
+          // Validate the entire envelope before making this frame authoritative.
+          this.validateMessageEnvelope();
+          this.streamDone = true;
+          this.readerDone = true;
+          // Everything after native completion is optional transport tail, even a
+          // partial sentinel/comment or a UTF-8 prefix in this same network chunk.
+          this.pending = '';
+          this.resetEvent();
+          void this.reader.cancel().catch(() => undefined);
+        }
+      } catch (error) {
+        this.options.onError(error);
+        void this.reader.cancel().catch(() => undefined);
+        this.release();
+        throw error;
+      }
+      return;
+    }
     if ('error' in parsed) throw new AiProviderError();
     const choices = parsed['choices'];
     if (choices === undefined || choices === null) {
@@ -718,18 +775,23 @@ export class AiProviderStream {
     }
   }
 
-  /** Enforces `[DONE]`, a `stop` finish reason and a complete envelope before success. */
+  private validateMessageEnvelope(): void {
+    const result = this.tokenizer.finish();
+    if (result.message.trim() === '') {
+      throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回了空的回复内容，本次生成未产生结果。');
+    }
+  }
+
+  /** Native completion or Chat stop+[DONE] plus a complete envelope is required. */
   private verifyFinish(): void {
     try {
-      this.decoder.decode();
+      if (!this.responses?.completed) this.decoder.decode();
       if (this.pending !== '' || this.event.data.length !== 0) throw new AiResponseInvalidError();
       if (!this.streamDone) {
         throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 回复未正常结束，本次生成未产生结果。');
       }
-      const result = this.tokenizer.finish();
-      if (result.message.trim() === '') {
-        throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回了空的回复内容，本次生成未产生结果。');
-      }
+      this.responses?.finish();
+      this.validateMessageEnvelope();
       this.options.onDone();
     } catch (error) {
       this.release();
@@ -845,7 +907,7 @@ export class AiProviderService {
     try {
       for (;;) {
         const response = await scope.race(this.fetchImpl(url, {
-          method: 'GET', headers, redirect: 'error', signal: scope.controller.signal,
+          method: 'GET', headers: Object.entries(headers), redirect: 'error', signal: scope.controller.signal,
         }));
         if (!response.ok || response.redirected || Number(response.headers.get('content-length') ?? 0) > MAX_RESPONSE_BYTES || !response.body) {
           void response.body?.cancel().catch(() => undefined);
@@ -904,14 +966,14 @@ export class AiProviderService {
   ): Promise<unknown> {
     const url = renderAiStringTemplate(config.url, context);
     const body = requestBody(config, context, false);
-    const headers = requestHeaders(config, secret);
+    const headers = requestHeaders(config, secret, context.feature === 'assistant');
     if (body !== null && !hasHeader(headers, 'content-type')) headers['Content-Type'] = 'application/json';
     if (!hasHeader(headers, 'accept')) headers.Accept = 'application/json';
     const scope = callScope(config, options);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const response = await scope.race(this.fetchImpl(url, {
-        method: safeMethod(config.method), headers, redirect: 'error', signal: scope.controller.signal,
+        method: safeMethod(config.method), headers: Object.entries(headers), redirect: 'error', signal: scope.controller.signal,
         ...(body === null || config.method === 'GET' ? {} : { body: JSON.stringify(body) }),
       }));
       if (!response.ok || Number(response.headers.get('content-length') ?? 0) > MAX_RESPONSE_BYTES || !response.body) {
@@ -956,13 +1018,17 @@ export class AiProviderService {
     if (!supportsAssistantStream(config)) return null;
     const url = renderAiStringTemplate(config.url, context);
     const body = requestBody(config, context, true);
-    const headers: Record<string, string> = { ...config.headers, ...authHeader(config, secret), Accept: 'text/event-stream' };
+    const headers = requestHeaders(config, secret, true);
+    if (config.auth.kind === 'header' && config.auth.headerName?.toLowerCase() === 'accept') {
+      throw new AiConfigValidationError('Accept 是流式传输的保留请求头，不能作为认证请求头。');
+    }
+    setHeader(headers, 'Accept', 'text/event-stream');
     if (!hasHeader(headers, 'content-type')) headers['Content-Type'] = 'application/json';
     const scope = callScope(config, options);
     const started = Date.now();
     try {
       const response = await scope.race(this.fetchImpl(url, {
-        method: safeMethod(config.method), headers, redirect: 'error', signal: scope.controller.signal,
+        method: safeMethod(config.method), headers: Object.entries(headers), redirect: 'error', signal: scope.controller.signal,
         ...(body === null ? {} : { body: JSON.stringify(body) }),
       }));
       if (!response.ok || !(response.headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream') || !response.body) {

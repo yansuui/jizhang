@@ -368,8 +368,8 @@ describe('provider streaming transport', () => {
   });
 });
 
-describe('buffered provider modes', () => {
-  it('returns null from openStream for responses and custom modes', async () => {
+describe('buffered provider modes and paths', () => {
+  it('returns null from openStream for nondefault Responses and custom contracts', async () => {
     const service = new AiProviderService(() => Promise.reject(new Error('must not be called')));
     const base = {
       version: 1 as const,

@@ -75,9 +75,70 @@ function bufferedEnvelope(value: unknown): Turn {
   return { kind: 'envelope', value };
 }
 
+function nativeFrame(type: string, fields: Record<string, unknown>): string {
+  return `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
+}
+
+function nativeResponseFrames(value: unknown): string[] {
+  const payload = value as { status?: string; output?: Record<string, unknown>[] };
+  const status = payload.status ?? 'completed';
+  // A failed terminal is not a sequence of successful text deltas followed by failure.
+  if (status !== 'completed') return [nativeFrame(status === 'incomplete' ? 'response.incomplete' : 'response.failed', {
+    response: { ...payload, id: 'native_response', status },
+  })];
+  const output: (Record<string, unknown> & { id: string })[] = (payload.output ?? []).map((entry, index) => ({ ...entry, id: `native_item_${index}` }));
+  const frames = [nativeFrame('response.created', { response: { id: 'native_response', status: 'in_progress', output: [] } })];
+  for (const [index, entry] of output.entries()) {
+    if (entry['type'] === 'reasoning') {
+      frames.push(nativeFrame('response.output_item.added', { output_index: index, item: { ...entry, summary: [] } }),
+        nativeFrame('response.output_item.done', { output_index: index, item: entry }));
+      continue;
+    }
+    frames.push(nativeFrame('response.output_item.added', { output_index: index,
+      item: { ...entry, status: 'in_progress', content: [] } }));
+    for (const [contentIndex, part] of (entry['content'] as Record<string, unknown>[]).entries()) {
+      const identity = { item_id: entry.id, output_index: index, content_index: contentIndex };
+      frames.push(nativeFrame('response.content_part.added', { ...identity,
+        part: { type: 'output_text', text: '', annotations: [] } }),
+      nativeFrame('response.output_text.delta', { ...identity, delta: part['text'] }),
+      nativeFrame('response.output_text.done', { ...identity, text: part['text'] }),
+      nativeFrame('response.content_part.done', { ...identity, part }));
+    }
+    frames.push(nativeFrame('response.output_item.done', { output_index: index, item: entry }));
+  }
+  frames.push(nativeFrame('response.completed', { response: { ...payload, id: 'native_response', status: 'completed', output } }));
+  return frames;
+}
+
+function nativeOutput(text: string, status = 'completed') {
+  return { status, output: [
+    { type: 'reasoning', summary: [] },
+    { type: 'message', role: 'assistant', status: 'completed', phase: 'commentary', content: [
+      { type: 'output_text', text: 'INTERMEDIATE_PROVIDER_COMMENTARY' },
+    ] },
+    { type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer', content: [{ type: 'output_text', text }] },
+  ] };
+}
+
+function gatedNative(text: string, partialText: string, gate: Promise<void>, fail = false): Extract<Turn, { kind: 'sse' }> {
+  const raw = envelope(text);
+  const frames = nativeResponseFrames(nativeOutput(raw));
+  const position = frames.findIndex((frame) => frame.includes('"type":"response.output_text.delta"') && frame.includes('"item_id":"native_item_2"'));
+  const split = raw.indexOf(partialText) + partialText.length;
+  if (position < 0 || split < partialText.length) throw new Error('invalid gated native fixture');
+  const identity = { item_id: 'native_item_2', output_index: 2, content_index: 0 };
+  return { kind: 'sse', gate,
+    head: [...frames.slice(0, position), nativeFrame('response.output_text.delta', { ...identity, delta: raw.slice(0, split) })],
+    chunks: fail ? [nativeFrame('response.failed', { response: { id: 'native_response', status: 'failed', output: [],
+      error: { code: 'server_error', message: 'PRIVATE_UPSTREAM_ERROR' } } })]
+      : [nativeFrame('response.output_text.delta', { ...identity, delta: raw.slice(split) }), ...frames.slice(position + 1)],
+  };
+}
+
 function streamingFetch(url: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
   void url;
-  if (typeof init?.body === 'string') providerBodies.push(JSON.parse(init.body) as unknown);
+  const requestBody = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+  if (requestBody) providerBodies.push(requestBody);
   if (spendingGate && typeof init?.body === 'string' && init.body.includes('本批不可信账单数据和服务端分类事实')) {
     spendingSignal = init.signal ?? undefined;
     const gate = spendingGate;
@@ -91,30 +152,27 @@ function streamingFetch(url: Parameters<typeof fetch>[0], init?: RequestInit): P
   }
   const turn = turns.shift();
   if (turn === undefined) throw new Error('no mocked provider turn left');
-  if (turn.kind === 'status') {
-    return Promise.resolve(new Response('{}', { status: turn.status }));
-  }
+  if (turn.kind === 'status') return Promise.resolve(new Response('{}', { status: turn.status }));
   if (turn.kind === 'native-responses') {
-    return Promise.resolve(new Response(JSON.stringify(turn.value), {
+    if (requestBody?.['stream'] !== true) return Promise.resolve(new Response(JSON.stringify(turn.value), {
       status: 200, headers: { 'content-type': 'application/json' },
     }));
+    const nativeBody = new ReadableStream<Uint8Array>({ start(controller) {
+      const encoder = new TextEncoder();
+      for (const frame of nativeResponseFrames(turn.value)) controller.enqueue(encoder.encode(frame));
+      controller.close();
+    } });
+    return Promise.resolve(new Response(nativeBody, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
   }
-  if (turn.kind === 'envelope') {
-    return Promise.resolve(
-      new Response(
-        JSON.stringify({ choices: [{ message: { content: JSON.stringify(turn.value) } }] }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    );
-  }
+  if (turn.kind === 'envelope') return Promise.resolve(new Response(
+    JSON.stringify({ choices: [{ message: { content: JSON.stringify(turn.value) } }] }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  ));
   if (turn.kind === 'gated-envelope') {
-    // Legacy buffered turn held open so the v1/lock ordering is observable.
     return (async () => {
       await turn.gate;
-      return new Response(
-        JSON.stringify({ choices: [{ message: { content: JSON.stringify(turn.value) } }] }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(turn.value) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } });
     })();
   }
   const encoder = new TextEncoder();
@@ -126,12 +184,9 @@ function streamingFetch(url: Parameters<typeof fetch>[0], init?: RequestInit): P
       controller.close();
     },
   });
-  return Promise.resolve(
-    new Response(body, {
-      status: 200,
-      headers: { 'content-type': turn.contentType ?? 'text/event-stream' },
-    }),
-  );
+  return Promise.resolve(new Response(body, {
+    status: 200, headers: { 'content-type': turn.contentType ?? 'text/event-stream' },
+  }));
 }
 
 function authHeaders(): Record<string, string> {
@@ -296,23 +351,13 @@ describe('native Responses assistant generation', () => {
     });
   });
 
-  function nativeOutput(text: string, status = 'completed') {
-    return { status, output: [
-      { type: 'reasoning', summary: [] },
-      { type: 'message', role: 'assistant', status: 'completed', phase: 'commentary', content: [
-        { type: 'output_text', text: 'INTERMEDIATE_PROVIDER_COMMENTARY' },
-      ] },
-      { type: 'message', role: 'assistant', status: 'completed', phase: 'final_answer', content: [{ type: 'output_text', text }] },
-    ] };
-  }
-
   it('completes a native Responses final answer without persisting commentary or retrying inference', async () => {
     const conversationId = await createConversation();
     turns.push({ kind: 'native-responses', value: nativeOutput(envelope('这是最终回复。')) });
     const input = { version: 1, clientRequestId: 'native_final', input: { type: 'text', text: '查看支出' } };
     const created = await createGeneration(conversationId, input);
     expect(created.statusCode).toBe(202);
-    expect(created.generation?.delivery).toBe('buffered');
+    expect(created.generation?.delivery).toBe('stream');
     const finished = await waitForTerminal(conversationId, created.generation!.id);
     expect(finished.status).toBe('completed');
     expect(finished.messages).toEqual([expect.objectContaining({ content: expect.objectContaining({ text: '这是最终回复。' }) })]);
@@ -323,7 +368,25 @@ describe('native Responses assistant generation', () => {
     expect(providerBodies).toHaveLength(1);
     expect(providerBodies[0]).toMatchObject({ model: 'test-model', text: { format: { type: 'json_object' } } });
     expect(providerBodies[0]).not.toHaveProperty('messages');
-    expect(providerBodies[0]).not.toHaveProperty('stream', true);
+    expect(providerBodies[0]).toHaveProperty('stream', true);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+  });
+
+  it('saves bracket-led prose as an ordinary answer from a CR-only Responses stream', async () => {
+    const conversationId = await createConversation();
+    const text = '[摘要] 本月 [支出]';
+    const chunks = nativeResponseFrames(nativeOutput(text)).map((frame) => frame.replaceAll('\n', '\r'));
+    turns.push({ kind: 'sse', chunks });
+    const created = await createGeneration(conversationId, {
+      version: 1, clientRequestId: 'native_bracket_cr', input: { type: 'text', text: '查看本月支出' },
+    });
+    const finished = await waitForTerminal(conversationId, created.generation!.id);
+    expect(finished).toMatchObject({
+      status: 'completed', delivery: 'stream', outcome: 'answer',
+      messages: [{ kind: 'text', content: { text } }],
+    });
+    expect(providerBodies).toHaveLength(1);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
   });
 
@@ -337,6 +400,20 @@ describe('native Responses assistant generation', () => {
     })]));
     expect(response.body).not.toContain('INTERMEDIATE_PROVIDER_COMMENTARY');
     expect(providerBodies).toHaveLength(1);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+  });
+
+  it.each(['```json\n', '前言\n'])('preserves an inner JSON fence inside the actual native message (%s)', async (prefix) => {
+    const conversation = await createConversation();
+    const text = '内层示例：\n```json\n{}\n```\n真正的外层正文。';
+    const raw = prefix + envelope(text) + (prefix.startsWith('```') ? '\n```' : '\n结束');
+    turns.push({ kind: 'native-responses', value: nativeOutput(raw) });
+    const created = await createGeneration(conversation, { version: 1, clientRequestId: 'native-inner-fence', input: { type: 'text', text: '查看支出' } });
+    const finished = await waitForTerminal(conversation, created.generation!.id);
+    expect(finished.status).toBe('completed'); expect(finished.outcome).toBe('answer');
+    expect(finished.messages).toEqual([expect.objectContaining({ content: expect.objectContaining({ text }) })]);
+    expect(providerBodies).toHaveLength(1);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
   });
 
@@ -371,9 +448,103 @@ describe('native Responses assistant generation', () => {
     });
     const finished = await waitForTerminal(conversationId, created.generation!.id);
     expect(finished.status).toBe('failed');
-    expect(JSON.stringify(finished)).not.toContain('PRIVATE_');
+    expect(JSON.stringify(finished.messages)).not.toContain('PRIVATE_');
+    expect(JSON.stringify(finished.error)).not.toContain('PRIVATE_');
+    if (kind === 'incomplete') expect(JSON.stringify(finished)).not.toContain('PRIVATE_');
+    const history = await inject('GET', `/api/v1/assistant/conversations/${conversationId}/messages`);
+    expect(history.body).not.toContain('PRIVATE_');
     expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
+    expect(providerBodies).toHaveLength(1);
+  });
+
+  it('uses the existing daily-review route for a native stream and idempotent replay', async () => {
+    const conversation = await createConversation();
+    const input = { clientRequestId: 'native-daily-review', date: '2026-09-21', timeZone: 'Asia/Shanghai' };
+    turns.push({ kind: 'native-responses', value: nativeOutput(envelope('只读复盘已完成。')) });
+    const created = await inject('POST', `/api/v1/assistant/conversations/${conversation}/workspace/daily-review`, input);
+    expect(created.statusCode).toBe(202);
+    const generation = (created.json() as { generation: AssistantGenerationSnapshot }).generation;
+    expect(generation.delivery).toBe('stream');
+    const finished = await waitForTerminal(conversation, generation.id);
+    expect(finished.status).toBe('completed');
+    expect(finished.messages).toEqual([
+      expect.objectContaining({ kind: 'result', content: expect.objectContaining({ result: expect.objectContaining({
+        toolName: 'daily.review', data: expect.objectContaining({ readOnly: true, date: '2026-09-21', timeZone: 'Asia/Shanghai' }),
+      }) }) }),
+      expect.objectContaining({ kind: 'text', content: expect.objectContaining({ text: '只读复盘已完成。' }) }),
+    ]);
+    const replay = await inject('POST', `/api/v1/assistant/conversations/${conversation}/workspace/daily-review`, input);
+    expect(replay.statusCode).toBe(200);
+    expect((replay.json() as { generation: AssistantGenerationSnapshot }).generation.id).toBe(generation.id);
+    expect(providerBodies).toHaveLength(1);
+    expect(providerBodies[0]).toHaveProperty('stream', true);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+  });
+
+  it('stops a native stream after genuine partial text and rejects late finalization', async () => {
+    const conversation = await createConversation();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const input = { version: 1, clientRequestId: 'native-stop', input: { type: 'text', text: '统计' } };
+    turns.push(gatedNative('半途正文，迟到回复', '半途正文', gate));
+    try {
+      const created = await createGeneration(conversation, input);
+      const id = created.generation!.id;
+      const partial = await waitFor(async () => {
+        const snapshot = (await inject('GET', `/api/v1/assistant/conversations/${conversation}/generations/${id}`)).json() as { generation: AssistantGenerationSnapshot };
+        return snapshot.generation.partialMessages.find((message) => message.text.includes('半途正文')) ?? null;
+      });
+      expect(partial.validated).toBe(false);
+      expect((await inject('POST', `/api/v1/assistant/conversations/${conversation}/generations/${id}/cancel`)).statusCode).toBe(200);
+      release();
+      const finished = await waitForTerminal(conversation, id);
+      expect(finished.status).toBe('cancelled'); expect(finished.messages).toHaveLength(0);
+      expect((await createGeneration(conversation, input)).generation?.id).toBe(id);
+      expect(providerBodies).toHaveLength(1);
+      expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+    } finally { release(); }
+  });
+
+  it('keeps legal provisional text but no successful message or card after a real mid-stream failure', async () => {
+    const conversation = await createConversation();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const input = { version: 1, clientRequestId: 'native-mid-failure', input: { type: 'text', text: '统计' } };
+    turns.push(gatedNative('先公开正文，后续不应完成', '先公开正文', gate, true));
+    try {
+      const created = await createGeneration(conversation, input); const id = created.generation!.id;
+      await waitFor(async () => {
+        const snapshot = (await inject('GET', `/api/v1/assistant/conversations/${conversation}/generations/${id}`)).json() as { generation: AssistantGenerationSnapshot };
+        return snapshot.generation.partialMessages.find((message) => message.text.includes('先公开正文')) ?? null;
+      });
+      release();
+      const finished = await waitForTerminal(conversation, id);
+      expect(finished.status).toBe('failed'); expect(finished.outcome).toBeNull(); expect(finished.messages).toHaveLength(0);
+      expect(finished.partialMessages.some((message) => message.text.includes('先公开正文') && !message.validated)).toBe(true);
+      expect(JSON.stringify(finished)).not.toContain('PRIVATE_UPSTREAM_ERROR');
+      expect(JSON.stringify(finished)).not.toContain('INTERMEDIATE_PROVIDER_COMMENTARY');
+      expect((await createGeneration(conversation, input)).generation?.id).toBe(id);
+      expect(providerBodies).toHaveLength(1);
+      expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+    } finally { release(); }
+  });
+
+  it.each(['error', 'incomplete_details'])('rejects contradictory native completed %s before preparing a write', async (field) => {
+    const conversation = await createConversation();
+    const text = envelope('请确认午饭。', { toolCall: { name: 'transaction.create', arguments: {
+      type: 'expense', amountCents: 2500, categoryId: 'builtin-expense-food', accountId: 'builtin-default-account', date: '2026-09-20', note: 'lunch',
+    } } });
+    turns.push({ kind: 'native-responses', value: { ...nativeOutput(text), [field]: field === 'error'
+      ? { code: 'server_error', message: 'PRIVATE_FINAL_ERROR' } : { reason: 'max_output_tokens' } } });
+    const created = await createGeneration(conversation, { version: 1, clientRequestId: `native-conflict-${field}`, input: { type: 'text', text: '午饭 25 元' } });
+    const finished = await waitForTerminal(conversation, created.generation!.id);
+    expect(finished.status).toBe('failed'); expect(finished.messages).toHaveLength(0);
+    expect(JSON.stringify(finished.error)).not.toContain('PRIVATE_');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
     expect(providerBodies).toHaveLength(1);
   });
 });
@@ -933,7 +1104,10 @@ describe('clarification choices', () => {
 });
 
 describe('live SSE over a real connection', () => {
-  it('delivers the first text before the upstream turn completes, then the terminal frame', async () => {
+  it.each(['chat-completions', 'responses'] as const)('delivers %s first text before the upstream turn completes, then the terminal frame', async (mode) => {
+    if (mode === 'responses') new AiConfigService(db, { aiEncryptionKey: KEY, production: false, now: () => currentNow }).save({
+      mode, url: 'https://provider.example.test/v1/responses', responsePath: 'output_text',
+    });
     await app.listen({ host: '127.0.0.1', port: 0 });
     const address = app.server.address();
     if (address === null || typeof address === 'string') throw new Error('no listening port');
@@ -958,11 +1132,9 @@ describe('live SSE over a real connection', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    turns.push({
+    turns.push(mode === 'responses' ? gatedNative('先到的一段全篇结束', '先到的一段', gate) : {
       kind: 'sse',
-      // The opening fragment is the envelope container and must never surface on its own;
-      // the first decoded message characters ride in the same pre-gate flush. The gate
-      // then holds the rest of the turn open so "text before completion" is observable.
+      // The first decoded characters precede the controlled completion gate.
       head: [deltaFrame('{"message":"'), deltaFrame('先到的一段')],
       chunks: [
         deltaFrame('全篇结束'),
@@ -1010,24 +1182,22 @@ describe('live SSE over a real connection', () => {
 
     // The partial text must arrive while the provider turn is still open (the gate is
     // unresolved), which is exactly what "real streaming, not simulated typing" means.
-    expect(await readUntil('event: text-delta', 3_000)).toBe(true);
-    expect(received).not.toContain('event: terminal');
-    release();
-    // The mock delivers the rest synchronously from the stream's `start()` callback, so
-    // `release()` cannot report when the producer actually finished. Confirm the terminal
-    // frame through the generation snapshot, which only turns terminal once the whole
-    // envelope was validated and the message persisted.
-    for (let attempt = 0; attempt < 400; attempt += 1) {
-      const snapshot = (await (
-        await fetch(`${base}/api/v1/assistant/conversations/${conversation.id}/generations/${created.generation.id}`, { headers })
-      ).json()) as { generation: AssistantGenerationSnapshot };
-      if (['completed', 'failed', 'cancelled', 'interrupted'].includes(snapshot.generation.status)) break;
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(await readUntil('event: terminal', 3_000)).toBe(true);
-    expect(received).toContain('全篇结束');
-    expect(received).toContain('"status":"completed"');
-    await reader.cancel().catch(() => undefined);
+    try {
+      expect(await readUntil('event: text-delta', 3_000)).toBe(true);
+      expect(received).not.toContain('event: terminal');
+      expect(received).not.toContain('INTERMEDIATE_PROVIDER_COMMENTARY');
+      release();
+      for (let attempt = 0; attempt < 400; attempt += 1) {
+        const snapshot = (await (
+          await fetch(`${base}/api/v1/assistant/conversations/${conversation.id}/generations/${created.generation.id}`, { headers })
+        ).json()) as { generation: AssistantGenerationSnapshot };
+        if (['completed', 'failed', 'cancelled', 'interrupted'].includes(snapshot.generation.status)) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(await readUntil('event: terminal', 3_000)).toBe(true);
+      expect(received).toContain('全篇结束');
+      expect(received).toContain('"status":"completed"');
+    } finally { release(); await reader.cancel().catch(() => undefined); }
   });
 });
 

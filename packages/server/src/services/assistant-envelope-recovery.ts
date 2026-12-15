@@ -86,7 +86,7 @@ const JSON_WHITESPACE = ' \t\r\n';
  * Models routinely emit a literal newline inside `message` or a trailing comma, which
  * `JSON.parse` rejects even though the intended object is unambiguous.
  */
-function repairJsonSyntax(text: string): string {
+export function repairJsonSyntax(text: string): string {
   let output = '';
   let inString = false;
   let escaped = false;
@@ -162,7 +162,8 @@ export function recoverBufferedProviderObject(raw: string): unknown | undefined 
  *
  * Such a reply must not be shown as prose: the model was asked for an object, so a bare JSON
  * array or scalar is a protocol failure and displaying it would misrepresent the answer.
- * Non-JSON text returns false, which is the ordinary prose case.
+ * Incomplete arrays also fail closed. A heading or link followed by text can end in
+ * another bracket, so inspect the first label rather than just the final character.
  */
 function looksLikeJsonValue(text: string): boolean {
   const first = text[0];
@@ -173,8 +174,13 @@ function looksLikeJsonValue(text: string): boolean {
     JSON.parse(text);
     return true;
   } catch {
-    // A quoted sentence is still prose; only a *complete* JSON value is refused above.
-    return first === '[' && text.endsWith(']');
+    if (first !== '[') return false;
+    const end = text.indexOf(']');
+    if (end < 0 || end === text.length - 1) return true;
+    // Inline link labels can include quoted text or formatted amounts like 1,234.56.
+    if (/^\([^\r\n)]+\)/u.test(text.slice(end + 1))) return false;
+    const label = text.slice(1, end).trim();
+    return label === '' || /^[[",]/u.test(label) || /^(?:-?\d[\d.eE+-]*|true|false|null)\s*,/u.test(label);
   }
 }
 

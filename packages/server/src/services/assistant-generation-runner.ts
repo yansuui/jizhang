@@ -29,7 +29,7 @@ import type { Db } from '../db/index.js';
 import { AiProviderService, AiProviderStream, type AiCallOptions } from './ai-provider-service.js';
 import type { AiPromptContext, StoredAiProviderConfig } from './ai-types.js';
 import { AssistantConversationService } from './assistant-conversation-service.js';
-import { recoverProviderEnvelope } from './assistant-envelope-recovery.js';
+import { extractBalancedObject, recoverProviderEnvelope } from './assistant-envelope-recovery.js';
 import { AssistantTraceStore, summarizeToolArguments } from './assistant-trace-service.js';
 import { AssistantGenerationService } from './assistant-generation-service.js';
 import { AssistantWorkspaceStore } from './assistant-workspace-store.js';
@@ -815,7 +815,8 @@ export class AssistantGenerationRunner {
         // wrap it in a Markdown fence or surround it with prose. Recovering the shape keeps a
         // decided tool call alive instead of losing the whole reply; an unrecoverable body
         // still fails below with the same bounded error.
-        const recovered = recoverProviderEnvelope(envelopeText);
+        const candidate = stored.mode === 'responses' ? extractBalancedObject(envelopeText) ?? envelopeText : envelopeText;
+        const recovered = recoverProviderEnvelope(candidate);
         if (recovered === null) {
           throw new AssistantStreamError('ASSISTANT_STREAM_BOUNDS', 'AI 返回内容无法识别，本次生成未产生结果。');
         }
