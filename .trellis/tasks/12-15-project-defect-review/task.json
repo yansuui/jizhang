@@ -21,6 +21,6 @@
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "2026-12-16 non-Android batch: cb78960 CSV 01/02/05/14; 9186ee5 tag 06(server)/11; 260dac2 transaction 07/08/12; 9c917cc iOS 09/10; 3d420a1 specs; 5711102 independent-review follow-up (reused-id purpose revision floors and explicit latch reset). Full server 1674/1674, shared 405/405. Remaining: 03/04 Android-only, 06 Android + for space; iOS Swift tests not run locally; no deployment.",
+  "notes": "2026-12-16 non-Android batch: cb78960 CSV 01/02/05/14; 9186ee5 tag 06(server)/11; 260dac2 transaction 07/08/12; 9c917cc iOS 09/10; 3d420a1 specs; 5711102 independent-review follow-up. Deployed ee6f244 as jizhang:api-ee6f244-20261216 (image sha256:89e4baca...; maintenance 21s; post-deploy verified; rollback tag jizhang:rollback-before-ee6f244-20261216). Pushed main to GitHub; iOS run 49734627533 #52 attempt 2 passed 313 tests, IPA build 52 downloaded locally at clients/ios/build/downloads/49734627533/Jizhang-unsigned.ipa sha256:2601f592... (unsigned, not installed). Remaining: 03/04 Android-only, 06 Android + for space; no real provider/device acceptance.",
   "meta": {}
 }
