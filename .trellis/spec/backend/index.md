@@ -302,6 +302,25 @@ the file can be fixed.
 Names, not ids, are what the export writes: the file is meant to be read by a person, and a
 UUID cannot be checked by eye.
 
+Because names are not unique, resolution never guesses:
+
+- Category names are resolved against the row's normalised type (legacy `expense` +
+  `isRefund=true` rows first normalise to income/退款). A name that exists only for the other
+  type is an error, and two live categories of the required type with the same name reject the
+  whole file with the line number.
+- Accounts (and both sides of a transfers CSV) must have exactly one live account with that
+  name. Multiple live namesakes are rejected before any row commits; soft-deleted namesakes do
+  not count. The fix is to rename or remove duplicates, not to pick a first match or add ids.
+- The tags cell escapes literal `\` and `|` as `\\` and `\|` before joining tags with `|`.
+  Import splits on unescaped `|`, so `A|B` round-trips as one tag while older unescaped
+  files keep their previous multi-tag meaning. Notes, quoting, BOM and row widths are unchanged.
+- Import writes the exported fund purpose explicitly, including an empty one. If a purged
+  bill's id is reused, the stale current purpose is cleared on an empty import rather than
+  inheriting the old assignment; a fresh empty-purpose import still has no purpose fact
+  (revision 0, `unresolved`, no extra event). Retained bill-purpose audit events are never
+  rewritten: a reused id with `joy`/`essentials` starts above the highest historical revision,
+  while a fresh id still starts at revision 1. The whole file remains one transaction.
+
 ### Restore is not offered in the UI
 
 `restoreBackup` requires the server to be stopped, because it replaces the database file and

@@ -21,6 +21,7 @@ Implements Phase 1 of the four-purpose execution system (`/api/v1/financial-plan
 4. **Refund Lifecycle & Invalidation**:
    - New financial refund splits are stored independently of `refund_links`.
    - When an original expense or refund transaction changes amount, type, isRefund, or is soft-deleted, the entire split set is invalidated (`financial-source-lifecycle.ts`), requiring explicit user reconfirmation.
+   - Converting a linked original expense to income remains a valid PATCH (200): `refund_links` stay attached so refund review can expose the original as `not-expense` and invalidate the affected split sets. Re-submitting those already-linked ids while editing the refund is allowed; adding a new link still requires a live, non-refund expense. Passing a new link set may remove or replace stale links.
    - Restoring a soft-deleted transaction never auto-reactivates split attribution.
    - Hard purging detaches split rows atomically, leaving a durable tombstone audit in `financial_refund_split_sets`.
 
@@ -53,12 +54,13 @@ Apply this contract when a refund income is newly saved/imported, edited, reclas
 - Ledger writers call `allocateRefundIncome(db, { transactionId, actorId, operationId, now, sourceCreated? })` inside their existing SQLite transaction.
 - AI category rewrite/undo calls `refreshRefundIncomeAllocation(db, { transactionId, operationId?, now })`; this refreshes only an already active ratio allocation and does not create one for an undecided bill.
 - Migration 028 calls `backfillRefundAllocations(db)` once through the existing versioned migration runner.
-- No new HTTP route or request field is added. The bill response's existing additive `fundIncomeAllocated` marker is true when an active allocation exists.
+- No new HTTP route or request field is added. The bill response's existing additive `fundIncomeAllocated` marker is true only when an active allocation still matches the current transaction source facts (token, amount and frozen targets); an expired allocation is hidden from list/detail DTOs and the summary reports it as unassigned, while its revision history remains for explicit reconfirmation.
 
 ### 3. Contracts
 
 - A newly created refund, including native CSV/platform CSV/confirmed merged import, is allocated using the current valid fund ratios in the same transaction as the bill. Preview/review remains read-only. A failed allocation rolls back the whole bill/import write.
 - Editing a refund with an active allocation updates its source token and cents using its frozen ratios; ratio-config changes do not rebalance it. Note/tag-only edits are token no-ops.
+- Editing any allocation-source fact of a non-refund income (amount, type, category, account, date or isRefund) invalidates its active allocation; note/tag edits preserve it. The DTO and summary share the same source validation, so a stale active row can never display as confirmed, and the existing explicit reallocation path re-confirms against the new source with the next revision.
 - AI category apply/undo refreshes the active allocation token after updating `category_id`, before the encompassing SQLite transaction commits. No active allocation means no refresh and no automatic creation.
 - Migration 028 allocates only live refund-income rows lacking both any income-allocation history and any refund split set/split row. Existing confirmed, cleared, invalidated or purged decisions remain on their pre-existing review path. Invalid fund configuration is not guessed: migration skips the backfill; a regular new refund write fails atomically.
 - `sourceCreated: true` is reserved for genuinely inserted receipts, including a new/imported refund reusing a purged ID. An edit must not use it: historical split audits (including purged tombstones) block automatic creation. Deleted/purged transactions fund nothing; restoring an old refund does not revive its prior split attribution.
