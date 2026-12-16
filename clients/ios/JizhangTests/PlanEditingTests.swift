@@ -221,9 +221,86 @@ final class PlanEditingTests: XCTestCase {
     @MainActor func testUnclassifiedFilterMatchesTheSummaryRule() throws {
         let json = "[" + Self.billJSON(id: "a", purpose: nil) + ","
             + Self.billJSON(id: "b", purpose: "joy") + ","
-            + Self.billJSON(id: "c", purpose: nil, refund: true) + "]"
+            + Self.billJSON(id: "c", purpose: nil, refund: true) + ","
+            + Self.billJSON(id: "d", purpose: nil, type: 1, allocated: true) + ","
+            + Self.billJSON(id: "e", purpose: nil, type: 1) + ","
+            + Self.billJSON(id: "f", purpose: nil, type: 1, allocated: false) + "]"
         let rows = try JSONDecoder().decode([LedgerTransaction].self, from: Data(json.utf8))
-        XCTAssertEqual(rows.filter(\.isUnclassifiedForFunds).map(\.id), ["a"])
+        XCTAssertTrue(rows[3].fundIncomeAllocated == true)
+        XCTAssertNil(rows[4].fundIncomeAllocated)
+        XCTAssertTrue(rows[5].fundIncomeAllocated == false)
+        XCTAssertEqual(rows.filter(\.isUnclassifiedForFunds).map(\.id), ["a", "e", "f"],
+                       "Only unallocated income stays pending; a confirmed allocation is excluded")
+    }
+
+    @MainActor func testUnclassifiedStoreSkipsAllocatedIncomeAndPagesWithTheSameRule() async throws {
+        let api = try makeClient()
+        defer { api.invalidate() }
+        var pages = 0
+        CoreMockURLProtocol.setHandler { incoming in
+            let path = incoming.url?.path ?? ""
+            if path.hasSuffix("/categories") || path.hasSuffix("/accounts") {
+                return try Self.response(incoming, json: #"{"items":[]}"#)
+            }
+            if path.hasSuffix("/transactions") {
+                pages += 1
+                if pages == 1 {
+                    let json = #"{"items":["# + Self.billJSON(id: "tx-allocated", purpose: nil, type: 1, allocated: true) + ","
+                        + Self.billJSON(id: "tx-expense", purpose: nil) + #"],"total":4,"limit":100,"offset":0}"#
+                    return try Self.response(incoming, json: json)
+                }
+                let json = #"{"items":["# + Self.billJSON(id: "tx-expired-nil", purpose: nil, type: 1) + ","
+                    + Self.billJSON(id: "tx-expired-false", purpose: nil, type: 1, allocated: false) + #"],"total":4,"limit":100,"offset":2}"#
+                return try Self.response(incoming, json: json)
+            }
+            XCTFail("Unexpected request " + path)
+            throw URLError(.badServerResponse)
+        }
+        let store = LedgerUnclassifiedBillsStore()
+        await store.reload(api: api)
+        XCTAssertEqual(store.items.map(\.id), ["tx-expense"])
+        XCTAssertEqual(store.scanned, 2)
+        XCTAssertTrue(store.hasMore)
+        await store.loadMore(api: api)
+        XCTAssertEqual(store.items.map(\.id), ["tx-expense", "tx-expired-nil", "tx-expired-false"])
+        XCTAssertEqual(store.scanned, 4)
+        XCTAssertFalse(store.hasMore)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(pages, 2)
+    }
+
+    @MainActor func testUnclassifiedStoreIsEmptyForAllocatedIncomeUntilItsFlagExpires() async throws {
+        let api = try makeClient()
+        defer { api.invalidate() }
+        var expired = false
+        CoreMockURLProtocol.setHandler { incoming in
+            let path = incoming.url?.path ?? ""
+            if path.hasSuffix("/categories") || path.hasSuffix("/accounts") {
+                return try Self.response(incoming, json: #"{"items":[]}"#)
+            }
+            if path.hasSuffix("/transactions") {
+                let item = expired
+                    ? Self.billJSON(id: "tx-allocated", purpose: nil, type: 1)
+                    : Self.billJSON(id: "tx-allocated", purpose: nil, type: 1, allocated: true)
+                return try Self.response(incoming, json: #"{"items":["# + item + #"],"total":1,"limit":100,"offset":0}"#)
+            }
+            XCTFail("Unexpected request " + path)
+            throw URLError(.badServerResponse)
+        }
+        let store = LedgerUnclassifiedBillsStore()
+        await store.reload(api: api)
+        XCTAssertTrue(store.hasLoaded)
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(store.scanned, 1)
+        XCTAssertFalse(store.hasMore)
+        XCTAssertNil(store.error)
+        expired = true
+        await store.reload(api: api)
+        XCTAssertEqual(store.items.map(\.id), ["tx-allocated"])
+        XCTAssertEqual(store.scanned, 1)
+        XCTAssertTrue(store.hasLoaded)
+        XCTAssertFalse(store.hasMore)
+        XCTAssertNil(store.error)
     }
 
     @MainActor func testAssigningAPurposeForgetsTheBillAndRefreshesTheLedger() async throws {
@@ -384,9 +461,12 @@ final class PlanEditingTests: XCTestCase {
     private static let ratios = LedgerPurposeAmounts(growth: 2500, reserve: 1500, essentials: 5000, joy: 1000)
     private static let configJSON = #"{"contractVersion":1,"config":{"revision":3,"ratiosBps":{"growth":2500,"reserve":1500,"essentials":5000,"joy":1000},"timeZone":"Asia/Shanghai","updatedAt":1793836800000}}"#
     private static func billJSON(id: String, purpose: String?, refund: Bool = false, type: Int = 0,
-                                 amountCents: Int = 1200, allocated: Bool = false) -> String {
+                                 amountCents: Int = 1200, allocated: Bool? = nil) -> String {
         let purposeValue = purpose.map { "\"" + $0 + "\"" } ?? "null"
-        let allocatedField = allocated ? "\"fundIncomeAllocated\":true," : ""
+        var allocatedField = ""
+        if let allocated {
+            allocatedField = allocated ? "\"fundIncomeAllocated\":true," : "\"fundIncomeAllocated\":false,"
+        }
         return "{\"id\":\"\(id)\",\"type\":\(type),\"amountCents\":\(amountCents),"
             + "\"categoryId\":\"cat-1\",\"accountId\":\"account-1\",\"date\":1793836800000,"
             + "\"note\":\"账单\",\"tags\":[],\"isRefund\":\(refund ? "true" : "false"),"

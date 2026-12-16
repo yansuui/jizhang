@@ -147,10 +147,18 @@ struct LedgerTransactionDraft: Equatable {
         return amount
     }
 
-    func body(operationId: String, snapshot: LedgerBillPurposeSnapshot.Facts? = nil) throws -> JSONValue {
+    func body(operationId: String, snapshot: LedgerBillPurposeSnapshot.Facts? = nil,
+              baseline: LedgerTransactionDraft? = nil) throws -> JSONValue {
         guard !categoryId.isEmpty else { throw LedgerBillEditError.missingCategory }
         guard !accountId.isEmpty else { throw LedgerBillEditError.missingAccount }
-        guard !isRefund || (type == .income && (!refundLinkedTxIds.isEmpty || snapshot != nil)) else { throw LedgerBillEditError.invalidRefund }
+        // A refund needs at least one linked original expense. Only a legacy/imported refund
+        // that was already saved without links may keep them empty while editing other fields;
+        // newly turning an income into a refund, or clearing existing links, is rejected locally.
+        var preservedUnlinkedRefund = false
+        if let baseline {
+            preservedUnlinkedRefund = baseline.isRefund && baseline.refundLinkedTxIds.isEmpty
+        }
+        guard !isRefund || (type == .income && (!refundLinkedTxIds.isEmpty || preservedUnlinkedRefund)) else { throw LedgerBillEditError.invalidRefund }
         let tagValues = tags.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         var body: [String: JSONValue] = [
@@ -325,7 +333,7 @@ private struct LedgerBillPendingWrite {
                 let request = LedgerBillPendingWrite(operationId: id,
                     path: transaction.map { "/transactions/" + LedgerURL.segment($0.id) } ?? "/transactions",
                     method: transaction == nil ? "POST" : "PATCH",
-                    body: try draft.body(operationId: id, snapshot: snapshot), draft: draft)
+                    body: try draft.body(operationId: id, snapshot: snapshot, baseline: baseline), draft: draft)
                 pending = request
                 LedgerBillPendingWrites.records[api.identity, default: [:]][key] = request
             } catch {

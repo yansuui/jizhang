@@ -330,6 +330,121 @@ final class LedgerBillEditingTests: XCTestCase {
         XCTAssertEqual(lock.withLock { sent }["refundLinkedTxIds"] as? [String], ["original-expense"])
     }
 
+    @MainActor func testTurningAnExistingIncomeIntoAnUnlinkedRefundIsRejectedLocally() async throws {
+        let api = try client(); defer { api.invalidate() }
+        let lock = NSLock()
+        var writes = 0
+        var sent: [String: Any] = [:]
+        let incomeRow = Self.incomeRow(id: "income-1")
+        BillTestProtocol.configure { transport in
+            let path = transport.request.url?.path ?? ""
+            if transport.request.httpMethod == "PATCH" {
+                lock.withLock { writes += 1; sent = transport.body() }
+                transport.respond(Self.row(id: "income-1", refund: true))
+            } else if path.contains("/bill-purposes/") {
+                transport.respond(["billPurpose": ["transactionId": "income-1", "transactionToken": String(repeating: "b", count: 64),
+                                                     "fundPurposeRevision": 3, "fundPurpose": NSNull()]])
+            } else if path == "/api/v1/transactions/income-1" {
+                transport.respond(incomeRow)
+            } else { Self.metadata(transport) }
+        }
+        let income = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: incomeRow))
+        let store = LedgerTransactionEditorStore(transaction: income)
+        await store.load(api: api)
+        XCTAssertTrue(store.ready)
+        XCTAssertEqual(store.draft.type, .income)
+        XCTAssertFalse(store.draft.isRefund)
+        XCTAssertEqual(store.draft.categoryId, "income-category")
+        store.setRefund(true)
+        store.draft.refundLinkedTxIds = []
+        XCTAssertEqual(store.draft.categoryId, "refund-category")
+        let rejected = await store.save(api: api)
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(lock.withLock { writes }, 0, "An unlinked refund converted from income never sends a PATCH")
+        XCTAssertFalse(store.awaitingReconciliation)
+        XCTAssertTrue(store.ready)
+        XCTAssertEqual(store.error, LedgerBillEditError.invalidRefund.localizedDescription)
+        XCTAssertTrue(store.draft.isRefund)
+        XCTAssertTrue(store.draft.refundLinkedTxIds.isEmpty)
+        store.draft.note = "仍可编辑"
+        XCTAssertEqual(store.draft.note, "仍可编辑")
+        store.draft.refundLinkedTxIds = ["original-expense"]
+        let saved = await store.save(api: api)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(lock.withLock { writes }, 1)
+        let body = try XCTUnwrap(lock.withLock { sent })
+        XCTAssertEqual(body["note"] as? String, "仍可编辑")
+        XCTAssertEqual(body["isRefund"] as? Bool, true)
+        XCTAssertEqual(body["refundLinkedTxIds"] as? [String], ["original-expense"])
+        XCTAssertEqual(body["expectedFundPurposeRevision"] as? Int, 3)
+    }
+
+    @MainActor func testLegacyUnlinkedRefundStaysEditableWithoutNewLinks() async throws {
+        let api = try client(); defer { api.invalidate() }
+        let lock = NSLock()
+        var writes = 0
+        var sent: [String: Any] = [:]
+        let legaceRow = Self.unlinkedRefundRow(id: "legacy-refund")
+        BillTestProtocol.configure { transport in
+            let path = transport.request.url?.path ?? ""
+            if transport.request.httpMethod == "PATCH" {
+                lock.withLock { writes += 1; sent = transport.body() }
+                transport.respond(legaceRow)
+            } else if path.contains("/bill-purposes/") {
+                transport.respond(["billPurpose": ["transactionId": "legacy-refund", "transactionToken": String(repeating: "c", count: 64),
+                                                     "fundPurposeRevision": 5, "fundPurpose": NSNull()]])
+            } else if path == "/api/v1/transactions/legacy-refund" {
+                transport.respond(legaceRow)
+            } else { Self.metadata(transport) }
+        }
+        let refund = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: legaceRow))
+        XCTAssertTrue(refund.isRefund)
+        XCTAssertTrue((refund.refundLinkedTxIds ?? []).isEmpty)
+        let store = LedgerTransactionEditorStore(transaction: refund)
+        await store.load(api: api)
+        XCTAssertTrue(store.ready)
+        XCTAssertTrue(store.draft.isRefund)
+        XCTAssertTrue(store.draft.refundLinkedTxIds.isEmpty)
+        store.draft.note = "旧退款补充备注"
+        let saved = await store.save(api: api)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(lock.withLock { writes }, 1)
+        XCTAssertEqual(lock.withLock { sent }["note"] as? String, "旧退款补充备注")
+        XCTAssertEqual(lock.withLock { sent }["isRefund"] as? Bool, true)
+        XCTAssertEqual(lock.withLock { sent }["refundLinkedTxIds"] as? [String], [String]())
+    }
+
+    @MainActor func testClearingLinksOnALinkedRefundIsRejectedLocally() async throws {
+        let api = try client(); defer { api.invalidate() }
+        let lock = NSLock()
+        var writes = 0
+        let refundRow = Self.row(id: "expense", refund: true)
+        BillTestProtocol.configure { transport in
+            let path = transport.request.url?.path ?? ""
+            if transport.request.httpMethod == "PATCH" {
+                lock.withLock { writes += 1 }
+                transport.respond(Self.row(refund: true))
+            } else if path.contains("/bill-purposes/") {
+                transport.respond(["billPurpose": ["transactionId": "expense", "transactionToken": String(repeating: "d", count: 64),
+                                                     "fundPurposeRevision": 7, "fundPurpose": NSNull()]])
+            } else if path == "/api/v1/transactions/expense" {
+                transport.respond(refundRow)
+            } else { Self.metadata(transport) }
+        }
+        let refund = try transaction(refund: true)
+        let store = LedgerTransactionEditorStore(transaction: refund)
+        await store.load(api: api)
+        XCTAssertEqual(store.draft.refundLinkedTxIds, ["original-expense"])
+        store.draft.refundLinkedTxIds = []
+        let rejected = await store.save(api: api)
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(lock.withLock { writes }, 0, "Clearing links of an existing refund never sends a PATCH")
+        XCTAssertFalse(store.awaitingReconciliation)
+        XCTAssertTrue(store.ready)
+        XCTAssertEqual(store.error, LedgerBillEditError.invalidRefund.localizedDescription)
+        XCTAssertTrue(store.draft.refundLinkedTxIds.isEmpty)
+    }
+
     func testRefundDraftRequiresAnOriginalExpenseAndDropsLinksWhenUnflagged() throws {
         var draft = LedgerTransactionDraft()
         draft.type = .income
@@ -538,6 +653,18 @@ final class LedgerBillEditingTests: XCTestCase {
 
     private func transaction(refund: Bool = false) throws -> LedgerTransaction {
         try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: Self.row(refund: refund)))
+    }
+
+    fileprivate static func incomeRow(id: String) -> [String: Any] {
+        ["id": id, "type": 1, "amountCents": 10000, "categoryId": "income-category", "accountId": "bank",
+         "date": 1704038400000 as Int64, "note": "测试收入", "tags": [], "isRefund": false,
+         "fundPurpose": NSNull(), "refundLinkedTxIds": [String](), "updatedAt": 1000]
+    }
+
+    fileprivate static func unlinkedRefundRow(id: String) -> [String: Any] {
+        var row = Self.row(id: id, refund: true)
+        row["refundLinkedTxIds"] = [String]()
+        return row
     }
 
     fileprivate static func row(id: String = "expense", refund: Bool = false) -> [String: Any] {

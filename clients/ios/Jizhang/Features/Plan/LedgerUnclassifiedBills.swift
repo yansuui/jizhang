@@ -174,8 +174,17 @@ struct LedgerPurposeAssignment: Equatable {
 }
 
 extension LedgerTransaction {
-    /// Mirrors the summary's rule: live rows only, and a refund is income that carries no purpose.
-    var isUnclassifiedForFunds: Bool { !isRefund && fundPurpose == nil }
+    /// Mirrors the summary's rule: live rows only. An expense awaits its single purpose; ordinary
+    /// income awaits the ratio split only while the server has not confirmed it. A refund never
+    /// belongs here, and an income whose confirmed flag is absent or false (for example after the
+    /// server expires a stale allocation) becomes pending again.
+    var isUnclassifiedForFunds: Bool {
+        guard !isRefund, fundPurpose == nil else { return false }
+        switch type {
+        case .expense: return true
+        case .income: return fundIncomeAllocated != true
+        }
+    }
 }
 
 @MainActor struct LedgerUnclassifiedBillsView: View {
