@@ -167,6 +167,71 @@ describe('native Responses Provider stream', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['OK', '\nEnd'],
+    ['核对后再确认。', '\n\n以上供你核对，确认后才会记账。'],
+    ['核对后再确认。', '说明文字（紧跟对象之后）。'],
+    ['正文含 } 与 \\ 引号', '\n补充说明。'],
+  ])('preserves an explicit final object followed by prose in one native delta %#', async (message, sufix) => {
+    const raw = envelope(message) + sufix;
+    const { stream, fetchImpl } = await open(body(events(raw, 'final_answer', [raw])));
+    expect(await drain(stream)).toBe(message);
+    expect(stream.envelope).toBe(raw);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves an explicit final object followed by prose when the tail arrives in later deltas', async () => {
+    const object = envelope('核对后再确认。');
+    const raw = object + '\n说明文字\n以及第二行。';
+    const fragments = [object.slice(0, 9), object.slice(9), '\n说明', '文字\n以及第', '二行。'];
+    const { stream, fetchImpl } = await open(body(events(raw, 'final_answer', fragments)));
+    expect(await drain(stream)).toBe('核对后再确认。');
+    expect(stream.envelope).toBe(raw);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves an explicit final object whose prose tail arrives only as done text', async () => {
+    const raw = envelope('仅完成文本。') + '\n结尾说明';
+    const { stream, fetchImpl } = await open(body(events(raw, 'final_answer', [])));
+    expect(await drain(stream)).toBe('仅完成文本。');
+    expect(stream.envelope).toBe(raw);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('streams the final object before completion and holds back its prose tail', async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const source = new ReadableStream<Uint8Array>({ start(value) { controller = value; } });
+    const object = envelope('先显示正文。');
+    const raw = object + '\n结尾说明';
+    const full = events(raw, 'final_answer', [object, '\n结尾说明']);
+    const firstDelta = full.findIndex((event) => event.type === 'response.output_text.delta');
+    const { stream } = await open(source);
+    controller.enqueue(encode(full.slice(0, firstDelta + 1)));
+    let early = '';
+    while (early.length < '先显示正文。'.length) { const next = await stream.next(); expect(next).not.toBeNull(); early += next!; }
+    expect(early).toBe('先显示正文。');
+    controller.enqueue(encode(full.slice(firstDelta + 1)));
+    // The object message was already fully emitted; the suffix is never shown as text.
+    expect(await drain(stream)).toBe('');
+    expect(stream.text).toBe('先显示正文。');
+    expect(stream.envelope).toBe(raw);
+  });
+
+  it.each([
+    envelope('first') + '\n' + envelope('second'),
+    envelope('first') + '\n```\n' + envelope('second') + '\n```',
+    envelope('first') + '\n```',
+    envelope('first') + '\n```json\nEnd',
+    envelope('first') + '\nEnd }',
+    envelope('first') + '\n{"message":"broken"',
+  ])('rejects an explicit final object with a second envelope, fence or brace tail %#', async (raw) => {
+    const { stream, fetchImpl } = await open(body(events(raw, 'final_answer', [raw])));
+    await expect(drain(stream)).rejects.toMatchObject({ code: 'ASSISTANT_STREAM_BOUNDS' });
+    // Only the already emitted object message may remain as provisional text.
+    expect(stream.text).toBe('first');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['response.failed', 'response.incomplete'])('rejects %s without parsing a terminal payload as prose', async (type) => {
     const { stream, fetchImpl } = await open(body([{ type, response: {
       ...response(type === 'response.failed' ? 'failed' : 'incomplete', [item(envelope('PRIVATE_TERMINAL_PAYLOAD'))]),

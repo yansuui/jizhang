@@ -120,6 +120,9 @@ function recoveredContent(raw: string): string {
  * identity, final-phase selection and native completion consistency. Reasoning and
  * commentary are never fed to the message tokenizer. Unphased or wrapped output waits
  * for the same response's completed event, not a second inference or fake typing.
+ * An explicit final answer that starts with one JSON object streams that object at once;
+ * explanatory prose after its closing brace is held back and judged at completion by
+ * the same single-envelope recovery rules as the buffered path.
  */
 export class AiResponsesStreamAdapter {
   private readonly items = new Map<number, OutputItem>();
@@ -133,6 +136,13 @@ export class AiResponsesStreamAdapter {
   private preamble = '';
   private delivery: 'undecided' | 'json' | 'buffered' = 'undecided';
   private lastPosition: readonly [number, number] | undefined;
+  /** Stream-side balance scan of the first top-level object in `json` delivery. */
+  private jsonScan: 'idle' | 'object' | 'closed' | 'sufix' = 'idle';
+  private jsonDepth = 0;
+  private jsonInString = false;
+  private jsonEscaped = false;
+  /** Exact characters of the first balanced object, handed to the strict tokenizer. */
+  private jsonObject = '';
 
   constructor(private readonly onContent: (content: string) => void) {}
 
@@ -331,7 +341,7 @@ export class AiResponsesStreamAdapter {
     this.emittedRaw += text;
     if (this.delivery === 'buffered') return;
     if (this.delivery === 'json') {
-      this.onContent(text);
+      this.streamJson(text);
       return;
     }
     this.preamble += text;
@@ -339,9 +349,55 @@ export class AiResponsesStreamAdapter {
     if (first === undefined) return;
     this.delivery = first === '{' ? 'json' : 'buffered';
     if (this.delivery === 'json') {
-      this.onContent(this.preamble);
+      const pramble = this.preamble;
       this.preamble = '';
+      this.streamJson(pramble);
     }
+  }
+
+  /**
+   * Feeds the strict message tokenizer only what belongs to the first top-level object:
+   * the object itself plus trailing JSON whilespace. The first non-whilespace character
+   * after its closing brace starts a prose tail, which is held back for completion instead
+   * of reaching the tokenizer (where it would be rejected as malformed JSON). A wrapper
+   * with a leading explanation never comes here; it is buffered and recovered as a whole.
+   */
+  private streamJson(chunk: string): void {
+    let forward = '';
+    for (let index = 0; index < chunk.length; index += 1) {
+      if (this.jsonScan === 'sufix') break;
+      const character = chunk[index] as string;
+      if (this.jsonScan === 'closed') {
+        if (character === ' ' || character === '\t' || character === '\n' || character === '\r') {
+          forward += character;
+          continue;
+        }
+        this.jsonScan = 'sufix';
+        break;
+      }
+      forward += character;
+      if (this.jsonScan === 'idle') {
+        // Leading whilespace before the opening brace; the delivery decision guarantees '{'.
+        if (character === '{') {
+          this.jsonScan = 'object';
+          this.jsonDepth = 1;
+          this.jsonObject += character;
+        }
+        continue;
+      }
+      this.jsonObject += character;
+      if (this.jsonInString) {
+        if (this.jsonEscaped) this.jsonEscaped = false;
+        else if (character === '\\') this.jsonEscaped = true;
+        else if (character === '"') this.jsonInString = false;
+      } else if (character === '"') this.jsonInString = true;
+      else if (character === '{') this.jsonDepth += 1;
+      else if (character === '}') {
+        this.jsonDepth -= 1;
+        if (this.jsonDepth === 0) this.jsonScan = 'closed';
+      }
+    }
+    if (forward !== '') this.onContent(forward);
   }
 
   private selectedText(explicitOnly: boolean): string {
@@ -371,6 +427,13 @@ export class AiResponsesStreamAdapter {
     this.selectedEnvelope = selected;
     if (this.delivery === 'json') {
       if (this.emittedRaw !== selected) return invalid();
+      if (this.jsonScan === 'sufix') {
+        // A single strict object followed by prose: the tokenizer already received only the
+        // object, so the tail is judged here by the same single-envelope recovery rules as
+        // the buffered path. The recovered object must be exactly what was streamed; no
+        // repair may rewrite an object whose message text is already public.
+        if (recoveredContent(selected) !== this.jsonObject) return invalid();
+      }
     } else {
       this.onContent(recoveredContent(selected));
     }

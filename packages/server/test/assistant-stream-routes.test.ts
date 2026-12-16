@@ -390,6 +390,60 @@ describe('native Responses assistant generation', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
   });
 
+  it('saves an explicit final object followed by prose as one ordinary answer with one inference', async () => {
+    const conversationId = await createConversation();
+    const raw = envelope('核对后再确认。') + '\n结束';
+    turns.push({ kind: 'native-responses', value: nativeOutput(raw) });
+    const created = await createGeneration(conversationId, {
+      version: 1, clientRequestId: 'native_sufix_answer', input: { type: 'text', text: '查看本月支出' },
+    });
+    expect(created.statusCode).toBe(202);
+    const finished = await waitForTerminal(conversationId, created.generation!.id);
+    expect(finished).toMatchObject({
+      status: 'completed', delivery: 'stream', outcome: 'answer',
+      messages: [{ kind: 'text', content: { text: '核对后再确认。' } }],
+    });
+    expect(JSON.stringify(finished.messages)).not.toContain('结束');
+    expect(providerBodies).toHaveLength(1);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+  });
+
+  it('recovers an explicit final tool call followed by prose as a pending card with no ledger write', async () => {
+    const conversationId = await createConversation();
+    const text = envelope('请核对这笔午饭。', { toolCall: { name: 'transaction.create', arguments: {
+      type: 'expense', amountCents: 2500, categoryId: 'builtin-expense-food', accountId: 'builtin-default-account', date: '2026-09-20', note: 'lunch',
+    } } }) + '\n确认后才会入账。';
+    turns.push({ kind: 'native-responses', value: nativeOutput(text) });
+    const created = await createGeneration(conversationId, {
+      version: 1, clientRequestId: 'native_sufix_tool', input: { type: 'text', text: '午饭 25 元' },
+    });
+    const finished = await waitForTerminal(conversationId, created.generation!.id);
+    expect(finished.status).toBe('completed');
+    expect(finished.outcome).toBe('pending-confirmation');
+    expect(finished.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+      content: expect.objectContaining({ card: expect.objectContaining({ toolName: 'transaction.create', status: 'pending' }) }),
+    })]));
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 1 });
+    expect(providerBodies).toHaveLength(1);
+  });
+
+  it('fails an explicit final object followed by a second envelope without pending action or ledger write', async () => {
+    const conversationId = await createConversation();
+    const raw = envelope('第一段。') + '\n' + envelope('第二段。');
+    turns.push({ kind: 'native-responses', value: nativeOutput(raw) });
+    const created = await createGeneration(conversationId, {
+      version: 1, clientRequestId: 'native_sufix_double', input: { type: 'text', text: '查看本月支出' },
+    });
+    const finished = await waitForTerminal(conversationId, created.generation!.id);
+    expect(finished.status).toBe('failed');
+    expect(JSON.stringify(finished.messages)).not.toContain('第二段');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assistant_pending_actions').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM transactions').get()).toEqual({ count: 0 });
+    expect(providerBodies).toHaveLength(1);
+  });
+
   it('also recovers a wrapped native Responses answer through the legacy message endpoint', async () => {
     const conversationId = await createConversation();
     turns.push({ kind: 'native-responses', value: nativeOutput('```json\n' + envelope('完整回复。') + '\n```') });
