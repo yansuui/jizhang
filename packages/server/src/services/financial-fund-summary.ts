@@ -3,7 +3,7 @@ import { allocateFundIncomeCents, projectFundBalances, validateFinancialRatiosBp
 import type { Db } from '../db/index.js';
 import { canonicalFinancialPayload } from './financial-operation-store.js';
 import { fundGrantNeedsReview } from './financial-fund-store.js';
-import { financialTransactionToken } from './financial-purpose-store.js';
+import { incomeAllocationTargetsForSource } from './financial-fund-income-allocation.js';
 import { financialCriticalFactsEqual, parseFinancialCriticalFacts, type FinancialCriticalFacts } from './financial-source-lifecycle.js';
 
 /** Lifetime summary. Amounts are integer cents; asOf is the caller's epoch milliseconds.
@@ -82,19 +82,15 @@ export function readFundSummary(db: Db, now: number): FundSummaryView {
       // Removed receipts retain their audit history but represent no live funding or issue.
       if (tx === undefined || tx['deleted'] === 1) continue;
       try {
-        if (!text(id) || tx === undefined || !positive(row['revision']) || !positive(row['amount_cents'])) throw new Error('missing');
-        if (tx['deleted'] !== 0 || tx['type'] !== 1) throw new Error('not a live income');
-        if (!positive(tx['amount_cents']) || tx['amount_cents'] !== row['amount_cents']) throw new Error('amount changed');
-        const token = financialTransactionToken({
-          id: tx['id'] as string, type: tx['type'] as number, amountCents: tx['amount_cents'] as number,
-          categoryId: tx['category_id'] as string, date: tx['date'] as number,
-          isRefund: tx['is_refund'] as number, deleted: tx['deleted'] as number, accountId: tx['account_id'] as string,
-        });
-        if (token !== row['source_token']) throw new Error('source changed');
-        const ratios = validateFinancialRatiosBps(parse(row['ratios_json']));
-        const expected = allocateFundIncomeCents(row['amount_cents'], ratios);
-        const targets = object(parse(row['targets_json']));
-        if (targets === null || purposes.some((p) => targets[p] !== expected[p])) throw new Error('invalid targets');
+        if (!text(id) || tx === undefined) throw new Error('missing');
+        const expected = incomeAllocationTargetsForSource(
+          row as unknown as { revision: unknown; source_token: unknown; amount_cents: unknown; ratios_json: unknown; targets_json: unknown },
+          tx as unknown as {
+            id: unknown; type: unknown; amount_cents: unknown; category_id: unknown;
+            account_id: unknown; date: unknown; is_refund: unknown; deleted: unknown;
+          },
+        );
+        if (expected === null) throw new Error('stale');
         grants.push({ grantId: `income:${id}`, amounts: expected });
         allocatedIncome.add(id);
       } catch {

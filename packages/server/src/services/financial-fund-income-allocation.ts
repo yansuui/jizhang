@@ -81,6 +81,81 @@ function transactionToken(row: IncomeTransactionRow): string {
   });
 }
 
+export interface IncomeAllocationSourceFields {
+  readonly id: unknown;
+  readonly type: unknown;
+  readonly amount_cents: unknown;
+  readonly category_id: unknown;
+  readonly account_id: unknown;
+  readonly date: unknown;
+  readonly is_refund: unknown;
+  readonly deleted: unknown;
+}
+
+export interface StoredIncomeAllocationFields {
+  readonly revision: unknown;
+  readonly source_token: unknown;
+  readonly amount_cents: unknown;
+  readonly ratios_json: unknown;
+  readonly targets_json: unknown;
+}
+
+/**
+ * Validity of a stored active income allocation against its live transaction source.
+ *
+ * Shared by `readFundSummary` and the bill DTO so both projections agree: the source token
+ * covers amount, type, category, date, account, refund flag and deletion; notes and tags
+ * are deliberately absent. Returns the frozen target amounts only when every stored fact
+ * is readable and matches the current source; otherwise the decision is stale.
+ */
+export function incomeAllocationTargetsForSource(
+  stored: StoredIncomeAllocationFields,
+  source: IncomeAllocationSourceFields,
+): FundAmounts | null {
+  try {
+    const id = source.id;
+    const type = source.type;
+    const amountCents = source.amount_cents;
+    const categoryId = source.category_id;
+    const accountId = source.account_id;
+    const date = source.date;
+    const isRefund = source.is_refund;
+    const deleted = source.deleted;
+    if (typeof id !== 'string' || id.length === 0) return null;
+    if (type !== 1 || deleted !== 0) return null;
+    if (typeof amountCents !== 'number' || !Number.isSafeInteger(amountCents) || amountCents <= 0) return null;
+    if (typeof categoryId !== 'string' || typeof accountId !== 'string') return null;
+    if (typeof date !== 'number' || !Number.isFinite(date)) return null;
+    if (isRefund !== 0 && isRefund !== 1) return null;
+    if (typeof stored.revision !== 'number' || !Number.isSafeInteger(stored.revision) || stored.revision <= 0) return null;
+    if (typeof stored.amount_cents !== 'number' || !Number.isSafeInteger(stored.amount_cents) || stored.amount_cents <= 0) return null;
+    if (stored.amount_cents !== amountCents) return null;
+    if (typeof stored.source_token !== 'string' || typeof stored.ratios_json !== 'string' || typeof stored.targets_json !== 'string') return null;
+    const token = transactionToken({
+      id: id as string,
+      type: type as number,
+      amount_cents: amountCents as number,
+      category_id: categoryId as string,
+      account_id: accountId as string,
+      date: date as number,
+      is_refund: isRefund as number,
+      deleted: deleted as number,
+    });
+    if (token !== stored.source_token) return null;
+    const ratios = validateFinancialRatiosBps(JSON.parse(stored.ratios_json) as unknown);
+    const expected = allocateFundIncomeCents(stored.amount_cents, ratios);
+    const decodedTargets = JSON.parse(stored.targets_json) as unknown;
+    if (decodedTargets === null || typeof decodedTargets !== 'object' || Array.isArray(decodedTargets)) return null;
+    const targets = decodedTargets as Record<string, unknown>;
+    for (const purpose of ['growth', 'reserve', 'essentials', 'joy'] as const) {
+      if (targets[purpose] !== expected[purpose]) return null;
+    }
+    return expected;
+  } catch {
+    return null;
+  }
+}
+
 function view(row: AllocationRow): FundIncomeAllocationView {
   const ratios = validateFinancialRatiosBps(JSON.parse(row.ratios_json) as unknown);
   const expected = allocateFundIncomeCents(row.amount_cents, ratios);

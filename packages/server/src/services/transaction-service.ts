@@ -43,7 +43,10 @@ import {
   writeBillPurposeOverride,
 } from './financial-purpose-store.js';
 import { invalidateFinancialRefundSources } from './financial-source-lifecycle.js';
-import { invalidateIncomeAllocation } from './financial-fund-income-allocation.js';
+import {
+  incomeAllocationTargetsForSource,
+  invalidateIncomeAllocation,
+} from './financial-fund-income-allocation.js';
 import { allocateRefundIncome } from './financial-fund-refund-allocation.js';
 import { assertFundPurposeRevision, writeFundPurpose } from './financial-fund-purpose-store.js';
 import { ConflictError, NotFoundError, ValidationError } from './transaction-errors.js';
@@ -83,7 +86,11 @@ interface TransactionRow {
   readonly fund_purpose?: FundPurpose | null;
   readonly fund_purpose_revision?: number | null;
   readonly fund_purpose_source?: string | null;
-  readonly fund_income_allocated?: number | null;
+  readonly fund_income_allocation_revision?: number | null;
+  readonly fund_income_allocation_source_token?: string | null;
+  readonly fund_income_allocation_amount_cents?: number | null;
+  readonly fund_income_allocation_ratios_json?: string | null;
+  readonly fund_income_allocation_targets_json?: string | null;
   readonly updated_at: number;
 }
 
@@ -93,6 +100,19 @@ function toDto(
   refundSummary?: RefundSummary,
   refundDetails?: RefundDetail[],
 ): TransactionDto {
+  const incomeAllocated =
+    row.fund_income_allocation_revision !== undefined &&
+    row.fund_income_allocation_revision !== null &&
+    incomeAllocationTargetsForSource(
+      {
+        revision: row.fund_income_allocation_revision,
+        source_token: row.fund_income_allocation_source_token,
+        amount_cents: row.fund_income_allocation_amount_cents,
+        ratios_json: row.fund_income_allocation_ratios_json,
+        targets_json: row.fund_income_allocation_targets_json,
+      },
+      row,
+    ) !== null;
   return {
     id: row.id,
     type: row.type,
@@ -111,7 +131,7 @@ function toDto(
     fundPurposeSource: row.fund_purpose_source ?? 'unresolved',
     // Only present when true: the assistant's read projection has a fixed byte ceiling, and an
     // extra always-false field on every row would shrink otherwise-valid pages.
-    ...(row.fund_income_allocated === 1 ? { fundIncomeAllocated: true } : {}),
+    ...(incomeAllocated ? { fundIncomeAllocated: true } : {}),
     refundLinkedTxIds,
     refundSummary,
     refundDetails,
@@ -123,7 +143,16 @@ function toDto(
 const FUND_COLUMNS = `(SELECT purpose FROM financial_fund_purposes WHERE transaction_id=transactions.id) AS fund_purpose,
   (SELECT revision FROM financial_fund_purposes WHERE transaction_id=transactions.id) AS fund_purpose_revision,
   (SELECT source FROM financial_fund_purposes WHERE transaction_id=transactions.id) AS fund_purpose_source,
-  (SELECT 1 FROM financial_fund_income_allocations WHERE transaction_id=transactions.id AND status='active') AS fund_income_allocated`;
+  (SELECT revision FROM financial_fund_income_allocations WHERE transaction_id=transactions.id AND status='active') AS fund_income_allocation_revision,
+  (SELECT source_token FROM financial_fund_income_allocations WHERE transaction_id=transactions.id AND status='active') AS fund_income_allocation_source_token,
+  (SELECT amount_cents FROM financial_fund_income_allocations WHERE transaction_id=transactions.id AND status='active') AS fund_income_allocation_amount_cents,
+  (SELECT ratios_json FROM financial_fund_income_allocations WHERE transaction_id=transactions.id AND status='active') AS fund_income_allocation_ratios_json,
+  (SELECT targets_json FROM financial_fund_income_allocations WHERE transaction_id=transactions.id AND status='active') AS fund_income_allocation_targets_json`;
+
+/** Exact decoded tag comparison: case-sensitive full value, guarded against malformed JSON. */
+const TAG_VALUE_EXISTS = `EXISTS (SELECT 1 FROM json_each(CASE
+  WHEN json_valid(tags_json) THEN CASE WHEN json_type(tags_json) = 'array' THEN tags_json ELSE '[]' END
+  ELSE '[]' END) tag WHERE tag.type = 'text' AND tag.value = ?)`;
 
 function hasFundPurpose(input: UpdateTransactionInput): boolean {
   return Object.prototype.hasOwnProperty.call(input, 'fundPurpose') && input.fundPurpose !== undefined;
@@ -446,7 +475,9 @@ export class TransactionService {
   }
 
   /**
-   * Validates that each linked id is a live, non-refund expense.
+   * Validates that each linked id is a live, non-refund expense, except that an
+   * update may explicitly preserve an already-linked live row whose type has since
+   * changed (the refund review exposes it as `not-expense`). New links remain strict.
    * Returns the de-duplicated id list so the caller stores a clean set.
    */
   private validateRefundLinks(originalTxIds: readonly string[], selfId?: string): string[] {
@@ -455,6 +486,13 @@ export class TransactionService {
     if (selfId !== undefined && unique.includes(selfId)) {
       throw new ValidationError('A refund cannot link to itself.');
     }
+    const existing = new Set<string>(
+      selfId === undefined
+        ? []
+        : (this.db
+            .prepare('SELECT original_tx_id FROM refund_links WHERE refund_tx_id = ?')
+            .all(selfId) as { original_tx_id: string }[]).map((link) => link.original_tx_id),
+    );
     const placeholders = unique.map(() => '?').join(',');
     const rows = this.db
       .prepare(
@@ -471,10 +509,14 @@ export class TransactionService {
       const row = found.get(id);
       if (row === undefined) throw new ValidationError(`Linked transaction not found: ${id}`);
       if (row.deleted === 1) throw new ValidationError(`Linked transaction is deleted: ${id}`);
-      if (row.type !== TYPE_EXPENSE)
-        throw new ValidationError(`Linked transaction must be an expense: ${id}`);
-      if (row.is_refund === 1)
+      if (row.type !== TYPE_EXPENSE || row.is_refund === 1) {
+        // Explicitly resubmitting an existing live link preserves it for refund review;
+        // replacing the set with [] or another id is how the user retires it.
+        if (existing.has(id)) continue;
+        if (row.type !== TYPE_EXPENSE)
+          throw new ValidationError(`Linked transaction must be an expense: ${id}`);
         throw new ValidationError(`Linked transaction must not be a refund: ${id}`);
+      }
     }
     return unique;
   }
@@ -967,7 +1009,17 @@ export class TransactionService {
       explicitPurpose || (current.financialPurpose !== null && next.type !== TYPE_EXPENSE);
     const auditActorId = needsPurposeWrite ? (actorId ?? this.resolveActorId()) : null;
 
-    if (current.isRefund && !next.isRefund) {
+    const sourceFactsChanged =
+      next.type !== current.type ||
+      next.amountCents !== current.amountCents ||
+      next.categoryId !== current.categoryId ||
+      next.accountId !== current.accountId ||
+      next.date !== current.date ||
+      next.isRefund !== current.isRefund;
+    // Notes/tags are not part of the allocation source token. A refund edit refreshes its
+    // active decision below with frozen ratios; every other source edit (including the
+    // existing refund→non-refund transition) expires it for explicit reconfirmation.
+    if (sourceFactsChanged && !next.isRefund) {
       invalidateIncomeAllocation(this.db, id, nowMs);
     }
 
@@ -1241,14 +1293,12 @@ export class TransactionService {
       const selected = catalog.getById(query.tagId);
       if (!selected) return { whereSql: 'WHERE 0', params: [] };
       const names = [selected.name, ...catalog.childrenOf(selected.id).map((child) => child.name)];
-      where.push(`(${names.map(() => "tags_json LIKE ? ESCAPE '\\'").join(' OR ')})`);
-      for (const name of names) params.push(`%"${escapeLikePattern(name)}"%`);
+      where.push(`(${names.map(() => TAG_VALUE_EXISTS).join(' OR ')})`);
+      for (const name of names) params.push(name);
     }
     if (query.tag !== undefined && query.tag.trim() !== '') {
-      // Tags are a JSON array of names. Matching the quoted name keeps "food" from
-      // matching a tag named "seafood".
-      where.push("tags_json LIKE ? ESCAPE '\\'");
-      params.push(`%"${escapeLikePattern(query.tag.trim())}"%`);
+      where.push(TAG_VALUE_EXISTS);
+      params.push(query.tag.trim());
     }
     if (query.q !== undefined && query.q.trim() !== '') {
       where.push("note LIKE ? ESCAPE '\\'");
