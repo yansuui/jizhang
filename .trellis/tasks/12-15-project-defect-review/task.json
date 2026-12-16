@@ -2,7 +2,7 @@
   "id": "project-defect-review",
   "name": "project-defect-review",
   "title": "当前项目功能缺陷审查",
-  "description": "审查并排序记账、移动端与近期 AI 助手缺陷，修复经用户选定的两项流式回复兼容性问题。",
+  "description": "审查并排序记账、移动端与近期 AI 助手缺陷，修复经用户选定的流式回复兼容性与后续非 Android 缺陷。",
   "status": "in_progress",
   "dev_type": null,
   "scope": null,
@@ -15,12 +15,12 @@
   "branch": null,
   "base_branch": "main",
   "worktree_path": null,
-  "commit": "6509db372503dbbaadc5c556d2ab617ae70f84c5",
+  "commit": "9c917cc8e06eb2cdee6c09015286d7f03cc4fd29",
   "pr_url": null,
   "subtasks": [],
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "",
+  "notes": "2026-12-16 non-Android batch: cb78960 CSV 01/02/05/14; 9186ee5 tag 06(server)/11; 260dac2 transaction 07/08/12; 9c917cc iOS 09/10; 3d420a1 specs. Full server 1672/1672, shared 405/405. Remaining: 03/04 Android-only, 06 Android + for space; iOS Swift tests not run locally; no deployment.",
   "meta": {}
 }
