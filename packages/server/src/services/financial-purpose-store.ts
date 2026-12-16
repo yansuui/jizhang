@@ -173,13 +173,27 @@ export function writeBillPurposeOverride(
       return { revision: currentRevision, financialPurpose: purpose };
     }
 
+    // Audit events survive a purge and are keyed by (transaction_id, revision).
+    // When a new bill reuses an old id, its row revision can lag behind those
+    // events; continue above the highest historical revision so the INSERT can
+    // never collide. Normal bills have historicalMax <= currentRevision.
+    const history = db
+      .prepare(
+        'SELECT MAX(revision) AS max_revision FROM financial_bill_purpose_events WHERE transaction_id = ?',
+      )
+      .get(input.transactionId) as { max_revision: number | null } | undefined;
+    const historicalMax = history?.max_revision ?? 0;
+    if (typeof historicalMax !== 'number' || !Number.isSafeInteger(historicalMax) || historicalMax < 0) {
+      throw new FinancialUnavailableError();
+    }
+    const floor = Math.max(currentRevision, historicalMax);
     // A revision is a JSON-safe integer everywhere else in the financial
     // domain. Refuse to wrap into an unsafe/duplicate number instead of
     // silently corrupting the CAS basis.
-    if (currentRevision >= Number.MAX_SAFE_INTEGER) {
+    if (floor >= Number.MAX_SAFE_INTEGER) {
       throw new FinancialUnavailableError();
     }
-    const nextRevision = currentRevision + 1;
+    const nextRevision = floor + 1;
     db.prepare(
       `UPDATE transactions
           SET financial_purpose = ?, financial_purpose_revision = ?

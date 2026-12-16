@@ -12,6 +12,7 @@ import { initializeDatabase, type Db } from '../src/db/index.js';
 import { PortabilityService } from '../src/services/portability-service.js';
 import { TransactionService } from '../src/services/transaction-service.js';
 import { readFundPurposeFacts, writeFundPurpose } from '../src/services/financial-fund-purpose-store.js';
+import { writeBillPurposeOverride } from '../src/services/financial-purpose-store.js';
 
 const FOOD = 'builtin-expense-food';
 const ACCOUNT = 'builtin-default-account';
@@ -256,16 +257,15 @@ describe('review finding 02: empty exported purpose explicitly restores unassign
       expect(service.importTransactionsCsv(csv)).toEqual({ inserted: 1, skipped: 0, total: 1 });
       expect(readFundPurposeFacts(db, id)).toMatchObject({
         purpose: null,
-        revision: 2,
-        source: 'explicit',
+        revision: 1,
+        source: 'unresolved',
         status: 'unresolved',
       });
       const events = db
         .prepare('SELECT revision, purpose, source FROM financial_fund_purpose_events WHERE transaction_id = ? ORDER BY revision')
         .all(id) as { revision: number; purpose: string | null; source: string }[];
-      expect(events).toHaveLength(2);
+      expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({ revision: 1, purpose: 'growth', source: 'explicit' });
-      expect(events[1]).toMatchObject({ revision: 2, purpose: null, source: 'explicit' });
       expect(
         db.prepare('SELECT deleted, amount_cents FROM transactions WHERE id = ?').get(id),
       ).toEqual({ deleted: 0, amount_cents: 2_500 });
@@ -301,6 +301,32 @@ describe('review finding 02: empty exported purpose explicitly restores unassign
 
     expect(service.importTransactionsCsv(csv).inserted).toBe(1);
     expect(readFundPurposeFacts(db, id)).toMatchObject({ purpose: 'reserve', revision: 3, source: 'explicit' });
+  });
+
+  it('drops a previous explicit latch when a purged id is reimported with an empty purpose', () => {
+    const id = 'reused-cleared';
+    addTxn({ id });
+    writeFundPurpose(db, id, 'joy', 'tester', null, Date.now(), true);
+    writeFundPurpose(db, id, null, 'tester', null, Date.now(), true);
+    expect(readFundPurposeFacts(db, id)).toMatchObject({ purpose: null, revision: 2, source: 'explicit' });
+    const oldEvents = db
+      .prepare('SELECT revision, purpose, source FROM financial_fund_purpose_events WHERE transaction_id = ? ORDER BY revision')
+      .all(id);
+    expect(oldEvents).toHaveLength(2);
+
+    transactions.softDelete(id);
+    transactions.purge(id);
+    const csv = csvOf(`${id},2026-09-02,expense,10.00,餐饮,默认账户,,,false,`);
+    expect(service.importTransactionsCsv(csv).inserted).toBe(1);
+    expect(readFundPurposeFacts(db, id)).toEqual({
+      purpose: null, revision: 2, source: 'unresolved', status: 'unresolved',
+    });
+    expect(
+      db.prepare('SELECT revision, purpose, source FROM financial_fund_purpose_events WHERE transaction_id = ? ORDER BY revision').all(id),
+    ).toEqual(oldEvents);
+    // A legacy writer without a canonical explicit latch can now edit the new bill.
+    writeFundPurpose(db, id, 'growth', 'tester', null, Date.now(), false);
+    expect(readFundPurposeFacts(db, id)).toMatchObject({ purpose: 'growth', revision: 3, source: 'legacy-override' });
   });
 });
 
@@ -376,6 +402,43 @@ describe('review finding 05: purpose audit revisions survive purge and CSV reimp
     const events = billEvents('fresh-joy');
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ revision: 1, purpose: 'joy', reason: 'create' });
+  });
+
+  it('continues bill-purpose revisions after a purged id with history is reimported without an override purpose', () => {
+    for (const scenario of [
+      { id: 'reused-bill-blank', purposeCell: '' },
+      { id: 'reused-bill-growth', purposeCell: 'growth' },
+    ]) {
+      transactions.create(
+        { type: 0, amountCents: 10_000, categoryId: FOOD, accountId: ACCOUNT, date: DAY, note: 'old joy', fundPurpose: 'joy' },
+        scenario.id,
+      );
+      const oldEvents = billEvents(scenario.id);
+      expect(oldEvents).toHaveLength(1);
+      transactions.softDelete(scenario.id);
+      transactions.purge(scenario.id);
+
+      const csv = csvOf(
+        `${scenario.id},2026-09-02,expense,10.00,餐饮,默认账户,reimported,,false,${scenario.purposeCell}`,
+      );
+      expect(service.importTransactionsCsv(csv).inserted).toBe(1);
+      expect(
+        db.prepare('SELECT financial_purpose, financial_purpose_revision FROM transactions WHERE id = ?').get(scenario.id),
+      ).toEqual({ financial_purpose: null, financial_purpose_revision: 1 });
+
+      // First later override from the DTO's revision baseline must not collied with old rev 1.
+      writeBillPurposeOverride(db, {
+        transactionId: scenario.id, purpose: 'essentials', expectedRevision: 1,
+        reason: 'explicit-override', operationId: null, actorId: 'tester', now: Date.now(),
+      });
+      expect(
+        db.prepare('SELECT financial_purpose, financial_purpose_revision FROM transactions WHERE id = ?').get(scenario.id),
+      ).toEqual({ financial_purpose: 'essentials', financial_purpose_revision: 2 });
+      const events = billEvents(scenario.id);
+      expect(events).toHaveLength(2);
+      expect(events[0]).toEqual(oldEvents[0]);
+      expect(events[1]).toMatchObject({ revision: 2, purpose: 'essentials', reason: 'explicit-override' });
+    }
   });
 });
 

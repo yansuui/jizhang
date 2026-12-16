@@ -46,7 +46,7 @@ import type { Db } from '../db/index.js';
 import { decodeBillFile } from './bill-decode.js';
 import { parseFundPurpose, TransactionService, ValidationError } from './transaction-service.js';
 import { allocateRefundIncome } from './financial-fund-refund-allocation.js';
-import { readFundPurposeFacts, writeFundPurpose } from './financial-fund-purpose-store.js';
+import { resetFundPurposeForReimport } from './financial-fund-purpose-store.js';
 import { writeBillPurposeOverride } from './financial-purpose-store.js';
 
 /** The columns of the transactions export. Order is the file's contract. */
@@ -746,33 +746,28 @@ export class PortabilityService {
           row.isRefund ? 1 : 0,
           at,
         );
-        // A fresh blank import stays unassigned at revision 0 (no fact row) so legacy
-        // clients keep editing it. An empty purpose must still be written explicitly
-        // when this transaction_id already has old purpose state (e.g. a purged bill's
-        // growth row), otherwise the previous life's purpose would leak into this one.
-        const existingFundPurpose = readFundPurposeFacts(this.db, row.id);
-        if (
-          row.fundPurpose !== null ||
-          existingFundPurpose.source !== 'unresolved' ||
-          existingFundPurpose.revision > 0
-        ) {
-          writeFundPurpose(this.db, row.id, row.fundPurpose, this.actorId, null, at, true);
+        // A fresh blank import stays unassigned at revision 0 (no fact row). For a
+        // purged id, previous-life facts/events remain: continue above their highest
+        // revision (so later writes never collide) and drop an old explicit latch on
+        // an empty import instead of inheriting the prior life's purpose or source.
+        resetFundPurposeForReimport(this.db, row.id, row.fundPurpose, this.actorId, null, at);
+        // Audit events survive a purge and keep their (transaction_id, revision)
+        // keys. Any reused id continues above its highest historical revision, not
+        // only joy/essentials, so a later override can never retry revision 1.
+        const billHistory = this.db
+          .prepare('SELECT MAX(revision) AS max_revision FROM financial_bill_purpose_events WHERE transaction_id = ?')
+          .get(row.id) as { max_revision: number | null } | undefined;
+        const baseBillRevision = billHistory?.max_revision ?? 0;
+        if (baseBillRevision > 0) {
+          this.db
+            .prepare('UPDATE transactions SET financial_purpose_revision = ? WHERE id = ?')
+            .run(baseBillRevision, row.id);
         }
         if (row.type === 0 && (row.fundPurpose === 'essentials' || row.fundPurpose === 'joy')) {
-          // Audit events survive a purge and keep their (transaction_id, revision)
-          // keys. A reused id starts above the highest historical revision instead
-          // of retrying revision 1; a fresh bill still starts at revision 1.
-          const history = this.db
-            .prepare('SELECT MAX(revision) AS max_revision FROM financial_bill_purpose_events WHERE transaction_id = ?')
-            .get(row.id) as { max_revision: number | null } | undefined;
-          const baseRevision = history?.max_revision ?? 0;
-          if (baseRevision > 0) {
-            this.db
-              .prepare('UPDATE transactions SET financial_purpose_revision = ? WHERE id = ?')
-              .run(baseRevision, row.id);
-          }
+          // A fresh bill still starts at revision 1; a reused id starts above its
+          // highest historical revision instead of retrying revision 1.
           writeBillPurposeOverride(this.db, {
-            transactionId: row.id, purpose: row.fundPurpose, expectedRevision: baseRevision,
+            transactionId: row.id, purpose: row.fundPurpose, expectedRevision: baseBillRevision,
             reason: 'create', operationId: null, actorId: this.actorId, now: at,
           });
         }
