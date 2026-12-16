@@ -19,3 +19,10 @@
 - Focused coverage passed 5 files and 201 tests. Full workspace lint and typecheck passed. Full workspace tests passed with shared 405/405 and server 1,620/1,620.
 - A supplementary synthetic matrix passed 1,964 CR/LF/CRLF Chat and Responses streams, mixed delimiters and byte-wise splits. No live provider, database or device was used.
 - Source and test files were compared with their pre-existing workspace contents. Preserve earlier user changes, including the other active Trellis task and existing client inventories.
+
+## Follow-up 2026-12-16 (user asked to complete finding 13)
+
+- R6. Explicit final-answer streams now keep a single JSON object followed by explanatory prose: the adapter feeds the strict tokenizer only the first balanced object (plus trailing JSON whilespace) and holds the prose tail back, never emitting it. At completion the whole text is judged by the same single-envelope recovery rules as the buffered path and the recovered object must equal the streamed object, so no repair can rewrite public text. Second objects, fence tails, brace-bearing tails and malformed objects still fail with only the already-emitted object text retained.
+- Added 13 unit regressions in `ai-responses-stream.test.ts` and 3 composed route regressions in `assistant-stream-routes.test.ts`; the new unit regressions failed 13 times against the restored pre-fix adapter, then 88 unit + 71 route tests passed with the fix.
+- Specs (`assistant-streaming.md`, `ai-provider.md`), the Android A100 note plus a change-log row, the iOS AI configuration note and the review/stream records were updated. Client source was not changed; no real provider, device or ledger was used.
+- Follow-up verification: 8 test files / 307 tests passed (`ai-responses-stream` 88, `assistant-stream-routes` 71, `assistant-stream` 32, `ai-provider-sse` 11, `ai-provider-headers` 35, `assistant-envelope-recovery` 15, `assistant-image` 26, `ai-provider-protocols` 29); shared build, server typecheck, lint and build all passed. The 13 new unit regressions failed against the pre-fix adapter (75 old tests passed there).
