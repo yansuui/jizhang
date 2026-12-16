@@ -314,12 +314,19 @@ Because names are not unique, resolution never guesses:
 - The tags cell escapes literal `\` and `|` as `\\` and `\|` before joining tags with `|`.
   Import splits on unescaped `|`, so `A|B` round-trips as one tag while older unescaped
   files keep their previous multi-tag meaning. Notes, quoting, BOM and row widths are unchanged.
-- Import writes the exported fund purpose explicitly, including an empty one. If a purged
-  bill's id is reused, the stale current purpose is cleared on an empty import rather than
-  inheriting the old assignment; a fresh empty-purpose import still has no purpose fact
-  (revision 0, `unresolved`, no extra event). Retained bill-purpose audit events are never
-  rewritten: a reused id with `joy`/`essentials` starts above the highest historical revision,
-  while a fresh id still starts at revision 1. The whole file remains one transaction.
+- Import starts the new bill's fund purpose rather than inheriting a purged id's old state.
+  A fresh empty-purpose import still has no purpose fact (revision 0, `unresolved`, no extra
+  event). When the id has previous-life fund-purpose facts/events, an empty import clears the
+  old purpose and its explicit latch (`purpose:null`, `source:'unresolved'`) at a revision floor
+  equal to the highest historical revision, while a non-empty import writes an explicit
+  decision and event at `floor+1`. Old fund-purpose events stay immutable and later writes
+  therefore never collide with their primary keys. Bill-purpose audit events are likewise
+  never rewritten: any reused id with history continues its transaction
+  `financial_purpose_revision` above the historical maximum, and
+  `writeBillPurposeOverride` also floors `nextRevision` at
+  `max(currentRevision, highestHistoricalRevision)+1`. `joy`/`essentials` imports still write
+  a new create event above history; a fresh id still starts at revision 1. The whole file
+  remains one transaction.
 
 ### Restore is not offered in the UI
 
