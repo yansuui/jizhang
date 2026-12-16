@@ -15,12 +15,12 @@
   "branch": null,
   "base_branch": "main",
   "worktree_path": null,
-  "commit": "9c917cc8e06eb2cdee6c09015286d7f03cc4fd29",
+  "commit": "571110222da8812cbdc8b968da76c1013d82ba3f",
   "pr_url": null,
   "subtasks": [],
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "2026-12-16 non-Android batch: cb78960 CSV 01/02/05/14; 9186ee5 tag 06(server)/11; 260dac2 transaction 07/08/12; 9c917cc iOS 09/10; 3d420a1 specs. Full server 1672/1672, shared 405/405. Remaining: 03/04 Android-only, 06 Android + for space; iOS Swift tests not run locally; no deployment.",
+  "notes": "2026-12-16 non-Android batch: cb78960 CSV 01/02/05/14; 9186ee5 tag 06(server)/11; 260dac2 transaction 07/08/12; 9c917cc iOS 09/10; 3d420a1 specs; 5711102 independent-review follow-up (reused-id purpose revision floors and explicit latch reset). Full server 1674/1674, shared 405/405. Remaining: 03/04 Android-only, 06 Android + for space; iOS Swift tests not run locally; no deployment.",
   "meta": {}
 }
