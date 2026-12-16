@@ -46,7 +46,7 @@ import type { Db } from '../db/index.js';
 import { decodeBillFile } from './bill-decode.js';
 import { parseFundPurpose, TransactionService, ValidationError } from './transaction-service.js';
 import { allocateRefundIncome } from './financial-fund-refund-allocation.js';
-import { writeFundPurpose } from './financial-fund-purpose-store.js';
+import { readFundPurposeFacts, writeFundPurpose } from './financial-fund-purpose-store.js';
 import { writeBillPurposeOverride } from './financial-purpose-store.js';
 
 /** The columns of the transactions export. Order is the file's contract. */
@@ -229,6 +229,57 @@ function parseAmountToCents(value: string): number | null {
   return Number.isFinite(cents) ? cents : null;
 }
 
+/**
+ * Tags are joined with `|` for readability. A literal `\` or `|` inside one tag is
+ * escaped with `\`, so `A|B` is written `A\|B` and still reads as one tag.
+ */
+function encodeTagsCell(tags: readonly string[]): string {
+  const encoded: string[] = [];
+  for (const tag of tags) {
+    let out = '';
+    for (let index = 0; index < tag.length; index += 1) {
+      const character = tag[index] as string;
+      if (character === '\\' || character === '|') out += '\\';
+      out += character;
+    }
+    encoded.push(out);
+  }
+  return encoded.join('|');
+}
+
+/**
+ * Reads a tags cell. Unescaped `|` still separates tags so files exported before
+ * escaping existed keep working; `\\` and `\|` decode to one literal character.
+ * A backslash before anything else is kept as-is for the same old-file compatibility.
+ */
+function decodeTagsCell(cell: string): string[] {
+  const tags: string[] = [];
+  let current = '';
+  for (let index = 0; index < cell.length; index += 1) {
+    const character = cell[index] as string;
+    if (character === '\\') {
+      const next = cell[index + 1];
+      if (next === '\\' || next === '|') {
+        current += next as string;
+        index += 1;
+        continue;
+      }
+      current += character;
+      continue;
+    }
+    if (character === '|') {
+      const tag = current.trim();
+      if (tag !== '') tags.push(tag);
+      current = '';
+      continue;
+    }
+    current += character;
+  }
+  const last = current.trim();
+  if (last !== '') tags.push(last);
+  return tags;
+}
+
 export class PortabilityService {
   private readonly db: Db;
   private readonly dataDir: string;
@@ -338,7 +389,7 @@ export class PortabilityService {
         accounts.get(row.account_id) ?? row.account_id,
         row.note,
         // `|` rather than a comma: a comma would need quoting and is harder to read here.
-        tags.join('|'),
+        encodeTagsCell(tags),
         row.is_refund === 1 ? 'true' : 'false',
         row.fund_purpose ?? '',
       ]);
@@ -481,22 +532,60 @@ export class PortabilityService {
       );
     }
 
-    const categories = new Map<string, string>();
-    for (const row of this.db.prepare('SELECT id, name FROM categories WHERE deleted = 0').all() as {
+    // Names are not unique in the schema, so keep every live namesake grouped by name.
+    // Categories are disambiguated by the row's type; accounts must be unique by name.
+    const categoriesByName = new Map<string, { id: string; type: number }[]>();
+    for (const row of this.db.prepare('SELECT id, name, type FROM categories WHERE deleted = 0').all() as {
       id: string;
       name: string;
+      type: number;
     }[]) {
-      // Names are not unique in the schema, so the first wins; a duplicate name would make
-      // the mapping ambiguous, which is why the export writes names the user can verify.
-      if (!categories.has(row.name)) categories.set(row.name, row.id);
+      const sameName = categoriesByName.get(row.name);
+      if (sameName === undefined) categoriesByName.set(row.name, [row]);
+      else sameName.push(row);
     }
-    const accounts = new Map<string, string>();
+    const accountsByName = new Map<string, string[]>();
     for (const row of this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0').all() as {
       id: string;
       name: string;
     }[]) {
-      if (!accounts.has(row.name)) accounts.set(row.name, row.id);
+      const sameName = accountsByName.get(row.name);
+      if (sameName === undefined) accountsByName.set(row.name, [row.id]);
+      else sameName.push(row.id);
     }
+
+    const resolveCategoryId = (name: string, rowType: number, line: number): string => {
+      const matches = (categoriesByName.get(name) ?? []).filter((row) => row.type === rowType);
+      if (matches.length === 0) {
+        throw new ValidationError(
+          `Line ${line}: unknown category "${name}" for ${rowType === 0 ? 'expense' : 'income'}. ` +
+            'Create it first, or correct the file.',
+        );
+      }
+      if (matches.length > 1) {
+        throw new ValidationError(
+          `Line ${line}: category "${name}" is ambiguous: ${matches.length} live ` +
+            `${rowType === 0 ? 'expense' : 'income'} categories share that name. ` +
+            'Rename or remove duplicates before importing.',
+        );
+      }
+      return (matches[0] as { id: string }).id;
+    };
+    const resolveAccountId = (name: string, line: number): string => {
+      const matches = accountsByName.get(name) ?? [];
+      if (matches.length === 0) {
+        throw new ValidationError(
+          `Line ${line}: unknown account "${name}". Create it first, or correct the file.`,
+        );
+      }
+      if (matches.length > 1) {
+        throw new ValidationError(
+          `Line ${line}: account "${name}" is ambiguous: ${matches.length} live accounts ` +
+            'share that name. Rename or remove duplicates before importing.',
+        );
+      }
+      return matches[0] as string;
+    };
 
     // The 退款 income category, resolved once for the whole file: first by the stable id
     // the seed writes, then by name among live income categories (covers a user rename).
@@ -506,12 +595,18 @@ export class PortabilityService {
     const refundById = this.db
       .prepare("SELECT id FROM categories WHERE id = 'builtin-income-refund' AND deleted = 0")
       .get() as { id: string } | undefined;
-    const refundCategoryRow =
-      refundById ??
-      (this.db
+    let refundCategoryId: string | null = refundById?.id ?? null;
+    let refunCategoryAmbiguous = false;
+    if (refundCategoryId === null) {
+      const refundRows = this.db
         .prepare("SELECT id FROM categories WHERE name = '退款' AND type = 1 AND deleted = 0")
-        .get() as { id: string } | undefined);
-    const refundCategoryId = refundCategoryRow?.id ?? null;
+        .all() as { id: string }[];
+      if (refundRows.length === 1) {
+        refundCategoryId = (refundRows[0] as { id: string }).id;
+      } else if (refundRows.length > 1) {
+        refunCategoryAmbiguous = true;
+      }
+    }
 
     const existingIds = new Set(
       (this.db.prepare('SELECT id FROM transactions').all() as { id: string }[]).map((r) => r.id),
@@ -565,23 +660,6 @@ export class PortabilityService {
         );
       }
 
-      const categoryName = (record['category'] ?? '').trim();
-      const categoryId = categories.get(categoryName);
-      if (categoryId === undefined) {
-        // Not created on the fly and not skipped: the user names it, so the user can fix it.
-        throw new ValidationError(
-          `Line ${line}: unknown category "${categoryName}". Create it first, or correct the file.`,
-        );
-      }
-
-      const accountName = (record['account'] ?? '').trim();
-      const accountId = accounts.get(accountName);
-      if (accountId === undefined) {
-        throw new ValidationError(
-          `Line ${line}: unknown account "${accountName}". Create it first, or correct the file.`,
-        );
-      }
-
       const refundLabel = (record['isRefund'] ?? '').trim().toLowerCase();
       if (refundLabel !== 'true' && refundLabel !== 'false' && refundLabel !== '') {
         throw new ValidationError(
@@ -589,27 +667,39 @@ export class PortabilityService {
         );
       }
 
-      const tags = (record['tags'] ?? '')
-        .split('|')
-        .map((tag) => tag.trim())
-        .filter((tag) => tag !== '');
-
-      // Pre-refund-reform exports wrote refunds as expense-typed rows. Normalise them
-      // to the new model (income + 退款), consistent with migration 006: the original
-      // expense category is deliberately lost there too. Rows exported after the
-      // reform (income + isRefund=true) pass through untouched.
+      // Pre-refund-reform exports wrote refunds as expense-typed rows. Normalise the
+      // row type FIRST, then resolve the category against that type: an income row
+      // named 餐饮 must not land in the expense category of the same name.
       let rowType = typeLabel === 'expense' ? 0 : 1;
-      let rowCategoryId = categoryId;
-      if (typeLabel === 'expense' && refundLabel === 'true') {
+      const legacyRefund = typeLabel === 'expense' && refundLabel === 'true';
+
+      const categoryName = (record['category'] ?? '').trim();
+      let rowCategoryId: string;
+      if (legacyRefund) {
+        rowType = 1;
         if (refundCategoryId === null) {
+          if (refunCategoryAmbiguous) {
+            throw new ValidationError(
+              `Line ${line}: category "退款" is ambiguous: multiple live income categories ` +
+                'share that name. Rename or remove duplicates before importing.',
+            );
+          }
           throw new ValidationError(
             `Line ${line}: this file was exported before refunds became income, and ` +
               'the 退款 category does not exist. Restore or create it first.',
           );
         }
-        rowType = 1;
+        // Old-model exports (type=expense + isRefund=true) are rewritten to income +
+        // 退款; the original expense category is deliberately lost there too.
         rowCategoryId = refundCategoryId;
+      } else {
+        rowCategoryId = resolveCategoryId(categoryName, rowType, line);
       }
+
+      const accountName = (record['account'] ?? '').trim();
+      const accountId = resolveAccountId(accountName, line);
+
+      const tags = decodeTagsCell(record['tags'] ?? '');
 
       const purposeInput = (record['fundPurpose'] ?? '').trim();
       let fundPurpose: FundPurpose | null;
@@ -656,14 +746,35 @@ export class PortabilityService {
           row.isRefund ? 1 : 0,
           at,
         );
-        if (row.fundPurpose !== null) {
+        // A fresh blank import stays unassigned at revision 0 (no fact row) so legacy
+        // clients keep editing it. An empty purpose must still be written explicitly
+        // when this transaction_id already has old purpose state (e.g. a purged bill's
+        // growth row), otherwise the previous life's purpose would leak into this one.
+        const existingFundPurpose = readFundPurposeFacts(this.db, row.id);
+        if (
+          row.fundPurpose !== null ||
+          existingFundPurpose.source !== 'unresolved' ||
+          existingFundPurpose.revision > 0
+        ) {
           writeFundPurpose(this.db, row.id, row.fundPurpose, this.actorId, null, at, true);
-          if (row.type === 0 && (row.fundPurpose === 'essentials' || row.fundPurpose === 'joy')) {
-            writeBillPurposeOverride(this.db, {
-              transactionId: row.id, purpose: row.fundPurpose, expectedRevision: 0,
-              reason: 'create', operationId: null, actorId: this.actorId, now: at,
-            });
+        }
+        if (row.type === 0 && (row.fundPurpose === 'essentials' || row.fundPurpose === 'joy')) {
+          // Audit events survive a purge and keep their (transaction_id, revision)
+          // keys. A reused id starts above the highest historical revision instead
+          // of retrying revision 1; a fresh bill still starts at revision 1.
+          const history = this.db
+            .prepare('SELECT MAX(revision) AS max_revision FROM financial_bill_purpose_events WHERE transaction_id = ?')
+            .get(row.id) as { max_revision: number | null } | undefined;
+          const baseRevision = history?.max_revision ?? 0;
+          if (baseRevision > 0) {
+            this.db
+              .prepare('UPDATE transactions SET financial_purpose_revision = ? WHERE id = ?')
+              .run(baseRevision, row.id);
           }
+          writeBillPurposeOverride(this.db, {
+            transactionId: row.id, purpose: row.fundPurpose, expectedRevision: baseRevision,
+            reason: 'create', operationId: null, actorId: this.actorId, now: at,
+          });
         }
         if (row.isRefund) {
           allocateRefundIncome(this.db, { transactionId: row.id, actorId: this.actorId, operationId: null, now: at, sourceCreated: true });
@@ -700,13 +811,30 @@ export class PortabilityService {
       );
     }
 
-    const accounts = new Map<string, string>();
+    const accountsByName = new Map<string, string[]>();
     for (const row of this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0').all() as {
       id: string;
       name: string;
     }[]) {
-      if (!accounts.has(row.name)) accounts.set(row.name, row.id);
+      const sameName = accountsByName.get(row.name);
+      if (sameName === undefined) accountsByName.set(row.name, [row.id]);
+      else sameName.push(row.id);
     }
+    const resolveAccountId = (name: string, line: number): string => {
+      const matches = accountsByName.get(name) ?? [];
+      if (matches.length === 0) {
+        throw new ValidationError(
+          `Line ${line}: unknown account "${name}". Create it first, or correct the file.`,
+        );
+      }
+      if (matches.length > 1) {
+        throw new ValidationError(
+          `Line ${line}: account "${name}" is ambiguous: ${matches.length} live accounts ` +
+            'share that name. Rename or remove duplicates before importing.',
+        );
+      }
+      return matches[0] as string;
+    };
 
     const existingIds = new Set(
       (this.db.prepare('SELECT id FROM transfers').all() as { id: string }[]).map((r) => r.id),
@@ -749,20 +877,10 @@ export class PortabilityService {
       }
 
       const fromName = (record['from'] ?? '').trim();
-      const fromAccountId = accounts.get(fromName);
-      if (fromAccountId === undefined) {
-        throw new ValidationError(
-          `Line ${line}: unknown account "${fromName}". Create it first, or correct the file.`,
-        );
-      }
+      const fromAccountId = resolveAccountId(fromName, line);
 
       const toName = (record['to'] ?? '').trim();
-      const toAccountId = accounts.get(toName);
-      if (toAccountId === undefined) {
-        throw new ValidationError(
-          `Line ${line}: unknown account "${toName}". Create it first, or correct the file.`,
-        );
-      }
+      const toAccountId = resolveAccountId(toName, line);
 
       if (fromAccountId === toAccountId) {
         throw new ValidationError(
