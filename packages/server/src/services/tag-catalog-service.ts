@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db/index.js';
-import { parseTagsJson, normaliseTags, tagNameKey } from './tags.js';
+import { parseTagsJson, normaliseTags, serialiseTags, tagNameKey } from './tags.js';
 import { ValidationError, ConflictError, NotFoundError } from './transaction-service.js';
 
 export function canonicalName(name: unknown): string {
@@ -24,15 +24,23 @@ export class TagCatalogService {
    *  always derivable from the current name; the name lookup must come first. */
   ensureTag(db: Db, raw: string, now = this.now()): string {
     const name = canonicalName(raw);
-    const existing = db.prepare('SELECT id FROM tags WHERE name = ?').get(name) as { id: string } | undefined;
+    const existing = db
+      .prepare('SELECT id FROM tags WHERE name = ? ORDER BY deleted ASC, created_at ASC, id ASC LIMIT 1')
+      .get(name) as { id: string } | undefined;
     if (existing !== undefined) {
       db.prepare('UPDATE tags SET deleted = 0, updated_at = ? WHERE id = ?').run(now, existing.id);
       return existing.id;
     }
-    const id = tagIdForName(name);
+    let id = tagIdForName(name);
+    // A renamed or soft-deleted row can still own the derived id of this spelling.
+    // A new active tag must get a fresh identity instead of reusing that row's id.
+    const taken = db.prepare('SELECT id FROM tags WHERE id = ?').get(id) as { id: string } | undefined;
+    if (taken !== undefined) id = randomUUID();
     db.prepare('INSERT OR IGNORE INTO tags (id, name, parent_id, deleted, created_at, updated_at) VALUES (?, ?, NULL, 0, ?, ?)')
       .run(id, name, now, now);
-    const after = db.prepare('SELECT id FROM tags WHERE name = ?').get(name) as { id: string } | undefined;
+    const after = db
+      .prepare('SELECT id FROM tags WHERE name = ? AND deleted = 0')
+      .get(name) as { id: string } | undefined;
     return after?.id ?? id;
   }
 
@@ -65,8 +73,36 @@ export class TagCatalogService {
     if (old.depth === 0 && parentId !== null && this.childrenOf(id).length > 0) {
       throw new ValidationError('Reassign or delete child tags before moving this root.');
     }
-    this.db.prepare('UPDATE tags SET name=?,parent_id=?,updated_at=? WHERE id=?').run(name,parentId,this.now(),id);
+    const at = this.now();
+    const run = this.db.transaction((): void => {
+      if (name !== old.name) this.rewriteBillsForRename(old.name, name, at);
+      this.db.prepare('UPDATE tags SET name=?,parent_id=?,updated_at=? WHERE id=?').run(name, parentId, at, id);
+    });
+    run();
     return this.getById(id)!;
+  }
+
+  /**
+   * Rewrites the old spelling in live bills when a catalogued tag is renamed.
+   * Soft-deleted bills are history and keep their spelling, matching the legacy
+   * rename/delete rule; only changed rows bump `updated_at`.
+   */
+  private rewriteBillsForRename(fromName: string, toName: string, at: number): void {
+    const rows = this.db.prepare('SELECT id, tags_json FROM transactions WHERE deleted = 0').all() as {
+      id: string;
+      tags_json: string;
+    }[];
+    const changedRows: { id: string; json: string }[] = [];
+    for (const row of rows) {
+      const current = parseTagsJson(row.tags_json);
+      if (current.length === 0) continue;
+      const next = normaliseTags(current.map((tag) => (tag === fromName ? toName : tag)));
+      const nextJson = serialiseTags(next);
+      if (nextJson !== serialiseTags(current)) changedRows.push({ id: row.id, json: nextJson });
+    }
+    if (changedRows.length === 0) return;
+    const statement = this.db.prepare('UPDATE transactions SET tags_json = ?, updated_at = ? WHERE id = ?');
+    for (const update of changedRows) statement.run(update.json, at, update.id);
   }
 
   softDelete(id:string):void {

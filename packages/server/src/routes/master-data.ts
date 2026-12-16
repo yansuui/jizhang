@@ -211,7 +211,7 @@ export async function registerMasterDataRoutes(
     if (typeof name !== 'string' || name.trim() === '') {
       throw new ValidationError('A tag name is required.');
     }
-    const result = service.deleteTag(decodeURIComponent(name));
+    const result = service.deleteTag(name);
     return reply.send({ ...result, items: service.listTags() });
   });
 

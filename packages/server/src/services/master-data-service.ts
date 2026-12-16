@@ -526,15 +526,14 @@ export class MasterDataService {
    * leave the ledger with two spellings of the same tag and the counts would lie.
    */
   renameTag(from: string, to: string): { updated: number } {
-    const source = from.trim();
-    const target = to.trim();
-    if (source === '') throw new ValidationError('The current tag name is required.');
-    if (target === '') throw new ValidationError('The new tag name is required.');
+    const source = normaliseTags([from])[0];
+    const target = normaliseTags([to])[0];
+    if (source === undefined) throw new ValidationError('The current tag name is required.');
+    if (target === undefined) throw new ValidationError('The new tag name is required.');
     if (source === target) return { updated: 0 };
 
     const existing = this.tagCatalog.list().find((tag) => tag.name === source);
-    const nextName = normaliseTags([target])[0];
-    const targetExists = this.tagCatalog.list().some((tag) => tag.name === nextName && tag.id !== existing?.id);
+    const targetExists = this.tagCatalog.list().some((tag) => tag.name === target && tag.id !== existing?.id);
     if (existing && existing.depth === 0 && targetExists && this.tagCatalog.childrenOf(existing.id).length > 0) {
       // Merging a parent into an already-existing name would soft-delete the parent
       // metadata and orphan its active children, which must keep a live root parent.
@@ -543,9 +542,9 @@ export class MasterDataService {
     const rewrite = this.buildTagRewrite((tags) => tags.map((tag) => (tag === source ? target : tag)));
     const run = this.db.transaction(() => {
       const result = rewrite();
-      if (existing && nextName) {
+      if (existing) {
         if (targetExists) this.db.prepare('UPDATE tags SET deleted=1,updated_at=? WHERE id=?').run(this.now(), existing.id);
-        else this.db.prepare('UPDATE tags SET name=?,updated_at=? WHERE id=?').run(nextName, this.now(), existing.id);
+        else this.db.prepare('UPDATE tags SET name=?,updated_at=? WHERE id=?').run(target, this.now(), existing.id);
       }
       return result;
     });
@@ -554,8 +553,8 @@ export class MasterDataService {
 
   /** Removes a tag from every transaction that carries it. */
   deleteTag(name: string): { updated: number } {
-    const target = name.trim();
-    if (target === '') throw new ValidationError('A tag name is required.');
+    const target = normaliseTags([name])[0];
+    if (target === undefined) throw new ValidationError('A tag name is required.');
     const meta = this.tagCatalog.list().find((tag) => tag.name === target);
     if (meta && meta.depth === 0 && this.tagCatalog.childrenOf(meta.id).length) {
       throw new ConflictError('Delete or reassign active child tags first.');
