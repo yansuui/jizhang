@@ -147,8 +147,8 @@ describe('POST /api/v1/ai/bill-ocr/parse', () => {
   it('extracts multi-image bills, flags cross-image overlap, ledger duplicates, refunds, and missing non-leaf/deleted ids without writing ledger', async () => {
     await configureProvider('chat-completions');
 
-    const dec19 = dayStart(2026, 11, 19);
-    const dec20 = dayStart(2026, 11, 20);
+    const dec19 = Date.parse('2026-12-19T00:00:00+08:00');
+    const dec20 = Date.parse('2026-12-20T00:00:00+08:00');
     db.prepare(
       `INSERT INTO transactions (id, type, amount_cents, category_id, account_id, date, note, tags_json, is_refund, deleted, updated_at)
        VALUES ('tx-existing-1', 0, 4200, 'builtin-expense-transport', 'builtin-default-account', ?, '滴滴出行', '[]', 0, 0, ?)`,
@@ -505,5 +505,150 @@ describe('POST /api/v1/ai/bill-ocr/parse', () => {
     expect(body.items[1].categoryId).toBeNull();
     expect(body.items[1].amountCents).toBeNull();
     expect(body.items[1].missing).toEqual(expect.arrayContaining(['type', 'category', 'amount']));
+  });
+
+  it('preserves real transaction timestamps (HH:mm / HH:mm:ss / ISO / epoch) in timeZone and matches ledger/cross-image duplicates accurately', async () => {
+    await configureProvider('chat-completions');
+    const existingMs = Date.parse('2026-12-19T18:40:00+08:00');
+    db.prepare(
+      `INSERT INTO transactions (id, type, amount_cents, category_id, account_id, date, note, tags_json, is_refund, deleted, updated_at)
+       VALUES ('tx-timed-existing', 0, 3500, 'builtin-expense-food', 'builtin-default-account', ?, '海底捞', '[]', 0, 0, ?)`,
+    ).run(existingMs, NOW);
+
+    const epochInput = Date.parse('2026-12-20T11:20:30+08:00');
+    fetchResponder = (callIndex) => {
+      if (callIndex === 0) {
+        return chatJson({
+          items: [
+            {
+              type: 'expense',
+              amountYuan: '19.90',
+              date: '2026-12-20 14:35:18',
+              note: '瑞幸咖啡',
+              categoryId: 'builtin-expense-food',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: false,
+              missing: [],
+            },
+            {
+              type: 'expense',
+              amountYuan: '19.90',
+              date: '2026-12-20 09:05',
+              note: '瑞幸咖啡',
+              categoryId: 'builtin-expense-food',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: false,
+              missing: [],
+            },
+            {
+              type: 'expense',
+              amountYuan: '35.00',
+              date: '2026-12-19T18:40:12+08:00',
+              note: '海底捞',
+              categoryId: 'builtin-expense-food',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: false,
+              missing: [],
+            },
+            {
+              type: 'expense',
+              amountYuan: '12.00',
+              date: epochInput,
+              note: '便利店',
+              categoryId: 'builtin-expense-food',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: false,
+              missing: [],
+            },
+            {
+              type: 'expense',
+              amountYuan: '8.00',
+              date: '2026-12-20 25:00',
+              note: '非法时间',
+              categoryId: 'builtin-expense-food',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: false,
+              missing: [],
+            },
+          ],
+        });
+      }
+      return chatJson({
+        items: [
+          {
+            type: 'expense',
+            amountYuan: '19.90',
+            date: '2026-12-20 14:35',
+            note: '瑞幸咖啡',
+            categoryId: 'builtin-expense-food',
+            accountId: 'builtin-default-account',
+            tags: [],
+            isRefundCandidate: false,
+            missing: [],
+          },
+          {
+            type: 'expense',
+            amountYuan: '19.90',
+            date: '2026-12-20 20:15',
+            note: '瑞幸咖啡',
+            categoryId: 'builtin-expense-food',
+            accountId: 'builtin-default-account',
+            tags: [],
+            isRefundCandidate: false,
+            missing: [],
+          },
+        ],
+      });
+    };
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: {
+        images: [
+          { index: 0, ocrText: '瑞幸咖啡 12-20 14:35:18 | -19.90', sourceHint: 'wechat' },
+          { index: 1, ocrText: '瑞幸咖啡 12-20 14:35 | -19.90\n瑞幸咖啡 12-20 20:15 | -19.90', sourceHint: 'wechat' },
+        ],
+        timeZone: 'Asia/Shanghai',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+
+    // Prompt carries real time instructions
+    const systemContent = (fetchCalls[0]?.body as { messages?: Array<{ content?: string }> })?.messages?.[0]?.content ?? '';
+    expect(systemContent).toContain('YYYY-MM-DD HH:mm');
+
+    // Exact timestamps preserved (not truncated to 00:00)
+    expect(body.items[0].date).toBe(Date.parse('2026-12-20T14:35:18+08:00'));
+    expect(body.items[0].defaultSelected).toBe(true);
+    expect(body.items[1].date).toBe(Date.parse('2026-12-20T09:05:00+08:00'));
+    expect(body.items[2].date).toBe(Date.parse('2026-12-19T18:40:12+08:00'));
+    expect(body.items[3].date).toBe(epochInput);
+
+    // Same-day ledger duplicate still matches when candidate has non-midnight timestamp
+    expect(body.items[2].ledgerDuplicates).toHaveLength(1);
+    expect(body.items[2].ledgerDuplicates[0].id).toBe('tx-timed-existing');
+    expect(body.items[2].defaultSelected).toBe(false);
+
+    // Invalid clock time rejected into missing
+    expect(body.items[4].date).toBeNull();
+    expect(body.items[4].missing).toContain('date');
+
+    // Cross-image overlap: 14:35 matches 14:35:18 (within 2 minutes), while 20:15 is a separate purchase
+    expect(body.items[5].duplicateInBatch).toEqual({
+      matchedCandidateId: 'img0-0',
+      matchedImageIndex: 0,
+    });
+    expect(body.items[5].defaultSelected).toBe(false);
+    expect(body.items[6].duplicateInBatch).toBeNull();
+    expect(body.items[6].defaultSelected).toBe(true);
   });
 });

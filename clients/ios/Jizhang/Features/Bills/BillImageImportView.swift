@@ -230,7 +230,8 @@ import UIKit
         }
         for day in byDay.keys.sorted(by: >) {
             if let rows = byDay[day], let sampleDate = rows.first?.date {
-                sections.append((key: day, title: LedgerFormat.date(sampleDate), items: rows))
+                let ordered = rows.sorted { ($0.date ?? 0) > ($1.date ?? 0) }
+                sections.append((key: day, title: LedgerFormat.date(sampleDate), items: ordered))
             }
         }
         return sections
@@ -410,9 +411,9 @@ import UIKit
         let acc = candidate.accountId.map { store.metadata.accountName($0) } ?? "未选账户"
         var parts = [cat, acc]
         if let date = candidate.date {
-            parts.append(shortMonthDay(date))
+            parts.append(shortClockTime(date))
         } else {
-            parts.append("未选日期")
+            parts.append("未选时间")
         }
         if candidate.type == .expense, let purpose = candidate.fundPurpose {
             parts.append(purpose.title)
@@ -600,12 +601,12 @@ import UIKit
         store.setImages(loaded)
     }
 
-    private func shortMonthDay(_ milliseconds: Int64) -> String {
+    private func shortClockTime(_ milliseconds: Int64) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = LedgerBillDates.calendar
         formatter.timeZone = LedgerBillDates.calendar.timeZone
-        formatter.dateFormat = "M月d日"
+        formatter.dateFormat = "HH:mm"
         return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
     }
 }
@@ -698,7 +699,7 @@ import UIKit
                         }
                     }
 
-                    DatePicker("日期", selection: $date, displayedComponents: .date)
+                    DatePicker("时间", selection: $date, displayedComponents: [.date, .hourAndMinute])
                         .environment(\.calendar, LedgerBillDates.calendar)
                         .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
                 }
@@ -747,11 +748,10 @@ import UIKit
             validationError = "请选择一个有效账户。"
             return
         }
-        let dayStartDate = LedgerBillDates.calendar.startOfDay(for: date)
         var updated = original
         updated.type = billType
         updated.amountCents = cents
-        updated.date = LedgerBillDates.milliseconds(dayStartDate)
+        updated.date = LedgerBillDates.milliseconds(date)
         updated.categoryId = categoryId
         updated.accountId = accountId
         updated.note = note.trimmingCharacters(in: .whitespacesAndNewlines)

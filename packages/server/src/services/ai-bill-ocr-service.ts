@@ -1,8 +1,6 @@
 import {
   TYPE_EXPENSE,
   TYPE_INCOME,
-  dateOnly,
-  dayStart,
   parseYuanToCents,
 } from '@jizhang/shared';
 import type { Db } from '../db/index.js';
@@ -41,7 +39,10 @@ const BILL_OCR_RESPONSE_SCHEMA: Record<string, unknown> = {
         properties: {
           type: { type: ['string', 'null'], enum: ['expense', 'income', null] },
           amountYuan: { type: ['number', 'string', 'null'] },
-          date: { type: ['string', 'null'], description: 'YYYY-MM-DD' },
+          date: {
+            type: ['string', 'null'],
+            description: 'YYYY-MM-DD HH:mm:ss 或 YYYY-MM-DD HH:mm（截图无时分时填 YYYY-MM-DD）',
+          },
           note: { type: ['string', 'null'] },
           categoryId: { type: ['string', 'null'] },
           accountId: { type: ['string', 'null'] },
@@ -132,6 +133,126 @@ function todayLabelFor(epochMs: number, timeZone: string | null): string {
   ).padStart(2, '0')}`;
 }
 
+function currentDateTimeLabelFor(epochMs: number, timeZone: string | null): string {
+  if (timeZone !== null) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(epochMs));
+    const get = (t: string) => parts.find((p) => p.type === t)?.value;
+    const y = get('year');
+    const m = get('month');
+    const d = get('day');
+    const rawH = get('hour');
+    const min = get('minute');
+    if (y && m && d && rawH && min) {
+      const h = rawH === '24' ? '00' : rawH;
+      return `${y}-${m}-${d} ${h}:${min}`;
+    }
+  }
+  const date = new Date(epochMs);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate(),
+  ).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(
+    date.getMinutes(),
+  ).padStart(2, '0')}`;
+}
+
+function tzOffsetMsAt(epochMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(epochMs));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? '0');
+  const rawHour = get('hour');
+  const asUtc = Date.UTC(
+    get('year'),
+    get('month') - 1,
+    get('day'),
+    rawHour === 24 ? 0 : rawHour,
+    get('minute'),
+    get('second'),
+  );
+  return asUtc - epochMs;
+}
+
+function wallTimeToEpochMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timeZone: string | null,
+): number | null {
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour < 0 || hour > 23 ||
+    minute < 0 || minute > 59 ||
+    second < 0 || second > 59
+  ) {
+    return null;
+  }
+  const utcCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    utcCheck.getUTCFullYear() !== year ||
+    utcCheck.getUTCMonth() !== month - 1 ||
+    utcCheck.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  if (timeZone === null) {
+    return new Date(year, month - 1, day, hour, minute, second).getTime();
+  }
+  const utcGuess = utcCheck.getTime();
+  const offset1 = tzOffsetMsAt(utcGuess, timeZone);
+  const candidate = utcGuess - offset1;
+  const offset2 = tzOffsetMsAt(candidate, timeZone);
+  return utcGuess - offset2;
+}
+
+function dayBoundsInZone(
+  dayLabel: string,
+  timeZone: string | null,
+): { start: number; end: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayLabel);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const start = wallTimeToEpochMs(year, month, day, 0, 0, 0, timeZone);
+  const nextUtc = new Date(Date.UTC(year, month - 1, day + 1));
+  const end = wallTimeToEpochMs(
+    nextUtc.getUTCFullYear(),
+    nextUtc.getUTCMonth() + 1,
+    nextUtc.getUTCDate(),
+    0,
+    0,
+    0,
+    timeZone,
+  );
+  if (start === null || end === null) return null;
+  return { start, end };
+}
+
+function isMidnightInZone(epochMs: number, timeZone: string | null): boolean {
+  const label = todayLabelFor(epochMs, timeZone);
+  const bounds = dayBoundsInZone(label, timeZone);
+  return bounds !== null && bounds.start === epochMs;
+}
+
 function parseInput(raw: unknown): { images: ParsedImageInput[]; timeZone: string | null } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new AiInputError('请求体格式无效。');
@@ -220,23 +341,70 @@ function parseAmount(record: Record<string, unknown>): number | null {
   return parsed !== null && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function parseDate(value: unknown, nowMs: number): number | null {
+function parseDate(value: unknown, nowMs: number, timeZone: string | null): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    const normalized = dateOnly(value);
-    return normalized >= MIN_DATE_MS && normalized <= nowMs + FUTURE_SLACK_MS ? normalized : null;
+    const normalized = Math.round(value);
+    return Number.isSafeInteger(normalized) &&
+      normalized >= MIN_DATE_MS &&
+      normalized <= nowMs + FUTURE_SLACK_MS
+      ? normalized
+      : null;
   }
   if (typeof value !== 'string') return null;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  const match =
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(
+      value.trim(),
+    );
   if (match === null) return null;
+
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const result = dayStart(year, month - 1, day);
-  const check = new Date(result);
+  const hour = match[4] !== undefined ? Number(match[4]) : 0;
+  const minute = match[5] !== undefined ? Number(match[5]) : 0;
+  const second = match[6] !== undefined ? Number(match[6]) : 0;
+  const millis = match[7] !== undefined ? Number(match[7].padEnd(3, '0')) : 0;
+  const tzToken = match[8];
+
+  let result: number | null;
+  if (tzToken !== undefined) {
+    if (
+      month < 1 || month > 12 ||
+      day < 1 || day > 31 ||
+      hour < 0 || hour > 23 ||
+      minute < 0 || minute > 59 ||
+      second < 0 || second > 59
+    ) {
+      return null;
+    }
+    const utcCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millis));
+    if (
+      utcCheck.getUTCFullYear() !== year ||
+      utcCheck.getUTCMonth() !== month - 1 ||
+      utcCheck.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    if (tzToken === 'Z') {
+      result = utcCheck.getTime();
+    } else {
+      const tzMatch = /^([+-])(\d{2}):?(\d{2})$/.exec(tzToken);
+      if (tzMatch === null) return null;
+      const sign = tzMatch[1] === '+' ? 1 : -1;
+      const offHours = Number(tzMatch[2]);
+      const offMins = Number(tzMatch[3]);
+      if (offHours > 23 || offMins > 59) return null;
+      const offsetMs = sign * (offHours * 60 + offMins) * 60_000;
+      result = utcCheck.getTime() - offsetMs;
+    }
+  } else {
+    const base = wallTimeToEpochMs(year, month, day, hour, minute, second, timeZone);
+    result = base === null ? null : base + millis;
+  }
+
   if (
-    check.getFullYear() !== year ||
-    check.getMonth() !== month - 1 ||
-    check.getDate() !== day ||
+    result === null ||
+    !Number.isSafeInteger(result) ||
     result < MIN_DATE_MS ||
     result > nowMs + FUTURE_SLACK_MS
   ) {
@@ -296,6 +464,7 @@ export class AiBillOcrService {
     categories: readonly CategoryChoice[],
     accounts: readonly AccountChoice[],
     nowMs: number,
+    timeZone: string | null,
   ): Omit<AiBillOcrCandidate, 'duplicateInBatch' | 'ledgerDuplicates' | 'defaultSelected'>[] {
     const envelope = asRecord(raw);
     const list = envelope['items'];
@@ -313,7 +482,7 @@ export class AiBillOcrService {
       const parsedType = declaredMissing.has('type') ? null : parseType(record['type']);
       const type = isRefundCandidate && parsedType === null ? TYPE_INCOME : parsedType;
       const amountCents = declaredMissing.has('amount') ? null : parseAmount(record);
-      const date = declaredMissing.has('date') ? null : parseDate(record['date'], nowMs);
+      const date = declaredMissing.has('date') ? null : parseDate(record['date'], nowMs, timeZone);
 
       const allowedCategories = type === null ? [] : categories.filter((c) => c.type === type);
       const rawCatId = declaredMissing.has('category') ? null : record['categoryId'];
@@ -355,19 +524,23 @@ export class AiBillOcrService {
     return normalized;
   }
 
-  private lookupLedgerDuplicates(dates: readonly number[]): Map<string, LedgerRowForDedup[]> {
-    const uniqueDays = [...new Set(dates.map((d) => dateOnly(d)))];
+  private lookupLedgerDuplicates(
+    dates: readonly number[],
+    timeZone: string | null,
+  ): Map<string, LedgerRowForDedup[]> {
+    const uniqueDayLabels = [...new Set(dates.map((d) => todayLabelFor(d, timeZone)))];
     const map = new Map<string, LedgerRowForDedup[]>();
-    if (uniqueDays.length === 0) return map;
+    if (uniqueDayLabels.length === 0) return map;
 
     const clauses: string[] = [];
     const params: number[] = [];
-    for (const startMs of uniqueDays) {
-      const next = new Date(startMs);
-      next.setDate(next.getDate() + 1);
+    for (const label of uniqueDayLabels) {
+      const bounds = dayBoundsInZone(label, timeZone);
+      if (bounds === null) continue;
       clauses.push('(t.date >= ? AND t.date < ?)');
-      params.push(startMs, next.getTime());
+      params.push(bounds.start, bounds.end);
     }
+    if (clauses.length === 0) return map;
 
     const rows = this.db
       .prepare(
@@ -382,7 +555,7 @@ export class AiBillOcrService {
       .all(...params) as LedgerRowForDedup[];
 
     for (const row of rows) {
-      const key = `${dateOnly(row.date)}:${row.type}:${row.amount_cents}`;
+      const key = `${todayLabelFor(row.date, timeZone)}:${row.type}:${row.amount_cents}`;
       const bucket = map.get(key) ?? [];
       bucket.push(row);
       map.set(key, bucket);
@@ -397,6 +570,7 @@ export class AiBillOcrService {
     const { categories, accounts } = this.choices();
     const nowMs = this.now();
     const today = todayLabelFor(nowMs, timeZone);
+    const currentDateTime = currentDateTimeLabelFor(nowMs, timeZone);
 
     const totalBudgetMs = Math.min(MAX_TOTAL_DEADLINE_MS, stored.timeoutMs * images.length);
     const deadline = this.now() + totalBudgetMs;
@@ -431,14 +605,14 @@ export class AiBillOcrService {
         model: stored.model,
         today,
         responseSchema: BILL_OCR_RESPONSE_SCHEMA,
-        facts: { sourceHint: image.sourceHint, imageIndex: image.index },
+        facts: { sourceHint: image.sourceHint, imageIndex: image.index, currentDateTime },
       };
 
       try {
         const raw = await this.provider.complete(stored, secret, context, {
           timeoutMs: Math.min(stored.timeoutMs, remainingMs),
         });
-        const items = this.normalizeImageItems(raw, image.index, categories, accounts, nowMs);
+        const items = this.normalizeImageItems(raw, image.index, categories, accounts, nowMs, timeZone);
         baseCandidates.push(...items);
         imageResults.push({
           imageIndex: image.index,
@@ -474,19 +648,27 @@ export class AiBillOcrService {
 
     const ledgerIndex = this.lookupLedgerDuplicates(
       baseCandidates.map((c) => c.date).filter((d): d is number => d !== null),
+      timeZone,
     );
 
     const finalItems: AiBillOcrCandidate[] = [];
     for (const candidate of baseCandidates) {
       let duplicateInBatch: AiBillOcrCandidate['duplicateInBatch'] = null;
       if (candidate.date !== null && candidate.amountCents !== null && candidate.type !== null) {
+        const candidateDate = candidate.date;
+        const candidateDay = todayLabelFor(candidateDate, timeZone);
+        const candidateMidnight = isMidnightInZone(candidateDate, timeZone);
         const prior = finalItems.find(
           (prev) =>
             prev.imageIndex !== candidate.imageIndex &&
-            prev.date === candidate.date &&
+            prev.date !== null &&
+            todayLabelFor(prev.date, timeZone) === candidateDay &&
             prev.amountCents === candidate.amountCents &&
             prev.type === candidate.type &&
-            notesSimilar(prev.note, candidate.note),
+            notesSimilar(prev.note, candidate.note) &&
+            (Math.abs(prev.date - candidateDate) <= 120_000 ||
+              candidateMidnight ||
+              isMidnightInZone(prev.date, timeZone)),
         );
         if (prior !== undefined) {
           duplicateInBatch = {
@@ -498,7 +680,7 @@ export class AiBillOcrService {
 
       let ledgerDuplicates: AiBillOcrLedgerDuplicate[] = [];
       if (candidate.date !== null && candidate.amountCents !== null && candidate.type !== null) {
-        const key = `${candidate.date}:${candidate.type}:${candidate.amountCents}`;
+        const key = `${todayLabelFor(candidate.date, timeZone)}:${candidate.type}:${candidate.amountCents}`;
         const matches = ledgerIndex.get(key) ?? [];
         const sorted = [...matches].sort((a, b) => {
           const aSame = candidate.accountId !== null && a.account_id === candidate.accountId ? 1 : 0;

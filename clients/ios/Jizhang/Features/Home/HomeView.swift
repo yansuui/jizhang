@@ -40,6 +40,24 @@ private struct LedgerRecentData {
                         quickLink("收支统计", subtitle: "看清消费与收入", symbol: "chart.bar.fill")
                     }
                 }.buttonStyle(.plain)
+                NavigationLink { BillImageImportView(api: api) } label: {
+                    HStack(spacing: 14) {
+                        LedgerSymbol(name: "doc.text.viewfinder")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("图片识账").font(.subheadline.weight(.semibold))
+                            Text("上传微信 / 支付宝 / 银行卡消费截图，批量记账")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+                }.buttonStyle(.plain)
                 recentSection
             }.padding(20)
         }

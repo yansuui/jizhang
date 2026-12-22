@@ -136,7 +136,7 @@ struct MainTabView: View {
             NavigationStack { HomeView(api: api).toolbar { recordButton } }
                 .tabItem { Label("首页", systemImage: "house") }
                 .tag(JizhangTab.home)
-            NavigationStack { BillsView(api: api).toolbar { recordButton } }
+            NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
                 .tabItem { Label("账单", systemImage: "list.bullet.rectangle") }
                 .tag(JizhangTab.bills)
             NavigationStack { PlanView(api: api).toolbar { recordButton } }
@@ -208,18 +208,20 @@ struct MainTabView: View {
         .task(id: presentation.observationID) { await presentWhenAvailable() }
     }
 
+    private func triggerRecording() {
+        // A presented sheet covers this toolbar, so reaching this button with a sheet
+        // binding while nothing is on screen means that presentation was dropped: clear
+        // only that stale binding, never a sheet that is actually visible. Repeat taps
+        // still collapse into the queue's single recording slot.
+        if UIKitPresentationStatus.isFree() { recording = nil; workspace = nil }
+        presentation.enqueue(.recording(DailyRecordingIntent(apiIdentity: api.identity)), owner: api.identity)
+        presentation.retry()
+    }
+
     @ToolbarContentBuilder
     private var recordButton: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                // A presented sheet covers this toolbar, so reaching this button with a sheet
-                // binding while nothing is on screen means that presentation was dropped: clear
-                // only that stale binding, never a sheet that is actually visible. Repeat taps
-                // still collapse into the queue's single recording slot.
-                if UIKitPresentationStatus.isFree() { recording = nil; workspace = nil }
-                presentation.enqueue(.recording(DailyRecordingIntent(apiIdentity: api.identity)), owner: api.identity)
-                presentation.retry()
-            } label: {
+            Button(action: triggerRecording) {
                 Label("记一笔", systemImage: "plus.circle.fill")
             }.accessibilityLabel("记一笔收入或支出")
         }

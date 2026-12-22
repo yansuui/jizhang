@@ -123,7 +123,7 @@ final class BillImageImportStore: ObservableObject {
         }
         self.notifyLedgerChanged = { api.notifyLedgerChanged() }
         self.isSessionCurrent = { api.identity == ownerIdentity && api.hasSession }
-        self.timeZoneIdentifier = { TimeZone.current.identifier }
+        self.timeZoneIdentifier = { LedgerBillDates.summaryTimeZone }
     }
 
     init(

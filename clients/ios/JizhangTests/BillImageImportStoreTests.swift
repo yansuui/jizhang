@@ -254,4 +254,43 @@ final class BillImageImportStoreTests: XCTestCase {
         await first.value
         XCTAssertEqual(store.stage, .committed(count: 1))
     }
+
+    func testCommitPreservesExactTransactionTimestampWithoutTruncatingToMidnight() async {
+        // 2026-12-20 14:35:18 Asia/Shanghai = 1797748518000
+        let exactTimestampMs: Int64 = 1_797_748_518_000
+        let ocr = MockOCR(summary: BillOCRExtractionSummary(
+            payloads: [BillOCRImagePayload(index: 0, ocrText: "瑞幸咖啡 12-20 14:35:18 | -19.90", sourceHint: .wechat)],
+            skippedImageIndices: []
+        ))
+        let parser = MockParser { _, _ in
+            BillOCRParseResponse(
+                items: [
+                    BillOCRCandidateDTO(
+                        candidateId: "img0-0", imageIndex: 0, type: 0, amountCents: 1990,
+                        date: exactTimestampMs, categoryId: "cat-1", accountId: "acc-1",
+                        note: "瑞幸咖啡", tags: [], isRefundCandidate: false, missing: [],
+                        duplicateInBatch: nil, ledgerDuplicates: [], defaultSelected: true
+                    )
+                ],
+                imageResults: [BillOCRImageResultDTO(imageIndex: 0, status: "ok", extractedCount: 1, errorCode: nil, errorMessage: nil)],
+                totalExtracted: 1
+            )
+        }
+        var committedDates: [Int64] = []
+        let committer = MockCommitter { op, items in
+            committedDates = items.map(\.date)
+            return BillBatchCommitResponse(operationId: op, count: items.count)
+        }
+        let store = BillImageImportStore(
+            ocrEngine: ocr, parser: parser, committer: committer,
+            loadMetadata: { .empty }, notifyLedgerChanged: {}
+        )
+
+        store.setImages([Data([1])])
+        await store.startRecognition()
+        XCTAssertEqual(store.candidates.first?.date, exactTimestampMs)
+
+        await store.commitSelected()
+        XCTAssertEqual(committedDates, [exactTimestampMs])
+    }
 }

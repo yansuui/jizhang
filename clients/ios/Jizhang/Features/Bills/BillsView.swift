@@ -148,6 +148,7 @@ struct LedgerTransactionPage: Decodable {
     @StateObject private var store: LedgerBillsStore
     @State private var selectedBill: LedgerBillSelection?
     @State private var activeSheet: BillsSheet?
+    private let onRecord: (() -> Void)?
 
     private enum BillsSheet: String, Identifiable {
         case dates, billOCR
@@ -155,8 +156,14 @@ struct LedgerTransactionPage: Decodable {
     }
 
     /// 默认进入「本月」；显式传入查询（账户/分类/标签入口）保留其自己的日期范围。
-    init(api: APIClient, initialQuery: LedgerBillQuery = LedgerBillDates.monthQuery(containing: Date()), store: LedgerBillsStore? = nil) {
+    init(
+        api: APIClient,
+        initialQuery: LedgerBillQuery = LedgerBillDates.monthQuery(containing: Date()),
+        store: LedgerBillsStore? = nil,
+        onRecord: (() -> Void)? = nil
+    ) {
         self.api = api
+        self.onRecord = onRecord
         _query = State(initialValue: initialQuery)
         _store = StateObject(wrappedValue: store ?? LedgerBillsStore())
     }
@@ -170,11 +177,20 @@ struct LedgerTransactionPage: Decodable {
         list
         .navigationTitle("账单")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { activeSheet = .billOCR } label: {
-                    Image(systemName: "doc.text.viewfinder")
+            if let onRecord {
+                ToolbarItem(placement: .topBarLeading) {
+                    billOCRToolbarButton
                 }
-                .accessibilityLabel("图片识账")
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onRecord) {
+                        Label("记一笔", systemImage: "plus.circle.fill")
+                    }
+                    .accessibilityLabel("记一笔收入或支出")
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    billOCRToolbarButton
+                }
             }
         }
         .searchable(text: $query.text, prompt: "搜索备注、分类或标签")
@@ -197,6 +213,17 @@ struct LedgerTransactionPage: Decodable {
             await store.reload(api: api, query: query)
         }
         .refreshable { await store.reload(api: api, query: query) }
+    }
+
+    private var billOCRToolbarButton: some View {
+        Button { activeSheet = .billOCR } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.text.viewfinder")
+                Text("识图")
+            }
+            .font(.subheadline.weight(.medium))
+        }
+        .accessibilityLabel("图片识账")
     }
 
     private var list: some View {
