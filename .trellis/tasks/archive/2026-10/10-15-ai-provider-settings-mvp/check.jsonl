@@ -1,6 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "Server boundaries"}
-{"file": ".trellis/spec/backend/error-handling.md", "reason": "Safe error contract"}
-{"file": ".trellis/spec/backend/ai-provider.md", "reason": "Provider and assistant contracts"}
-{"file": ".trellis/spec/backend/native-delivery.md", "reason": "Native inventory and device evidence"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Validation gate"}
-{"file": ".trellis/spec/guides/index.md", "reason": "Cross layer thinking"}

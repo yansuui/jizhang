@@ -1,3 +1,0 @@
-{"file":".trellis/spec/backend/financial-execution.md","reason":"Refund allocation, frozen ratios, and refund split review lifecycle contract."}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"Migration 028 and atomic SQLite lifecycle requirements."}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Isolated regression, lint/typecheck/build verification requirements."}

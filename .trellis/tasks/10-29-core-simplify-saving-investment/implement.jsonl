@@ -1,7 +1,0 @@
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"Existing package/layer contract applicable to this child."}
-{"file":".trellis/spec/backend/financial-execution.md","reason":"Existing package/layer contract applicable to this child."}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Existing package/layer contract applicable to this child."}
-{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Existing package/layer contract applicable to this child."}
-{"file":".trellis/tasks/10-29-core-simplify-saving-investment/prd.md","reason":"Owned requirements and acceptance targets."}
-{"file":".trellis/tasks/10-29-core-simplify-saving-investment/design.md","reason":"Exact interfaces, boundaries and ownership."}
-{"file":".trellis/tasks/10-29-core-finance-simplification/design.md","reason":"Cross-child accounting, source and integration contracts."}

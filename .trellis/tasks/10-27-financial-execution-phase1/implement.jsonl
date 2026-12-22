@@ -1,6 +1,0 @@
-{"file":".trellis/spec/backend/index.md","reason":"Canonical shared money/ledger/cycle rules"}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"Additive migrations, lifecycle and derived balance constraints"}
-{"file":".trellis/spec/backend/financial-plan.md","reason":"Preserve independent fixed v1 contracts"}
-{"file":".trellis/tasks/10-27-four-purpose-execution-system/design.md","reason":"Approved cross-layer upgrade boundaries"}
-{"file":".trellis/tasks/10-27-four-purpose-execution-system/research.md","reason":"Concrete source ownership and compatibility evidence"}
-{"file":"clients/android/README.md","reason":"Stable native inventory, API and evidence maintenance"}

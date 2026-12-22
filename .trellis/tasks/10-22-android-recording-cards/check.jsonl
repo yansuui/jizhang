@@ -1,3 +1,0 @@
-{"file":".trellis/spec/backend/native-delivery.md","reason":"Android-first API boundary, maintained inventory, account-query and ownership contracts"}
-{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Trace existing client-to-API contracts and refresh/error boundaries without changing money semantics"}
-{"file":".trellis/tasks/10-22-android-brand-recording/research.md","reason":"Source-backed confirmed bugs, image provenance, current UI and compatibility constraints"}

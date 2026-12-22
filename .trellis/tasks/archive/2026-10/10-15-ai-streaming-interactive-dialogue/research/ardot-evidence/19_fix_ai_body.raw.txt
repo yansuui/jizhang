@@ -1,3 +1,0 @@
-event: message
-data: {"result":{"content":[{"type":"text","text":"{\"success\":true,\"data\":{\"operations\":[],\"potentialIssues\":[\"Skipped unparseable line: ai_txt=I(\\\"32:23\\\", {type: \\\"text\\\", name: \\\"流式增量文本\\\", characters: \\\"收到，已梳理消费事实：\",\"Skipped unparseable line: • 金额：35.00 元\",\"Skipped unparseable line: • 商家：星巴克咖啡\",\"Skipped unparseable line: • 支付：微信零钱\",\"Skipped unparseable line: 正在规划分类与记账草案...\\\", fontSize: 13, fills: [{type: \\\"SOLID\\\", color: {r: 0.09, g: 0.17, b: 0.30}, opacity: 1, visible: true, blendMode: \\\"NORMAL\\\"}], x: 16, y: 52, width: 310, height: 100})\"],\"notify\":\"Please check and fix all potentialIssues before you start the next task\"}}"}]},"jsonrpc":"2.0","id":1}
-

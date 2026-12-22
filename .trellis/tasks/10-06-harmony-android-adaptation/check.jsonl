@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "服务端质量门与 Docker/TZ 现场记录：parity 对齐矩阵种子账本的依据"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "PWA 缓存禁区与构建校验：原生端 no-store 与离线语义的对照依据"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "服务端数据只缓存不重算：原生端 Repository 只呈现的对照依据"}

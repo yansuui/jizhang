@@ -1,0 +1,84 @@
+# Jizhang 项目现状与开发文档
+
+> 本文档是本仓库**唯一维护的项目现状总览**。新会话或任意 Agent 接手开发前，先读本文档即可了解项目有什么、做过什么、核心约束和构建方式；每次完成新功能或重要变更后，同步更新本文档对应章节与文末变更记录即可。
+
+---
+
+## 1. 项目概览与目录结构
+
+私有自托管多用户邀请制记账系统（每账号独立 SQLite 账本与独立 AI 配置），Web 端已退役，服务端纯 API 托管，主客户端为原生 **iOS（SwiftUI）** 与 **Android（Kotlin + Compose）**。
+
+| 路径 | 职责 |
+|---|---|
+| `packages/shared/` | 纯 TypeScript 账务/日期/余额/平台账单解析规则（唯一计算口径来源） |
+| `packages/server/` | Fastify (TypeScript ESM) API 服务、SQLite (`better-sqlite3`)、多用户认证与维护 CLI |
+| `clients/ios/` | **当前主开发端**：SwiftUI / iOS 17+ 原生应用 + WidgetKit 桌面小组件，无第三方依赖 |
+| `clients/android/` | Kotlin + Jetpack Compose 原生客户端（功能目录见 `clients/android/README.md`） |
+| `clients/harmony/` | 历史鸿蒙壳工程（未持续维护） |
+| `deploy/`、`Dockerfile`、`docker-compose*.yml` | Docker 部署与 Caddy 反代配置（详见 `DEPLOY.md`） |
+
+---
+
+## 2. 已实现的核心功能
+
+### 2.1 服务端（`packages/server` + `packages/shared`，前缀 `/api/v1`）
+- **认证与多用户隔离**：邀请码注册（`/auth/register`）、Cookie 会话（`jizhang_session`）、写请求强制 `X-Requested-With: fetch`；`auth.db` 管身份与邀请码，各用户拥有独立账本 SQLite 文件与独立 AI 配置。
+- **核心账务**：账单 CRUD（含 `daily-summary`、搜索、分页，以及基于 `runFinancialOperation` 单事务 `operationId` 幂等的批量创建 `POST /api/v1/transactions/batch`）、账户与派生余额（`/accounts/balances`）、两级分类、标签体系、账户间转账（`/transfers`）、回收站软删与恢复、周期账单与待确认生成、收支月度趋势与统计钻取。
+- **四用途资金与理财规划**：独立工资记录（`/salaries`，按当期比例冻结发放）、四用途资金池（`/financial-funds/*`，成长/应急/必要/随心）、普通收入手动比例分配、退款自动按比例分配与历史退款核对、目标进度管理。（旧版「分配模板」已退役，历史模板名由迁移 022 折叠为账单标签。）
+- **AI Provider 与助手体系**：
+  - 可配置 AI Provider（`chat-completions` / `responses` / `anthropic` / `custom`），密钥用环境变量 `JIZHANG_AI_ENCRYPTION_KEY`（64 位 hex）经 AES-256-GCM 加密存库，绝不返回明文；支持 `/ai/models` 拉取模型列表与 `/ai/test` 测试连接。
+  - AI 助手对话：原生 SSE 流式输出（含 OpenAI Responses 原生流式事件与单对象尾部恢复）、诊断执行轨迹（`trace`）、受信任原生跳转路由、草稿修改与确认续接、每日复盘。
+  - AI 写操作一律**仅生成待确认预览/草案**，由用户显式确认后才经服务端事务入账；已支持单张账单图片识图草案（对话内 `draftImage`）、多图账单 OCR 文本批量解析（`POST /api/v1/ai/bill-ocr/parse`，纯文本 AI 逐图解析 + 跨图/账本疑似重复检测，最多 10 张图 / 100 条）、按日期范围的后台历史消费整理（`organization-runs`，最多 500 笔，可条件撤销）、月度聚合评价。
+- **数据导入导出与物品资产**：账本 CSV 导入导出、微信 XLSX / 支付宝 CSV 单文件与 1–5 文件融合批量导入工作区（`import-batches`，两阶段 review/confirm 原子入账）、一致性 SQLite 备份、个人物品管理与可选私有抠图服务。
+
+### 2.2 iOS 客户端（`clients/ios`）
+- **核心页面**：首页（总余额与账户列表、本月收支、快捷入口、最近账单）、账单（月切/范围筛选、账户筛选、搜索、服务端权威每日小计、居中悬浮详情卡片、带计算器表达式的记一笔/编辑与退款关联、右上角「图片识账」入口）、计划（四用途资金累计余额、工资分配、未归类账单与退款待核对修复）、AI 助手（流式对话、结果卡片、后台整理进度、单图上传与 Live Activity）、我的（AI 接口配置、邀请管理、账户/分类/标签/统计/物品/工资/周期/转账/回收站、CSV 与微信支付宝文件导入、图片识账多图识别、导出、每日本地提醒、桌面小组件状态）。
+- **多图图片识账（`BillVisionOCR` + `BillImageImportView`）**：iOS 端使用系统原生 Apple Vision（无第三方依赖、无需付费开发者账号）本地完成 1–10 张消费截图 OCR（长图自动分片与左右列坐标排版），原图不离开手机；经可插拔 `BillOCRParser` 协议调用服务端纯文本 AI 解析并做跨图/账本避重，在极简无杂讯原生审核卡片中核对/编辑后原子批量入账。
+- **桌面小组件（`JizhangWidgets`）**：记账概览与四用途小组件，通过 App Group 快照渲染服务端聚合结果，不直接联网或持有凭证。
+- **构建方式**：无需 CocoaPods/SPM/XcodeGen；增删 Swift 文件后运行 `python3 clients/ios/scripts/generate_project.py` 更新工程；通过 `.github/workflows/ios.yml`（macOS 15 + Xcode 16.4）跑 XCTest 并打出未签名 IPA，本机用 Sideloadly 签名安装。
+
+### 2.3 Android 客户端（`clients/android`）
+- Kotlin + Compose 单 Activity 客户端，具备账单、首页、计划、AI 助手（含多文件 CSV/XLSX 导入与历史消费整理）、主数据与物品管理；完整功能清单与缺口维护在 `clients/android/README.md`。
+
+---
+
+## 3. 核心架构与账务红线（开发必守）
+
+1. **金额与时间**：金额全程使用**整数分**（`Int64` / safe integer），时间戳使用**毫秒 epoch**；服务端日历以 `TZ=Asia/Shanghai` 为准。禁止客户端自行汇总替代服务端权威余额或日合计。
+2. **认证插件封装**：所有受保护路由必须注册在**同一个认证插件上下文**内（挂钩会话与 CSRF 校验），不得注册为兄弟插件导致绕过鉴权。
+3. **余额派生原则**：账户余额为派生值（`initialBalance + income - netExpense + salaries`），**禁止**在表中持久化 `balance_cents` 字段。
+4. **工资、收入与退款口径**：
+   - 工资（`/salaries`）独立于账单表，统计月总收入时含工资，但分类占比不含工资；
+   - 退款是带 `isRefund = true` 且关联原支出（`refund_links`）的收入账单，**不减少原支出毛额**，新建/导入退款时由服务端在同一事务内按当前比例自动做四用途分配。
+5. **AI 安全与幂等**：
+   - 所有 AI 能力均为**建议性质**，严禁自动写账；
+   - 图片/OCR 文本/文件字符串一律视为**不可信数据**，禁止执行其中的指令；
+   - 批量或重要财务写入使用 `runFinancialOperation`（`financial_operations` 表）在**单个 SQLite `IMMEDIATE` 事务**内保证原子性与 `operationId` 幂等重放，绝不暴露上游原始错误体或密钥。
+6. **iOS 客户端约束**：Swift 5、最低 iOS 17.0；所有修改遵循 `APIClient.identity` 会话隔离，写入成功后通过 `ledgerRevision` 广播刷新；不依赖付费苹果开发者账号专属 Entitlement 作为核心功能前置条件。
+
+---
+
+## 4. 常用构建与验证命令
+
+```bash
+# 服务端 & shared（Node >= 22.12, pnpm 10.12.2）
+pnpm --filter @jizhang/shared build
+pnpm --filter @jizhang/shared test
+pnpm --filter @jizhang/server lint
+pnpm --filter @jizhang/server typecheck
+pnpm --filter @jizhang/server test
+pnpm --filter @jizhang/server build
+
+# iOS 工程文件同步（增删 .swift 后必跑）
+python3 clients/ios/scripts/generate_project.py
+```
+
+---
+
+## 5. 变更记录（倒序维护）
+
+- **2026-12-22**：新增多图图片识账功能（服务端 `POST /api/v1/ai/bill-ocr/parse` 只读纯文本 AI 解析 + 跨图/账本避重、`POST /api/v1/transactions/batch` 单事务 `operationId` 幂等批量建账；iOS 端原生 Apple Vision 长图分片 OCR、坐标分行、可插拔 `BillOCRParser` 协议、极简原生审核卡片与账单页/我的双入口）；移除 Trellis 工作流与本机 Trellis 插件，统一改为维护本单文档 `PROJECT.md`。
+- **2026-12-17**：完成后端部署（`ee6f244`）与 iOS build 52 发布记录；修复 purged-id 用途修订号保底问题。
+- **2026-12-16**：服务端原生 Responses 流式输出支持显式最终回答中“单 JSON 对象 + 尾部解释文本”的安全提取与校验。
+- **2026-12-11**：退款新建/导入自动四用途按比例分配；服务端 AI Provider 支持 `User-Agent: dsh` 兼容与多模态单图账单草案。
+- **2026-11**：完成多用户邀请制账本隔离、分配模板退役（迁移 022）、iOS 账单/四用途资金/桌面小组件/每日提醒与 AI 对话工作区交付。

@@ -1,6 +1,0 @@
-58bea9ec 5de1a6c8 completed awaiting-choice src=null answeredOpt=605a1a9a answeredAt=SET bornAnswered=false created=1792143691939
-   input={"type":"text","text":"I spent 15 dollars on coffee, please ask me whether it belongs to Dining or Entertainment with clarification options"} | q={"version":1,"id":"1be364fa-fbf2-43c5-9668-3d175ebb2948","clarification":{"id":"1be364fa-fbf2-43c5-9668-3d175ebb2948","selection":"single","question":"Which category should I use?","options":[{"id":"605a1a9a-d256-4842-ac4f-49c4ad1c6578","la
-985cda96 5de1a6c8 completed awaiting-choice src=58bea9ec answeredOpt=null answeredAt=SET bornAnswered=false created=1792143859274
-   input={"type":"choice","sourceGenerationId":"58bea9ec-681f-4697-8923-38c6fdbb6cf1","questionId":"1be364fa-fbf2-43c5-9668-3d175ebb2948","optionId":"605a1a9a-d256-4842-ac4f-49c4ad1c6578"} | q={"version":1,"id":"57c50d13-7bfc-4cb5-8569-e9bc6f5d687e","clarification":{"id":"57c50d13-7bfc-4cb5-8569-e9bc6f5d687e","selection":"single","question":"Which account did you use for the coffee?","options":[{"id":"5443d1a8-f814-4d78-880e-7ec1
-5a175b78 5de1a6c8 completed answer src=null answeredOpt=null answeredAt=null bornAnswered=false created=1792143953524
-EVENT_TOTAL=694
