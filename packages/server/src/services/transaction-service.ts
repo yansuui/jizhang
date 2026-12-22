@@ -69,6 +69,19 @@ export type {
   UpdateTransactionInput,
 } from './transaction-types.js';
 
+export const MAX_BATCH_CREATE_ITEMS = 100;
+
+export interface BatchCreateTransactionsInput {
+  readonly operationId?: unknown;
+  readonly items?: unknown;
+}
+
+export interface BatchCreateTransactionsResult {
+  readonly operationId: string;
+  readonly count: number;
+  readonly items: TransactionDto[];
+}
+
 /** Row shape of the `transactions` table. */
 interface TransactionRow {
   readonly id: string;
@@ -660,6 +673,72 @@ export class TransactionService {
       this.createInternal(input, id, this.now(), null, null),
     );
     return write();
+  }
+
+  /** Creates 1–100 transactions atomically under one idempotent operationId. */
+  createBatch(input: BatchCreateTransactionsInput): BatchCreateTransactionsResult {
+    const operationId = requireOperationId(input.operationId);
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      throw new ValidationError('批量记账至少需要 1 条记录。');
+    }
+    if (input.items.length > MAX_BATCH_CREATE_ITEMS) {
+      throw new ValidationError(`单次批量记账最多支持 ${MAX_BATCH_CREATE_ITEMS} 条记录。`);
+    }
+
+    const rawItems: CreateTransactionInput[] = input.items.map((entry, idx) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new ValidationError(`第 ${idx + 1} 条账单格式无效。`);
+      }
+      const record = entry as Record<string, unknown>;
+      if (record['operationId'] !== undefined) {
+        throw new ValidationError(`第 ${idx + 1} 条账单不能单独携带 operationId。`);
+      }
+      return record as CreateTransactionInput;
+    });
+
+    const nowMs = this.now();
+    const actorId = this.resolveActorId();
+    const canonicalPayload = {
+      items: rawItems.map((item) => this.createReplayPayload(item, undefined)),
+    };
+
+    const result = runFinancialOperation<BatchCreateTransactionsResult>(
+      this.db,
+      {
+        operationId,
+        actorId,
+        method: 'POST',
+        resource: '/api/v1/transactions/batch',
+        canonicalPayload,
+        now: nowMs,
+      },
+      () => {
+        const created: TransactionDto[] = [];
+        for (let i = 0; i < rawItems.length; i += 1) {
+          try {
+            created.push(this.createInternal(rawItems[i]!, undefined, nowMs, operationId, actorId));
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : '字段无效。';
+            if (error instanceof ValidationError) {
+              throw new ValidationError(`第 ${i + 1} 条账单无效：${detail}`);
+            }
+            if (error instanceof FinancialInvalidError) {
+              throw new FinancialInvalidError(`第 ${i + 1} 条账单无效：${detail}`);
+            }
+            throw error;
+          }
+        }
+        return {
+          statusCode: 201,
+          response: {
+            operationId,
+            count: created.length,
+            items: created,
+          },
+        };
+      },
+    );
+    return result.response;
   }
 
   /** The ledger insert + purpose override, always inside one caller transaction. */

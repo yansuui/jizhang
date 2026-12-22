@@ -147,7 +147,12 @@ struct LedgerTransactionPage: Decodable {
     @State private var query: LedgerBillQuery
     @StateObject private var store: LedgerBillsStore
     @State private var selectedBill: LedgerBillSelection?
-    @State private var showingDates = false
+    @State private var activeSheet: BillsSheet?
+
+    private enum BillsSheet: String, Identifiable {
+        case dates, billOCR
+        var id: String { rawValue }
+    }
 
     /// 默认进入「本月」；显式传入查询（账户/分类/标签入口）保留其自己的日期范围。
     init(api: APIClient, initialQuery: LedgerBillQuery = LedgerBillDates.monthQuery(containing: Date()), store: LedgerBillsStore? = nil) {
@@ -164,10 +169,25 @@ struct LedgerTransactionPage: Decodable {
     var body: some View {
         list
         .navigationTitle("账单")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { activeSheet = .billOCR } label: {
+                    Image(systemName: "doc.text.viewfinder")
+                }
+                .accessibilityLabel("图片识账")
+            }
+        }
         .searchable(text: $query.text, prompt: "搜索备注、分类或标签")
         .ledgerBillDetail(api: api, selection: $selectedBill, metadata: store.metadata)
-        .sheet(isPresented: $showingDates) {
-            LedgerBillDateFilter(query: $query)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .dates:
+                LedgerBillDateFilter(query: $query)
+            case .billOCR:
+                NavigationStack {
+                    BillImageImportView(api: api, isModal: true)
+                }
+            }
         }
         .task(id: LedgerBillsReadKey(query: query, revision: api.ledgerRevision)) {
             store.prepare(query: query)
@@ -301,7 +321,7 @@ struct LedgerTransactionPage: Decodable {
             Button("上月") {
                 if let date = LedgerBillDates.calendar.date(byAdding: .month, value: -1, to: Date()) { selectMonth(date) }
             }
-            Button("选择月份或日期范围…") { showingDates = true }
+            Button("选择月份或日期范围…") { activeSheet = .dates }
         } label: {
             filterLabel(LedgerBillDates.title(query: query), symbol: "calendar")
         }

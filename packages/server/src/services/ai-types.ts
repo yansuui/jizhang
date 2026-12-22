@@ -96,9 +96,63 @@ export interface AiPromptContext {
   readonly today: string;
   readonly responseSchema: Record<string, unknown>;
   /** Optional feature discriminator; omitted means the original transaction-draft prompt. */
-  readonly feature?: 'transaction-draft' | 'monthly-evaluation' | 'organization' | 'spending-organization' | 'assistant' | 'bill-import';
+  readonly feature?:
+    | 'transaction-draft'
+    | 'monthly-evaluation'
+    | 'organization'
+    | 'spending-organization'
+    | 'assistant'
+    | 'bill-import'
+    | 'bill-ocr';
   /** Feature-scoped server facts; spending organization may include bounded untrusted bill summaries. */
   readonly facts?: Record<string, unknown>;
+}
+
+export type AiBillOcrSourceHint = 'wechat' | 'alipay' | 'bank' | 'auto';
+
+export interface AiBillOcrLedgerDuplicate {
+  readonly id: string;
+  readonly date: number;
+  readonly amountCents: number;
+  readonly accountName: string;
+  readonly categoryName: string;
+  readonly note: string;
+}
+
+export interface AiBillOcrBatchDuplicate {
+  readonly matchedCandidateId: string;
+  readonly matchedImageIndex: number;
+}
+
+export interface AiBillOcrCandidate {
+  readonly candidateId: string;
+  readonly imageIndex: number;
+  readonly type: 0 | 1 | null;
+  readonly amountCents: number | null;
+  readonly date: number | null;
+  readonly categoryId: string | null;
+  readonly accountId: string | null;
+  readonly note: string;
+  readonly tags: string[];
+  readonly isRefundCandidate: boolean;
+  readonly missing: Array<'amount' | 'type' | 'category' | 'account' | 'date'>;
+  readonly duplicateInBatch: AiBillOcrBatchDuplicate | null;
+  readonly ledgerDuplicates: AiBillOcrLedgerDuplicate[];
+  readonly defaultSelected: boolean;
+}
+
+export interface AiBillOcrImageResult {
+  readonly imageIndex: number;
+  readonly status: 'ok' | 'failed';
+  readonly extractedCount: number;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+}
+
+export interface AiBillOcrParseResult {
+  readonly items: AiBillOcrCandidate[];
+  readonly imageResults: AiBillOcrImageResult[];
+  readonly totalExtracted: number;
 }
 
 export interface AiMonthlyPeriod {

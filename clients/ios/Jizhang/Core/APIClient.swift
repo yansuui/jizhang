@@ -16,8 +16,9 @@ enum APIRequestBuilder {
         guard ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].contains(verb) else {
             throw APIError.invalidPath
         }
+        let timeout: TimeInterval = path == "/auth/logout" ? 15 : (path == "/ai/bill-ocr/parse" ? 185 : 90)
         var request = URLRequest(url: destination, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: path == "/auth/logout" ? 15 : 90)
+                                 timeoutInterval: timeout)
         request.httpMethod = verb
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")

@@ -71,6 +71,9 @@ import Combine
                 NavigationLink {
                     NativeBatchImportView(api: api, conversationID: nil, batchID: nil)
                 } label: { menuRow("微信 / 支付宝文件", subtitle: "多文件融合与审核", symbol: "doc.on.doc") }
+                NavigationLink {
+                    BillImageImportView(api: api)
+                } label: { menuRow("图片识账", subtitle: "微信 / 支付宝 / 银行卡多图识别", symbol: "doc.text.viewfinder") }
                 NavigationLink { NativeExportView(api: api) } label: { menuRow("导出 CSV", symbol: "square.and.arrow.up") }
                 NavigationLink { NativeBackupView(api: api) } label: { menuRow("备份", symbol: "externaldrive") }
             } header: { Text("数据管理") } footer: {

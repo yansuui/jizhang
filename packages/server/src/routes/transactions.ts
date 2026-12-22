@@ -176,6 +176,19 @@ export async function registerTransactionRoutes(
     },
   );
 
+  app.post(
+    '/api/v1/transactions/batch',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { service } = getServices(request);
+      const body =
+        typeof request.body === 'object' && request.body !== null && !Array.isArray(request.body)
+          ? (request.body as Record<string, unknown>)
+          : {};
+      const created = service.createBatch(body);
+      return reply.status(201).send(created);
+    },
+  );
+
   app.patch(
     '/api/v1/transactions/:id',
     async (request: FastifyRequest, reply: FastifyReply) => {

@@ -1,0 +1,509 @@
+import Database from 'better-sqlite3';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { dayStart } from '@jizhang/shared';
+import { buildApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
+import { closeDatabase, initializeDatabase, type Db } from '../src/db/index.js';
+import { SESSION_COOKIE } from '../src/plugins/auth.js';
+import { AuthService } from '../src/services/auth-service.js';
+
+const USERNAME = 'quiz';
+const PASSWORD = 'correct horse battery staple';
+const CSRF = { 'x-requested-with': 'fetch' } as const;
+const NOW = dayStart(2026, 11, 22) + 12 * 3_600_000;
+const ENCRYPTION_KEY = 'ab'.repeat(32);
+const API_KEY = 'sk-test-bill-ocr-secret-000000000000';
+
+let db: Db;
+let app: FastifyInstance;
+let cookie: string;
+let fetchCalls: Array<{ url: string; body: unknown }> = [];
+let fetchResponder: (callIndex: number, body: unknown) => Response | Promise<Response>;
+
+function authed() {
+  return { ...CSRF, Cookie: `${SESSION_COOKIE}=${cookie}` };
+}
+
+function chatJson(payload: unknown): Response {
+  return new Response(
+    JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+}
+
+async function configureProvider(mode: 'chat-completions' | 'responses' | 'anthropic' = 'chat-completions') {
+  const urlMap = {
+    'chat-completions': 'https://api.example.com/v1/chat/completions',
+    responses: 'https://api.example.com/v1/responses',
+    anthropic: 'https://api.example.com/v1/messages',
+  } as const;
+  const put = await app.inject({
+    method: 'PUT',
+    url: '/api/v1/ai/config',
+    headers: authed(),
+    payload: {
+      enabled: true,
+      mode,
+      url: urlMap[mode],
+      model: 'test-text-model',
+      timeoutMs: 15_000,
+      secret: API_KEY,
+    },
+  });
+  expect(put.statusCode).toBe(200);
+}
+
+beforeEach(async () => {
+  fetchCalls = [];
+  fetchResponder = () => chatJson({ items: [] });
+  db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  initializeDatabase(db, null);
+
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    JIZHANG_USERNAME: USERNAME,
+    JIZHANG_PASSWORD_HASH: 'unused',
+    JIZHANG_AI_ENCRYPTION_KEY: ENCRYPTION_KEY,
+    DATA_DIR: './data',
+  });
+  const auth = new AuthService(db, { sessionTtlDays: config.sessionTtlDays, now: () => NOW });
+  await auth.setPassword(USERNAME, PASSWORD);
+
+  app = buildApp({
+    db,
+    config,
+    now: () => NOW,
+    fetchImpl: async (input, init) => {
+      const idx = fetchCalls.length;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      fetchCalls.push({ url: String(input), body });
+      return fetchResponder(idx, body);
+    },
+  });
+  const login = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    headers: CSRF,
+    payload: { username: USERNAME, password: PASSWORD },
+  });
+  expect(login.statusCode).toBe(200);
+  const setCookie = login.headers['set-cookie'];
+  const header = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+  cookie = new RegExp(`${SESSION_COOKIE}=([^;]+)`).exec(header ?? '')?.[1] ?? '';
+});
+
+afterEach(async () => {
+  if (app !== undefined) await app.close();
+  if (db !== undefined) closeDatabase(db);
+});
+
+describe('POST /api/v1/ai/bill-ocr/parse', () => {
+  it('enforces auth, CSRF, and input bounds before calling provider', async () => {
+    await configureProvider();
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/ai/bill-ocr/parse',
+          headers: CSRF,
+          payload: { images: [{ index: 0, ocrText: 'a' }] },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/ai/bill-ocr/parse',
+          headers: { Cookie: `${SESSION_COOKIE}=${cookie}` },
+          payload: { images: [{ index: 0, ocrText: 'a' }] },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    for (const badPayload of [
+      { images: [] },
+      { images: Array.from({ length: 11 }, (_, i) => ({ index: i, ocrText: 'line' })) },
+      { images: [{ index: 0, ocrText: '   ' }] },
+      { images: [{ index: 0, ocrText: 'a' }, { index: 0, ocrText: 'b' }] },
+      { images: [{ index: 0, ocrText: 'a', sourceHint: 'unknown' }] },
+      { images: [{ index: 0, ocrText: 'a' }], timeZone: 'Invalid/Zone_Name' },
+    ]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/ai/bill-ocr/parse',
+        headers: authed(),
+        payload: badPayload,
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('AI_INPUT_INVALID');
+    }
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it('extracts multi-image bills, flags cross-image overlap, ledger duplicates, refunds, and missing non-leaf/deleted ids without writing ledger', async () => {
+    await configureProvider('chat-completions');
+
+    const dec19 = dayStart(2026, 11, 19);
+    const dec20 = dayStart(2026, 11, 20);
+    db.prepare(
+      `INSERT INTO transactions (id, type, amount_cents, category_id, account_id, date, note, tags_json, is_refund, deleted, updated_at)
+       VALUES ('tx-existing-1', 0, 4200, 'builtin-expense-transport', 'builtin-default-account', ?, '滴滴出行', '[]', 0, 0, ?)`,
+    ).run(dec19, NOW);
+
+    db.prepare(
+      `INSERT INTO categories (id, name, type, icon, color, sort_order, is_builtin, parent_id, deleted, updated_at)
+       VALUES ('cat-parent', '测试父类', 0, 'tag', '#000000', 99, 0, NULL, 0, ?)`,
+    ).run(NOW);
+    db.prepare(
+      `INSERT INTO categories (id, name, type, icon, color, sort_order, is_builtin, parent_id, deleted, updated_at)
+       VALUES ('cat-child', '测试子类', 0, 'tag', '#000000', 100, 0, 'cat-parent', 0, ?)`,
+    ).run(NOW);
+
+    fetchResponder = (callIndex) => {
+      if (callIndex === 0) {
+        return chatJson({
+          items: [
+            {
+              type: 'expense',
+              amountYuan: '19.90',
+              date: '2026-12-20',
+              note: '瑞幸咖啡（万象城店）',
+              categoryId: 'builtin-expense-food',
+              accountId: 'builtin-default-account',
+              tags: ['咖啡'],
+              isRefundCandidate: false,
+              missing: [],
+            },
+            {
+              type: 'expense',
+              amountYuan: 42,
+              date: '2026-12-19',
+              note: '滴滴出行',
+              categoryId: 'builtin-expense-transport',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: false,
+              missing: [],
+            },
+            {
+              type: 'income',
+              amountYuan: '89.00',
+              date: '2026-12-18',
+              note: '淘宝退款',
+              categoryId: 'builtin-income-refund',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: true,
+              missing: [],
+            },
+          ],
+        });
+      }
+      return chatJson({
+        items: [
+          {
+            type: 'expense',
+            amountYuan: '19.90',
+            date: '2026-12-20',
+            note: '瑞幸咖啡 万象城店',
+            categoryId: 'builtin-expense-food',
+            accountId: 'builtin-default-account',
+            tags: [],
+            isRefundCandidate: false,
+            missing: [],
+          },
+          {
+            type: 'expense',
+            amountYuan: '25.00',
+            date: '2026-02-30',
+            note: '未知店铺',
+            categoryId: 'cat-parent',
+            accountId: 'deleted-acc',
+            tags: [],
+            isRefundCandidate: false,
+            missing: [],
+          },
+        ],
+      });
+    };
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: {
+        images: [
+          { index: 0, ocrText: '瑞幸咖啡（万象城店） 12-20 | -19.90\n滴滴出行 12-19 | -42.00', sourceHint: 'wechat' },
+          { index: 1, ocrText: '瑞幸咖啡 万象城店 12-20 | -19.90\n未知店铺 | -25.00', sourceHint: 'wechat' },
+        ],
+        timeZone: 'Asia/Shanghai',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(fetchCalls).toHaveLength(2);
+    expect(body.totalExtracted).toBe(5);
+    expect(body.imageResults).toEqual([
+      { imageIndex: 0, status: 'ok', extractedCount: 3, errorCode: null, errorMessage: null },
+      { imageIndex: 1, status: 'ok', extractedCount: 2, errorCode: null, errorMessage: null },
+    ]);
+
+    expect(body.items[0]).toMatchObject({
+      candidateId: 'img0-0',
+      imageIndex: 0,
+      type: 0,
+      amountCents: 1990,
+      date: dec20,
+      categoryId: 'builtin-expense-food',
+      accountId: 'builtin-default-account',
+      isRefundCandidate: false,
+      missing: [],
+      duplicateInBatch: null,
+      ledgerDuplicates: [],
+      defaultSelected: true,
+    });
+
+    expect(body.items[1].defaultSelected).toBe(false);
+    expect(body.items[1].ledgerDuplicates).toHaveLength(1);
+    expect(body.items[1].ledgerDuplicates[0]).toMatchObject({
+      id: 'tx-existing-1',
+      amountCents: 4200,
+      note: '滴滴出行',
+    });
+
+    expect(body.items[2].isRefundCandidate).toBe(true);
+    expect(body.items[2].defaultSelected).toBe(false);
+
+    expect(body.items[3].duplicateInBatch).toEqual({
+      matchedCandidateId: 'img0-0',
+      matchedImageIndex: 0,
+    });
+    expect(body.items[3].defaultSelected).toBe(false);
+
+    expect(body.items[4].categoryId).toBeNull();
+    expect(body.items[4].accountId).toBeNull();
+    expect(body.items[4].date).toBeNull();
+    expect(body.items[4].missing).toEqual(expect.arrayContaining(['category', 'account', 'date']));
+    expect(body.items[4].defaultSelected).toBe(false);
+
+    const txCount = (db.prepare('SELECT COUNT(*) AS n FROM transactions').get() as { n: number }).n;
+    expect(txCount).toBe(1);
+  });
+
+  it('rejects total extracted items over 100 without truncating', async () => {
+    await configureProvider();
+    fetchResponder = () =>
+      chatJson({
+        items: Array.from({ length: 101 }, (_, i) => ({
+          type: 'expense',
+          amountYuan: '10.00',
+          date: '2026-12-20',
+          note: `消费${i}`,
+          categoryId: 'builtin-expense-food',
+          accountId: 'builtin-default-account',
+          tags: [],
+          isRefundCandidate: false,
+          missing: [],
+        })),
+      });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: { images: [{ index: 0, ocrText: '很多记录' }] },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('AI_INPUT_INVALID');
+  });
+
+  it('reports partial image failure while preserving succeeded images, and throws when all images fail', async () => {
+    await configureProvider();
+    fetchResponder = (idx) => {
+      if (idx === 0) {
+        return chatJson({
+          items: [
+            {
+              type: 'expense',
+              amountYuan: '15.00',
+              date: '2026-12-20',
+              note: '早餐',
+              categoryId: 'builtin-expense-food',
+              accountId: 'builtin-default-account',
+              tags: [],
+              isRefundCandidate: false,
+              missing: [],
+            },
+          ],
+        });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'not valid json {{{' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const partial = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: {
+        images: [
+          { index: 0, ocrText: '早餐 -15.00' },
+          { index: 1, ocrText: '乱码' },
+        ],
+      },
+    });
+    expect(partial.statusCode).toBe(200);
+    const partialBody = partial.json();
+    expect(partialBody.items).toHaveLength(1);
+    expect(partialBody.imageResults[1]).toMatchObject({
+      imageIndex: 1,
+      status: 'failed',
+      extractedCount: 0,
+      errorCode: 'AI_RESPONSE_INVALID',
+    });
+
+    fetchResponder = () => new Response('upstream failure', { status: 502 });
+    const allFailed = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: { images: [{ index: 0, ocrText: '早餐 -15.00' }] },
+    });
+    expect(allFailed.statusCode).toBe(502);
+    expect(allFailed.json().error.code).toBe('AI_PROVIDER_ERROR');
+  });
+
+  it('supports responses and anthropic pure-text modes', async () => {
+    await configureProvider('responses');
+    fetchResponder = () =>
+      new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            items: [
+              {
+                type: 'expense',
+                amountYuan: '22.50',
+                date: '2026-12-20',
+                note: '麦当劳',
+                categoryId: 'builtin-expense-food',
+                accountId: 'builtin-default-account',
+                tags: [],
+                isRefundCandidate: false,
+                missing: [],
+              },
+            ],
+          }),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const r1 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: { images: [{ index: 0, ocrText: '麦当劳 -22.50', sourceHint: 'alipay' }] },
+    });
+    expect(r1.statusCode).toBe(200);
+    expect(r1.json().items[0].amountCents).toBe(2250);
+
+    await configureProvider('anthropic');
+    fetchResponder = () =>
+      new Response(
+        JSON.stringify({
+          stop_reason: 'end_turn',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                items: [
+                  {
+                    type: 'expense',
+                    amountYuan: '88.00',
+                    date: '2026-12-20',
+                    note: '超市购物',
+                    categoryId: 'builtin-expense-food',
+                    accountId: 'builtin-default-account',
+                    tags: [],
+                    isRefundCandidate: false,
+                    missing: [],
+                  },
+                ],
+              }),
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const r2 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: { images: [{ index: 0, ocrText: '超市购物 -88.00', sourceHint: 'bank' }] },
+    });
+    expect(r2.statusCode).toBe(200);
+    expect(r2.json().items[0].amountCents).toBe(8800);
+  });
+
+  it('matches same-day ledger duplicates with non-midnight timestamps and clears category on null type or unsafe amount', async () => {
+    await configureProvider('chat-completions');
+    const dec19WithTime = dayStart(2026, 11, 19) + 18 * 3_600_000 + 40 * 60_000;
+    db.prepare(
+      `INSERT INTO transactions (id, type, amount_cents, category_id, account_id, date, note, tags_json, is_refund, deleted, updated_at)
+       VALUES ('tx-non-midnight', 0, 5600, 'builtin-expense-food', 'builtin-default-account', ?, '晚餐', '[]', 0, 0, ?)`,
+    ).run(dec19WithTime, NOW);
+
+    fetchResponder = () =>
+      chatJson({
+        items: [
+          {
+            type: 'expense',
+            amountYuan: '56.00',
+            date: '2026-12-19',
+            note: '晚餐',
+            categoryId: 'builtin-expense-food',
+            accountId: 'builtin-default-account',
+            tags: [],
+            isRefundCandidate: false,
+            missing: [],
+          },
+          {
+            type: null,
+            amountYuan: '1e18',
+            date: '2026-12-19',
+            note: '异常记录',
+            categoryId: 'builtin-income-refund',
+            accountId: 'builtin-default-account',
+            tags: [],
+            isRefundCandidate: false,
+            missing: [],
+          },
+        ],
+      });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: { images: [{ index: 0, ocrText: '晚餐 -56.00' }] },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+
+    expect(body.items[0].ledgerDuplicates).toHaveLength(1);
+    expect(body.items[0].ledgerDuplicates[0].id).toBe('tx-non-midnight');
+    expect(body.items[0].defaultSelected).toBe(false);
+
+    expect(body.items[1].type).toBeNull();
+    expect(body.items[1].categoryId).toBeNull();
+    expect(body.items[1].amountCents).toBeNull();
+    expect(body.items[1].missing).toEqual(expect.arrayContaining(['type', 'category', 'amount']));
+  });
+});

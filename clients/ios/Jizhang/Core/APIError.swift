@@ -44,6 +44,7 @@ struct APIError: Error, LocalizedError, Equatable {
         case "ASSISTANT_CHOICE_STALE": message = "这条追问已更新，请刷新对话后重新选择。"
         case "ASSISTANT_REPLAY_UNAVAILABLE": message = "需要重新核对这条回复的当前状态。"
         case "ASSISTANT_NOT_FOUND", "NOT_FOUND": message = "内容不存在，或服务器暂不支持此功能。"
+        case "FINANCIAL_OPERATION_MISMATCH": message = "本次提交编号已用于其他内容，请返回检查列表后再提交。"
         case "VALIDATION", "AI_INPUT_INVALID", "ASSISTANT_GENERATION_INVALID": message = "提交的内容不符合要求，请检查后重试。"
         default:
             switch status {

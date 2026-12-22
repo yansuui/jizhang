@@ -25,6 +25,7 @@ import type { AiProviderConfigInput } from '../services/ai-types.js';
 import { AiSpendingOperationNotFoundError, AiSpendingRunNotFoundError } from '../services/ai-types.js';
 import { MonthlyEvaluationService } from '../services/monthly-evaluation-service.js';
 import { AiTransactionService } from '../services/ai-transaction-service.js';
+import { AiBillOcrService } from '../services/ai-bill-ocr-service.js';
 import { AiOrganizationService } from '../services/ai-organization-service.js';
 import { AiSpendingOrganizationService } from '../services/ai-spending-organization-service.js';
 
@@ -55,6 +56,7 @@ export async function registerAiRoutes(
     });
     const provider = new AiProviderService(options.fetchImpl);
     const transactions = new AiTransactionService(options.db, config, provider, options.now);
+    const billOcr = new AiBillOcrService(options.db, config, provider, options.now);
     const monthly = new MonthlyEvaluationService(options.db, config, provider, options.now);
     const organization = new AiOrganizationService(options.db, config, provider, {
       now: options.now,
@@ -66,7 +68,7 @@ export async function registerAiRoutes(
     lifecycle.onClose(async () => { await spendingOrganization.close(); });
     lifecycle.whileBusy(() => spendingOrganization.hasActiveWork);
 
-    return { config, provider, transactions, monthly, organization, spendingOrganization, options };
+    return { config, provider, transactions, billOcr, monthly, organization, spendingOrganization, options };
   });
 
   app.get('/api/v1/ai/config', async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -97,6 +99,14 @@ export async function registerAiRoutes(
       const { transactions } = getServices(request);
       const body = bodyRecord(request);
       return reply.send(await transactions.draft(body['input']));
+    },
+  );
+
+  app.post(
+    '/api/v1/ai/bill-ocr/parse',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { billOcr } = getServices(request);
+      return reply.send(await billOcr.parse(bodyRecord(request)));
     },
   );
 
