@@ -28,6 +28,15 @@ enum LedgerFormat {
         return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
     }
 
+    static func timeOnly(_ milliseconds: Int64) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
+    }
+
     static func dayKey(_ milliseconds: Int64) -> String {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)

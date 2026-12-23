@@ -8,9 +8,12 @@ struct RegistrationView: View {
     @State private var draft = RegistrationDraft()
     @State private var showsPassword = false
     @FocusState private var focusedField: Field?
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     private enum Field: Hashable { case invitation, username, password, confirmation }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         NavigationStack {
             Form {
                 Section {
@@ -70,6 +73,8 @@ struct RegistrationView: View {
                     Text("如果注册后网络中断，可返回登录页使用刚设置的账号和密码登录。")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("邀请码注册")
             .navigationBarTitleDisplayMode(.inline)

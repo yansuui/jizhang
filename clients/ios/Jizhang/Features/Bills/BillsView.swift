@@ -150,6 +150,9 @@ struct LedgerTransactionPage: Decodable {
     @State private var activeSheet: BillsSheet?
     private let onRecord: (() -> Void)?
 
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     private enum BillsSheet: String, Identifiable {
         case dates, billOCR
         var id: String { rawValue }
@@ -174,7 +177,7 @@ struct LedgerTransactionPage: Decodable {
     }
 
     var body: some View {
-        list
+        billScroll
         .navigationTitle("账单")
         .toolbar {
             if let onRecord {
@@ -226,89 +229,160 @@ struct LedgerTransactionPage: Decodable {
         .accessibilityLabel("图片识账")
     }
 
-    private var list: some View {
-        List {
-            Section {
-                filterControls
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            }
-            if store.loading && !store.hasLoaded {
-                LedgerLoadingView(title: "正在读取账单…").listRowBackground(Color.clear)
-            }
-            if let error = store.error {
-                LedgerErrorView(message: error, showingPrevious: !store.items.isEmpty) {
-                    Task { await store.reload(api: api, query: query) }
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-            }
-            if store.hasLoaded && store.items.isEmpty && !store.loading {
-                LedgerEmptyView(title: "没有找到相关账单", message: "可以更换关键词或筛选条件。", symbol: "doc.text.magnifyingglass")
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(grouped, id: \.0) { day, transactions in
-                Section {
-                    LedgerDaySummaryHeader(day: day, summary: store.summaries[day],
-                                           summaryAvailable: store.summaryRequested)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 10, trailing: 0))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                    ForEach(transactions) { transaction in
-                        Button { selectBill(transaction.id) } label: {
-                            LedgerTransactionRow(transaction: transaction, metadata: store.metadata)
-                        }.buttonStyle(.plain)
+    private var billScroll: some View {
+        let palette = preset.palette(for: colorScheme)
+        return ScrollView {
+            VStack(spacing: 0) {
+                AtmosphericHeaderBackdrop(height: 112)
+
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    filterControls(palette: palette)
+
+                    if store.loading && !store.hasLoaded {
+                        LedgerCard { LedgerLoadingView(title: "正在读取账单…") }
+                    }
+                    if let error = store.error {
+                        LedgerErrorView(message: error, showingPrevious: !store.items.isEmpty) {
+                            Task { await store.reload(api: api, query: query) }
+                        }
+                    }
+                    if store.hasLoaded && store.items.isEmpty && !store.loading {
+                        LedgerCard {
+                            LedgerEmptyView(title: "没有找到相关账单", message: "可以更换关键词或筛选条件。", symbol: "doc.text.magnifyingglass")
+                        }
+                    }
+
+                    ForEach(Array(grouped.enumerated()), id: \.element.0) { groupIndex, group in
+                        let day = group.0
+                        let transactions = group.1
+                        dayCard(day: day, transactions: transactions, palette: palette)
+                            .staggeredAppear(index: min(groupIndex, 6))
+                    }
+
+                    if store.hasLoaded && !store.items.isEmpty {
+                        VStack(spacing: 10) {
+                            if store.items.count < store.total {
+                                Button {
+                                    Task { await store.next(api: api) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if store.loadingMore {
+                                            ProgressView().controlSize(.small)
+                                        }
+                                        Text(store.loadingMore ? "加载中…" : "加载更多账单")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(palette.cardSurface, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.75))
+                                }
+                                .buttonStyle(SpringCardButtonStyle(scale: 0.97))
+                                .disabled(store.loading || store.loadingMore)
+                            }
+                            Text("已显示 \(store.items.count) / \(store.total) 笔")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .padding(.top, 4)
                     }
                 }
-            }
-            if store.hasLoaded && !store.items.isEmpty {
-                Section {
-                    if store.items.count < store.total {
-                        Button {
-                            Task { await store.next(api: api) }
-                        } label: {
-                            HStack {
-                                Spacer()
-                                if store.loadingMore { ProgressView() } else { Text("加载更多") }
-                                Spacer()
-                            }
-                        }.disabled(store.loading || store.loadingMore)
-                    }
-                    Text("已显示 \(store.items.count) / \(store.total) 笔")
-                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                }.listRowBackground(Color.clear)
+                .padding(.horizontal, 18)
+                .padding(.top, -52)
+                .padding(.bottom, 28)
+                .zIndex(1)
             }
         }
-        .listStyle(.insetGrouped)
+        .background(palette.canvas)
+        .jizhangSoftScrollEdge()
     }
 
-    private var filterControls: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Picker("收支类型", selection: Binding(get: { query.type ?? -1 }, set: { query.type = $0 == -1 ? nil : $0 })) {
-                Text("全部").tag(-1)
-                Text("支出").tag(0)
-                Text("收入").tag(1)
-            }.pickerStyle(.segmented)
+    private func dayCard(day: String, transactions: [LedgerTransaction], palette: AppThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            LedgerDaySummaryHeader(day: day, summary: store.summaries[day],
+                                   summaryAvailable: store.summaryRequested)
+            Divider().padding(.horizontal, 16).opacity(0.55)
+            VStack(spacing: 0) {
+                ForEach(transactions) { transaction in
+                    Button { selectBill(transaction.id) } label: {
+                        LedgerTransactionRow(transaction: transaction, metadata: store.metadata)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(SpringCardButtonStyle(scale: 0.985))
+                    if transaction.id != transactions.last?.id {
+                        Divider().padding(.leading, 70).padding(.trailing, 16).opacity(0.55)
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+        )
+        .shadow(color: Color.black.opacity(palette.isDark ? 0.22 : 0.04), radius: 14, y: 6)
+    }
+
+    private func filterControls(palette: AppThemePalette) -> some View {
+        let typeBinding = Binding<Int>(
+            get: { query.type ?? -1 },
+            set: { query.type = $0 == -1 ? nil : $0 }
+        )
+        return VStack(alignment: .leading, spacing: 14) {
+            SlidingFilterBar(
+                options: [
+                    SlidingFilterOption(value: -1, title: "全部"),
+                    SlidingFilterOption(value: 0, title: "支出"),
+                    SlidingFilterOption(value: 1, title: "收入")
+                ],
+                selection: typeBinding,
+                style: .blackPill,
+                scrollable: false
+            )
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
-                    accountFilter.fixedSize(horizontal: true, vertical: false)
-                    dateFilter.fixedSize(horizontal: true, vertical: false)
+                    accountFilter(palette: palette).fixedSize(horizontal: true, vertical: false)
+                    dateFilter(palette: palette).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
                 }
-                VStack(alignment: .leading, spacing: 10) { accountFilter; dateFilter }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 10) {
+                    accountFilter(palette: palette)
+                    dateFilter(palette: palette)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             if query.categoryId != nil || query.tag != nil {
-                HStack {
-                    VStack(alignment: .leading) {
-                        if let id = query.categoryId { Text("分类：" + store.metadata.categoryName(id)) }
-                        if let tag = query.tag { Text("标签：" + tag) }
-                    }.font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if let id = query.categoryId {
+                        StatusBadgePill(title: "分类：" + store.metadata.categoryName(id), color: palette.accent)
+                    }
+                    if let tag = query.tag {
+                        StatusBadgePill(title: "#" + tag, color: palette.chartPalette[2])
+                    }
                     Spacer()
-                    Button("清除分类/标签") { query.categoryId = nil; query.tag = nil }.font(.caption)
+                    Button("清除") {
+                        withAnimation(AppMotion.snappy) {
+                            query.categoryId = nil
+                            query.tag = nil
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
                 }
             }
             dailySummaryStatus
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+        )
+        .shadow(color: Color.black.opacity(palette.isDark ? 0.24 : 0.05), radius: 14, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bill-filters")
     }
@@ -328,20 +402,20 @@ struct LedgerTransactionPage: Decodable {
         }
     }
 
-    private var accountFilter: some View {
+    private func accountFilter(palette: AppThemePalette) -> some View {
         Menu {
             Button("全部账户") { query.accountId = nil }
             ForEach(store.metadata.accounts) { account in
                 Button(account.name) { query.accountId = account.id }
             }
         } label: {
-            filterLabel(query.accountId.map { store.metadata.accountName($0) } ?? "全部账户", symbol: "creditcard")
+            filterLabel(query.accountId.map { store.metadata.accountName($0) } ?? "全部账户", symbol: "creditcard", palette: palette)
         }
         .accessibilityLabel("切换账户")
         .accessibilityValue(query.accountId.map { store.metadata.accountName($0) } ?? "全部账户")
     }
 
-    private var dateFilter: some View {
+    private func dateFilter(palette: AppThemePalette) -> some View {
         Menu {
             Button("全部日期") { query.from = nil; query.to = nil }
             Button("本月") { selectMonth(Date()) }
@@ -350,22 +424,22 @@ struct LedgerTransactionPage: Decodable {
             }
             Button("选择月份或日期范围…") { activeSheet = .dates }
         } label: {
-            filterLabel(LedgerBillDates.title(query: query), symbol: "calendar")
+            filterLabel(LedgerBillDates.title(query: query), symbol: "calendar", palette: palette)
         }
         .accessibilityLabel("筛选日期")
         .accessibilityValue(LedgerBillDates.title(query: query))
     }
 
-    private func filterLabel(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: symbol).font(.subheadline)
-            Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
-            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+    private func filterLabel(_ title: String, symbol: String, palette: AppThemePalette) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(palette.accent)
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+            Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 44)
-        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(minHeight: 38)
+        .background(palette.elevatedRow, in: Capsule())
+        .contentShape(Capsule())
     }
 
     private func selectMonth(_ date: Date) {
@@ -375,11 +449,10 @@ struct LedgerTransactionPage: Decodable {
     }
 
     private func selectBill(_ id: String) {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+        withAnimation(AppMotion.snappy) {
             selectedBill = LedgerBillSelection(id: id)
         }
     }
-
 }
 
 private struct LedgerBillsReadKey: Hashable { let query: LedgerBillQuery; let revision: Int }
@@ -395,51 +468,53 @@ struct LedgerDaySummaryHeader: View {
     /// 当前查询是否具备请求每日合计的条件。为 `false` 时连占位符也不显示。
     var summaryAvailable = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let palette = preset.palette(for: colorScheme)
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(LedgerFormat.date(dayStart, time: false))
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 0)
                 if summaryAvailable {
                     Text(summary.map { "\($0.count) 笔" } ?? "— 笔")
-                        .font(.caption.weight(.medium))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: Capsule())
+                        .background(palette.elevatedRow, in: Capsule())
                 }
             }
             if summaryAvailable {
                 if dynamicTypeSize.isAccessibilitySize {
-                    VStack(spacing: 10) { metrics(intrinsicWidth: false) }
+                    VStack(spacing: 10) { metrics(intrinsicWidth: false, palette: palette) }
                 } else {
                     ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top, spacing: 12) { metrics(intrinsicWidth: true) }
-                        VStack(alignment: .leading, spacing: 10) { metrics(intrinsicWidth: false) }
+                        HStack(alignment: .top, spacing: 12) { metrics(intrinsicWidth: true, palette: palette) }
+                        VStack(alignment: .leading, spacing: 10) { metrics(intrinsicWidth: false, palette: palette) }
                     }
                 }
             }
         }
-        .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
         .accessibilityIdentifier("bill-day-summary")
     }
 
-    @ViewBuilder private func metrics(intrinsicWidth: Bool) -> some View {
-        metric("支出", amount: summary.map { LedgerFormat.money($0.expenseCents) }, symbol: "arrow.up.right", tint: Color(red: 0.87, green: 0.29, blue: 0.22), intrinsicWidth: intrinsicWidth)
-        metric("收入", amount: summary.map { LedgerFormat.money($0.incomeCents) }, symbol: "arrow.down.left", tint: AppTheme.accent, intrinsicWidth: intrinsicWidth)
+    @ViewBuilder private func metrics(intrinsicWidth: Bool, palette: AppThemePalette) -> some View {
+        metric("支出", amount: summary.map { LedgerFormat.money($0.expenseCents) }, symbol: "arrow.up.right", tint: palette.expenseTint, intrinsicWidth: intrinsicWidth)
+        metric("收入", amount: summary.map { LedgerFormat.money($0.incomeCents) }, symbol: "arrow.down.left", tint: palette.incomeTint, intrinsicWidth: intrinsicWidth)
     }
 
     private func metric(_ title: String, amount: String?, symbol: String, tint: Color, intrinsicWidth: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label(title, systemImage: symbol).font(.caption).foregroundStyle(tint)
+        VStack(alignment: .leading, spacing: 5) {
+            Label(title, systemImage: symbol).font(.caption2.weight(.medium)).foregroundStyle(tint)
             Text(amount ?? "—")
-                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                .font(.system(.subheadline, design: .rounded).weight(.bold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.4)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: intrinsicWidth, vertical: true)

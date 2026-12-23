@@ -87,6 +87,9 @@ struct AssistantView: View {
     let launch: AssistantLaunchIntent?
     let onLaunchCheckpoint: ((AssistantLaunchIntent, DailyReviewCheckpoint) -> Bool)?
 
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     init(api: APIClient, launch: AssistantLaunchIntent? = nil,
          onLaunchCheckpoint: ((AssistantLaunchIntent, DailyReviewCheckpoint) -> Bool)? = nil) {
         _store = StateObject(wrappedValue: AssistantStore(api: api))
@@ -123,73 +126,143 @@ struct AssistantView: View {
     }
 
     private var conversationList: some View {
-        List {
-            Section {
-                HStack(alignment: .top, spacing: 14) {
-                    Image(systemName: "sparkles")
-                        .font(.title2).foregroundStyle(AppTheme.accent)
-                        .frame(width: 48, height: 48)
-                        .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 15))
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("把账本里的事，聊明白").font(.headline)
-                        Text("记收支、关联退款、管理资金，也能整理历史账单。")
-                            .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }.padding(.vertical, 8)
-                if store.providerEnabled == false {
-                    NavigationLink { ProviderSettingsView(api: store.api) } label: {
-                        Label("配置 AI，开始第一段对话", systemImage: "slider.horizontal.3")
-                            .font(.subheadline).foregroundStyle(AppTheme.accent)
-                    }
-                }
-                Button("助手能做什么", systemImage: "square.grid.2x2") { showingCapabilities = true }
-            }
-            if let error = store.listError {
-                Section {
-                    AssistantNotice(message: error, buttonTitle: "重试") { Task { await store.loadConversations() } }
-                }
-            }
-            if store.loadingList && store.conversations.isEmpty {
-                Section { HStack { ProgressView(); Text("正在读取对话…").foregroundStyle(.secondary) }.padding(.vertical, 18) }
-            } else if store.conversations.isEmpty && store.listError == nil {
-                Section {
-                    ContentUnavailableView {
-                        Label("还没有对话", systemImage: "bubble.left.and.bubble.right")
-                    } description: {
-                        Text("从一个问题开始，例如「这个月主要花在哪儿？」")
-                    } actions: {
-                        Button("新建对话", systemImage: "square.and.pencil") { create() }
-                            .buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(store.creating)
-                    }
-                }.listRowBackground(Color.clear)
-            } else {
-                let groups = AssistantConversationGroup.make(store.conversations, query: query)
-                if groups.isEmpty {
-                    ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
-                }
-                ForEach(groups) { group in
-                    Section(group.title) {
-                        ForEach(group.conversations) { conversation in
-                            Button { navigation.open(conversation) } label: {
-                                AssistantConversationRow(conversation: conversation, selected: store.selectedID == conversation.id,
-                                                         archiving: store.archivingID == conversation.id)
+        let palette = preset.palette(for: colorScheme)
+        return ScrollView {
+            VStack(spacing: 0) {
+                AtmosphericHeaderBackdrop(height: 140, subtitle: "把账本里的事，聊明白。")
+
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    HeroOverviewCard {
+                        HStack(alignment: .center, spacing: 12) {
+                            LedgerSymbol(name: "sparkles", color: palette.accent)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("智能账本助手")
+                                    .font(.headline.weight(.bold))
+                                Text("记收支、关联退款、管理四用途资金，也能整理历史账单。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(store.archivingID == conversation.id)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button { archiveTarget = conversation } label: { Label("归档", systemImage: "archivebox") }
-                                    .tint(.orange).disabled(store.archivingID != nil || store.thread(conversation.id).sending)
+                            Spacer(minLength: 0)
+                        }
+
+                        VStack(spacing: 8) {
+                            if store.providerEnabled == false {
+                                NavigationLink { ProviderSettingsView(api: store.api) } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(palette.warningTint)
+                                        Text("配置 AI，开始第一段对话")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(palette.warningTint)
+                                        Spacer()
+                                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                                    }
+                                    .padding(12)
+                                    .background(palette.warningTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+                                .buttonStyle(SpringCardButtonStyle(scale: 0.98))
                             }
-                            .contextMenu {
-                                Button { archiveTarget = conversation } label: { Label("归档对话", systemImage: "archivebox") }
-                                    .disabled(store.archivingID != nil || store.thread(conversation.id).sending || store.thread(conversation.id).pendingImageSubmission != nil)
+                            Button { showingCapabilities = true } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "square.grid.2x2.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                    Text("看看助手能做什么")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                                }
+                                .padding(12)
+                                .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(SpringCardButtonStyle(scale: 0.98))
+                        }
+                    }
+
+                    if let error = store.listError {
+                        LedgerCard {
+                            AssistantNotice(message: error, buttonTitle: "重试") { Task { await store.loadConversations() } }
+                        }
+                    }
+
+                    if store.loadingList && store.conversations.isEmpty {
+                        LedgerCard { LedgerLoadingView(title: "正在读取对话…") }
+                    } else if store.conversations.isEmpty && store.listError == nil {
+                        LedgerCard {
+                            VStack(spacing: 14) {
+                                LedgerEmptyView(
+                                    title: "还没有对话",
+                                    message: "从一个问题开始，例如「这个月主要花在哪儿？」",
+                                    symbol: "bubble.left.and.bubble.right"
+                                )
+                                Button { create() } label: {
+                                    Label("新建对话", systemImage: "square.and.pencil")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(palette.pillActiveForeground)
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 11)
+                                        .background(palette.pillActiveBackground, in: Capsule())
+                                }
+                                .buttonStyle(SpringCardButtonStyle(scale: 0.95))
+                                .disabled(store.creating)
+                            }
+                        }
+                    } else {
+                        let groups = AssistantConversationGroup.make(store.conversations, query: query)
+                        if groups.isEmpty {
+                            LedgerCard {
+                                LedgerEmptyView(title: "未找到匹配对话", message: "更换搜索词「\(query)」试试。", symbol: "magnifyingglass")
+                            }
+                        }
+                        ForEach(groups) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(group.title)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                VStack(spacing: 8) {
+                                    ForEach(group.conversations) { conversation in
+                                        Button { navigation.open(conversation) } label: {
+                                            AssistantConversationRow(
+                                                conversation: conversation,
+                                                selected: store.selectedID == conversation.id,
+                                                archiving: store.archivingID == conversation.id
+                                            )
+                                            .padding(10)
+                                            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        }
+                                        .buttonStyle(SpringCardButtonStyle(scale: 0.985))
+                                        .disabled(store.archivingID == conversation.id)
+                                        .contextMenu {
+                                            Button(role: .destructive) { archiveTarget = conversation } label: {
+                                                Label("归档对话", systemImage: "archivebox")
+                                            }
+                                            .disabled(store.archivingID != nil || store.thread(conversation.id).sending || store.thread(conversation.id).pendingImageSubmission != nil)
+                                        }
+                                    }
+                                }
+                                .padding(12)
+                                .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                        .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+                                )
+                                .shadow(color: Color.black.opacity(palette.isDark ? 0.20 : 0.04), radius: 12, y: 5)
                             }
                         }
                     }
                 }
+                .padding(.horizontal, 18)
+                .padding(.top, -52)
+                .padding(.bottom, 32)
+                .zIndex(1)
             }
         }
-        .listStyle(.insetGrouped)
+        .background(palette.canvas)
+        .jizhangSoftScrollEdge()
         .navigationTitle("AI 助手")
         .searchable(text: $query, prompt: "搜索对话标题")
         .toolbar {
@@ -276,6 +349,8 @@ private struct AssistantChatView: View {
     @ObservedObject var store: AssistantStore
     let conversation: AssistantConversation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var composerFocused: Bool
     @State private var followTail = true
     @State private var atBottom = true
@@ -345,7 +420,8 @@ private struct AssistantChatView: View {
             }
             timeline
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(preset.palette(for: colorScheme).canvas)
+        .jizhangSoftScrollEdge()
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .navigationTitle(conversation.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -519,39 +595,52 @@ private struct AssistantChatView: View {
     }
 
     private var composer: some View {
-        VStack(spacing: 6) {
+        let palette = preset.palette(for: colorScheme)
+        return VStack(spacing: 6) {
             HStack(alignment: .bottom, spacing: 10) {
                 PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    Image(systemName: "photo").font(.system(size: 20)).frame(width: 36, height: 46)
+                    Image(systemName: "photo").font(.system(size: 19, weight: .medium)).frame(width: 34, height: 42)
                 }.disabled(composerLocked).accessibilityLabel("从照片上传账单图片")
                 Menu {
                     Button("选择账单图片", systemImage: "photo") { importingImage = true; pickingFile = true }
                     Button("选择微信 XLSX / 支付宝 CSV", systemImage: "doc.text") { importingImage = false; pickingFile = true }
                 } label: {
-                    Image(systemName: "paperclip").font(.system(size: 20)).frame(width: 36, height: 46)
+                    Image(systemName: "paperclip").font(.system(size: 19, weight: .medium)).frame(width: 34, height: 42)
                 }.disabled(composerLocked).accessibilityLabel("选择图片或账单文件")
                 TextField("说说你的问题…", text: Binding(get: { state.draft }, set: { store.setDraft($0, for: conversation.id) }), axis: .vertical)
-                    .font(.body).lineLimit(1...5).padding(.horizontal, 15).padding(.vertical, 12)
-                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 22))
+                    .font(.body).lineLimit(1...5).padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .focused($composerFocused).disabled(composerLocked)
                     .accessibilityLabel("消息输入")
                 if state.isGenerating {
                     Button { Task { await store.stop(in: conversation.id) } } label: {
-                        if state.stopping { ProgressView().tint(.white) }
-                        else { Image(systemName: "stop.fill").font(.system(size: 16, weight: .bold)).foregroundStyle(.white) }
-                    }.frame(width: 46, height: 46).background(AppTheme.accent, in: Circle())
-                        .disabled(state.stopping).accessibilityLabel("停止生成")
+                        Group {
+                            if state.stopping { ProgressView().tint(palette.pillActiveForeground) }
+                            else { Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(palette.pillActiveForeground) }
+                        }
+                        .frame(width: 42, height: 42)
+                        .background(palette.pillActiveBackground, in: Circle())
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(SpringCardButtonStyle(scale: 0.92))
+                    .disabled(state.stopping).accessibilityLabel("停止生成")
                 } else {
+                    let empty = state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button {
                         followTail = true
                         Task { await store.sendText(in: conversation.id) }
                     } label: {
-                        if state.sending { ProgressView().tint(.white) }
-                        else { Image(systemName: "arrow.up").font(.system(size: 20, weight: .semibold)).foregroundStyle(.white) }
-                    }.frame(width: 46, height: 46)
-                        .background(state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || composerLocked ? Color.secondary.opacity(0.35) : AppTheme.accent, in: Circle())
-                        .disabled(composerLocked || state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityLabel("发送消息")
+                        Group {
+                            if state.sending { ProgressView().tint(palette.pillActiveForeground) }
+                            else { Image(systemName: "arrow.up").font(.system(size: 18, weight: .bold)).foregroundStyle(empty || composerLocked ? Color.secondary : palette.pillActiveForeground) }
+                        }
+                        .frame(width: 42, height: 42)
+                        .background(empty || composerLocked ? palette.elevatedRow : palette.pillActiveBackground, in: Circle())
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(SpringCardButtonStyle(scale: 0.92))
+                    .disabled(composerLocked || empty)
+                    .accessibilityLabel("发送消息")
                 }
             }
             if loadingPhoto {
@@ -563,7 +652,10 @@ private struct AssistantChatView: View {
                     .foregroundStyle(state.draft.utf16.count > 2_000 ? Color.red : Color.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-        }.padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 10).background(.bar)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
+        .padding(.horizontal, 12).padding(.bottom, 8)
     }
 
     private func loadPhoto(_ item: PhotosPickerItem) {
@@ -636,6 +728,8 @@ private struct AssistantMessageBubble: View {
     let onOption: (AssistantClarification.Option) -> Void
     private var user: Bool { message.role == "user" }
     @Environment(\.openJizhangWorkspace) private var openWorkspace
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     private var importRoute: NativeWorkspaceRoute? {
         let batch = message.content.importBatch
         let id = batch?["batchId"].stringValue ?? batch?["id"].stringValue
@@ -703,7 +797,18 @@ private struct AssistantMessageBubble: View {
                 }
             }
             .font(.body).lineSpacing(4).padding(16)
-            .background(user ? AppTheme.accent.opacity(0.13) : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 21))
+            .background(
+                user ? preset.palette(for: colorScheme).accentSoft : preset.palette(for: colorScheme).cardSurface,
+                in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        user ? preset.palette(for: colorScheme).accent.opacity(0.22) : preset.palette(for: colorScheme).cardBorder,
+                        lineWidth: 0.75
+                    )
+            )
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.035), radius: 10, y: 4)
             .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
             if !user { Spacer(minLength: 16) }
         }.accessibilityElement(children: .contain)

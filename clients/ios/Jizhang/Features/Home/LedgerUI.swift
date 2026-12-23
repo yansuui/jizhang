@@ -32,12 +32,22 @@ import SwiftUI
 
 struct LedgerCard<Content: View>: View {
     let content: Content
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     init(@ViewBuilder content: () -> Content) { self.content = content() }
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(alignment: .leading, spacing: 16) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+            .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(palette.isDark ? 0.22 : 0.045), radius: 14, y: 6)
     }
 }
 
@@ -45,8 +55,8 @@ struct LedgerSectionHeading: View {
     let title: String
     var subtitle: String? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.title3.weight(.bold))
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline.weight(.bold))
             if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -67,16 +77,32 @@ struct LedgerErrorView: View {
     let message: String
     var showingPrevious = false
     var retry: (() -> Void)? = nil
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(alignment: .leading, spacing: 10) {
-            Label(showingPrevious ? "刷新失败，当前为上次读取的数据" : "暂时无法读取", systemImage: "exclamationmark.circle")
+            Label(showingPrevious ? "刷新失败，当前为上次读取的数据" : "暂时无法读取", systemImage: "exclamationmark.circle.fill")
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.warningTint)
             Text(message).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
-            if let retry { Button("重试", action: retry).buttonStyle(.bordered) }
+            if let retry {
+                Button(action: retry) {
+                    Text("重试")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.warningTint)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(palette.warningTint.opacity(0.14), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(SpringCardButtonStyle(scale: 0.95))
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 18))
+        .background(palette.warningTint.opacity(palette.isDark ? 0.14 : 0.09), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }
@@ -85,9 +111,17 @@ struct LedgerEmptyView: View {
     let title: String
     var message: String = "有新的记录后，会显示在这里。"
     var symbol: String = "tray"
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 30, weight: .light)).foregroundStyle(AppTheme.accent)
+            Image(systemName: symbol)
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .frame(width: 56, height: 56)
+                .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             Text(title).font(.headline)
             Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }.frame(maxWidth: .infinity).padding(.vertical, 28)
@@ -99,21 +133,25 @@ struct LedgerMetric: View {
     let value: String
     var tint: Color = .primary
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
-                .minimumScaleFactor(0.7).lineLimit(1)
+            RollingMoneyText(text: value, font: .system(.title3, design: .rounded).weight(.bold), color: tint, minimumScaleFactor: 0.65)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 struct LedgerSymbol: View {
     let name: String
-    var color: Color = AppTheme.accent
+    var color: Color? = nil
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        Image(systemName: name).font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(color).frame(width: 42, height: 42)
-            .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+        let palette = preset.palette(for: colorScheme)
+        let resolved = color ?? palette.accent
+        Image(systemName: name).font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(resolved).frame(width: 42, height: 42)
+            .background(resolved.opacity(palette.isDark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -121,23 +159,45 @@ struct LedgerSymbol: View {
 struct LedgerTransactionRow: View {
     let transaction: LedgerTransaction
     let metadata: LedgerMetadata
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        let isIncome = transaction.type == .income
+        let categoryHash = transaction.categoryId.utf8.reduce(0) { ($0 &* 31) &+ Int($1) }
+        let badgeColor: Color = transaction.isRefund
+            ? palette.chartPalette[2]
+            : (isIncome ? palette.incomeTint : palette.chartColor(at: categoryHash))
+        let symbol = transaction.isRefund
+            ? "arrow.uturn.backward"
+            : (isIncome ? "arrow.down.left" : "arrow.up.right")
         HStack(alignment: .center, spacing: 12) {
-            LedgerSymbol(name: transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right"), color: transaction.type == .income ? AppTheme.accent : .primary)
-            VStack(alignment: .leading, spacing: 5) {
+            LedgerSymbol(name: symbol, color: badgeColor)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(transaction.note.isEmpty ? metadata.categoryName(transaction.categoryId) : transaction.note)
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                Text(metadata.categoryName(transaction.categoryId) + " · " + metadata.accountName(transaction.accountId))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+                HStack(spacing: 6) {
+                    Text(metadata.categoryName(transaction.categoryId))
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(metadata.accountName(transaction.accountId))
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(LedgerFormat.timeOnly(transaction.date))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
-            Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 5) {
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 4) {
                 Text(transaction.sign + LedgerFormat.money(transaction.amountCents))
-                    .font(.subheadline.weight(.semibold)).monospacedDigit()
-                    .foregroundStyle(transaction.type == .income ? AppTheme.accent : Color.primary)
-                if transaction.isRefund { Text("退款").font(.caption2).foregroundStyle(AppTheme.accent) }
+                    .font(.system(.subheadline, design: .rounded).weight(.bold)).monospacedDigit()
+                    .foregroundStyle(isIncome ? palette.incomeTint : Color.primary)
+                if transaction.isRefund {
+                    StatusBadgePill(title: "退款", color: palette.chartPalette[2])
+                }
             }
-        }.padding(.vertical, 5)
+        }.padding(.vertical, 6)
             // A plain-styled Button only hit-tests its drawn subviews, so the gap between the note
             // and the amount used to be inert. Fill the row's own frame with the tap target.
             .contentShape(Rectangle())
@@ -151,8 +211,8 @@ struct LedgerFieldRow: View {
         HStack(alignment: .top, spacing: 16) {
             Text(title).foregroundStyle(.secondary)
             Spacer(minLength: 12)
-            Text(value).multilineTextAlignment(.trailing).textSelection(.enabled)
-        }.font(.subheadline).padding(.vertical, 3)
+            Text(value).fontWeight(.medium).multilineTextAlignment(.trailing).textSelection(.enabled)
+        }.font(.subheadline).padding(.vertical, 4)
     }
 }
 
@@ -160,7 +220,11 @@ struct LedgerAvailabilityView: View {
     let title: String
     let symbol: String
     let message: String
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         ScrollView {
             LedgerCard {
                 LedgerEmptyView(title: title, message: message, symbol: symbol)
@@ -168,7 +232,8 @@ struct LedgerAvailabilityView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(20)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(palette.canvas)
+        .jizhangSoftScrollEdge()
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }
 }

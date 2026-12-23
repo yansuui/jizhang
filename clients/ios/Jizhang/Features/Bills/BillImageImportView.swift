@@ -7,6 +7,8 @@ import UIKit
     var isModal = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var store: BillImageImportStore
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var loadingPhotos = false
@@ -140,7 +142,8 @@ import UIKit
             }
             .padding(20)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(preset.palette(for: colorScheme).canvas)
+        .jizhangSoftScrollEdge()
     }
 
     private var thumbnailGrid: some View {
@@ -215,7 +218,8 @@ import UIKit
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(preset.palette(for: colorScheme).canvas)
+        .jizhangSoftScrollEdge()
     }
 
     // MARK: - Stage 3: Clean Native Review List
@@ -285,7 +289,8 @@ import UIKit
 
             reviewBottomBar
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(preset.palette(for: colorScheme).canvas)
+        .jizhangSoftScrollEdge()
     }
 
     private var reviewHeaderBar: some View {
@@ -584,7 +589,8 @@ import UIKit
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(preset.palette(for: colorScheme).canvas)
+        .jizhangSoftScrollEdge()
     }
 
     // MARK: - Helpers

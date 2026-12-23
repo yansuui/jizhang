@@ -12,6 +12,8 @@ import SwiftUI
     var readOnly = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
 
     @StateObject private var resource = LedgerResource<LedgerTransaction>()
     @StateObject private var allocation = LedgerIncomeAllocationStore()
@@ -27,16 +29,17 @@ import SwiftUI
     private var currentID: String { trail.last ?? transactionID }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(spacing: 0) {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let value = resource.value {
-                        hero(value)
+                        hero(value, palette: palette)
                         attributes(value)
                             .padding(14)
-                            .background(Color(uiColor: .systemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-                        if !readOnly, verticalSizeClass == .compact { actionArea(value) }
+                            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        if !readOnly, verticalSizeClass == .compact { actionArea(value, palette: palette) }
                     } else if resource.loading {
                         loadingState
                     }
@@ -49,17 +52,17 @@ import SwiftUI
             }
             .scrollBounceBehavior(.basedOnSize)
             if let value = resource.value, !readOnly, verticalSizeClass != .compact {
-                Divider()
-                actionArea(value)
+                Divider().opacity(0.6)
+                actionArea(value, palette: palette)
                     .padding(.horizontal, 18)
                     .padding(.bottom, 16)
             }
         }
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .background(palette.cardSurface)
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
-            .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.18), radius: 24, y: 12)
+            .strokeBorder(palette.cardBorder, lineWidth: 0.75))
+        .shadow(color: .black.opacity(palette.isDark ? 0.38 : 0.16), radius: 26, y: 12)
         .offset(y: dragOffset)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -150,34 +153,43 @@ import SwiftUI
 
     // MARK: - Hero
 
-    private func hero(_ value: LedgerTransaction) -> some View {
+    private func hero(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
         let income = value.type == .income
-        return VStack(alignment: .leading, spacing: 16) {
+        let tint = income ? palette.incomeTint : palette.expenseTint
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(systemName: Self.categorySymbol(value, metadata: metadata))
-                    .font(.system(size: 23, weight: .semibold))
-                    .foregroundStyle(income ? AppTheme.accent : Self.expenseTint)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(tint)
                     .frame(width: 48, height: 48)
-                    .background(Self.amountColor(value).opacity(0.10), in: RoundedRectangle(cornerRadius: 15))
+                    .background(tint.opacity(palette.isDark ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(metadata.categoryName(value.categoryId))
-                        .font(.headline)
+                        .font(.headline.weight(.bold))
                         .fixedSize(horizontal: false, vertical: true)
                     Text(value.kindTitle).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }
-            Text(value.sign + LedgerFormat.money(value.amountCents))
-                .font(.system(.largeTitle, design: .rounded).weight(.bold))
-                .monospacedDigit()
-                .foregroundStyle(Self.amountColor(value))
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .accessibilityLabel((income ? "收入 " : "支出 ") + LedgerFormat.money(value.amountCents))
+            RollingMoneyText(
+                text: value.sign + LedgerFormat.money(value.amountCents),
+                font: .system(.largeTitle, design: .rounded).weight(.bold),
+                color: tint,
+                minimumScaleFactor: 0.5
+            )
+            .accessibilityLabel((income ? "收入 " : "支出 ") + LedgerFormat.money(value.amountCents))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 4)
+        .padding(16)
+        .background(
+            LinearGradient(
+                colors: [tint.opacity(palette.isDark ? 0.14 : 0.08), palette.cardSurface],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        )
     }
 
     // MARK: - 属性列表
@@ -257,12 +269,14 @@ import SwiftUI
 
     // MARK: - 底部胶囊按钮行
 
-    private func actionArea(_ value: LedgerTransaction) -> some View {
+    private func actionArea(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
         VStack(spacing: 6) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(spacing: 8) { actionButtons(value) }
-            } else {
-                HStack(spacing: 8) { actionButtons(value) }
+            JizhangGlassGroup(spacing: 8) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) { actionButtons(value, palette: palette) }
+                } else {
+                    HStack(spacing: 8) { actionButtons(value, palette: palette) }
+                }
             }
             if let deleteError {
                 Text(deleteError)
@@ -273,7 +287,7 @@ import SwiftUI
             }
             if let message = allocation.errors[value.id] {
                 Text(message)
-                    .font(.footnote).foregroundStyle(.orange)
+                    .font(.footnote).foregroundStyle(palette.warningTint)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 2)
@@ -282,21 +296,21 @@ import SwiftUI
         .padding(.top, 12)
     }
 
-    @ViewBuilder private func actionButtons(_ value: LedgerTransaction) -> some View {
-        capsuleButton("编辑", fill: Color(uiColor: .tertiarySystemFill), textColor: .primary) {
+    @ViewBuilder private func actionButtons(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
+        capsuleButton("编辑", tint: nil, textColor: .primary) {
             editSelection = LedgerBillCardEdit(transaction: value, refund: false)
         }
         .accessibilityHint("打开账单编辑表单")
         .accessibilityIdentifier("bill-detail-edit")
         if value.type == .expense && !value.isRefund {
-            capsuleButton("记录退款", fill: AppTheme.accent.opacity(0.14), textColor: AppTheme.accent) {
+            capsuleButton("记录退款", tint: palette.accent, textColor: palette.accent) {
                 editSelection = LedgerBillCardEdit(transaction: value, refund: true)
             }
             .accessibilityHint("为这笔支出记录一笔关联退款收入")
         }
         if value.type == .income && value.fundIncomeAllocated != true {
             capsuleButton(allocating ? "分配中…" : "按比例拆四份",
-                          fill: AppTheme.accent.opacity(0.14), textColor: AppTheme.accent) {
+                          tint: palette.accent, textColor: palette.accent) {
                 confirmingAllocation = true
             }
             .disabled(allocating)
@@ -304,14 +318,14 @@ import SwiftUI
             .accessibilityHint("按当前四用途比例把这一笔收入拆成四份，不会记成工资")
         }
         capsuleButton(deleting ? "删除中…" : "删除",
-                      fill: Self.deleteTint.opacity(0.12), textColor: Self.deleteTint) {
+                      tint: Self.deleteTint, textColor: Self.deleteTint) {
             confirmingDelete = true
         }
         .disabled(deleting)
         .accessibilityHint("删除前会再次确认")
     }
 
-    private func capsuleButton(_ title: String, fill: Color, textColor: Color,
+    private func capsuleButton(_ title: String, tint: Color?, textColor: Color,
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -321,10 +335,10 @@ import SwiftUI
                 .minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 44)
-                .background(fill, in: Capsule(style: .continuous))
+                .jizhangGlassSurface(in: Capsule(style: .continuous), tint: tint, interactive: true)
                 .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SpringCardButtonStyle(scale: 0.96))
     }
 
     // MARK: - 状态视图

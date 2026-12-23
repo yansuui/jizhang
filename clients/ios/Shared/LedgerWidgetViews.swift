@@ -11,20 +11,14 @@ enum LedgerWidgetSize: Equatable {
 /// `.containerBackground(for: .widget)`; preview tests wrap the views with it directly.
 struct LedgerWidgetBackground: View {
     var body: some View {
-        LinearGradient(colors: [Color(red: 0.06, green: 0.30, blue: 0.24),
-                                Color(red: 0.03, green: 0.15, blue: 0.12)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
+        let gradient = AppTheme.sharedWidgetPreset().palette(for: .dark).widgetGradient
+        LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
 enum LedgerWidgetPalette {
     static func color(_ purpose: LedgerPurpose) -> Color {
-        switch purpose {
-        case .growth: return Color(red: 0.55, green: 0.78, blue: 1.0)
-        case .reserve: return Color(red: 0.40, green: 0.88, blue: 0.92)
-        case .essentials: return Color(red: 0.44, green: 0.93, blue: 0.72)
-        case .joy: return Color(red: 1.0, green: 0.79, blue: 0.45)
-        }
+        AppTheme.sharedWidgetPreset().palette(for: .dark).purposeColor(purpose)
     }
 }
 

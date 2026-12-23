@@ -32,10 +32,14 @@
 - **数据导入导出与物品资产**：账本 CSV 导入导出、微信 XLSX / 支付宝 CSV 单文件与 1–5 文件融合批量导入工作区（`import-batches`，两阶段 review/confirm 原子入账）、一致性 SQLite 备份、个人物品管理与可选私有抠图服务。
 
 ### 2.2 iOS 客户端（`clients/ios`）
-- **核心页面**：首页（总余额与账户列表、本月收支、快捷入口含「图片识账」卡片、最近账单）、账单（月切/范围筛选、账户筛选、搜索、服务端权威每日小计、居中悬浮详情卡片、带计算器表达式的记一笔/编辑与退款关联、左上角「识图」入口与右上角「+」记一笔）、计划（四用途资金累计余额、工资分配、未归类账单与退款待核对修复）、AI 助手（流式对话、结果卡片、后台整理进度、单图上传与 Live Activity）、我的（AI 接口配置、邀请管理、账户/分类/标签/统计/物品/工资/周期/转账/回收站、CSV 与微信支付宝文件导入、图片识账多图识别、导出、每日本地提醒、桌面小组件状态）。
+- **视觉与动效体系（有数风格 + iOS 26 原生液态玻璃）**：
+  - **6 套精选多彩主题 + 外观模式（`Shared/AppTheme.swift` + `ThemeSettingsView`）**：青柠有数（默认）、晴空冰川、暖阳琥珀、暮光薰衣、莓果珊瑚、极简石墨，支持浅/深色与跟随系统，主存储于 `UserDefaults.standard`（免付费开发者账号依赖），App Group 可用时自动镜像同步给桌面小组件；
+  - **共享动效与数据可视化底座（`Jizhang/Core/DesignSystem/`）**：弹性氛围渐变顶栏（`AtmosphericHeaderBackdrop`）、跨层悬浮总览卡（`HeroOverviewCard`）、数字滚动（`RollingMoneyText`）、黑底胶囊/主题下划线弹簧筛选条（`SlidingFilterBar`）、带游标进度条（`CursorProgressBar`）、多色横向分段占比条（`SegmentedRatioBar`）、按压回弹与交错入场（`SpringCardButtonStyle` / `StaggeredAppearModifier`），全套尊重 `accessibilityReduceMotion`；
+  - **iOS 26 原生可收缩液态玻璃（`LiquidGlass.swift` + `MainTabView`）**：基于 `#available(iOS 26.0, *)` 启用声明式 `Tab` + `.tabBarMinimizeBehavior(.onScrollDown)`、`.glassEffect`、`GlassEffectContainer` 与 `.scrollEdgeEffectStyle(.soft, for: .top)`，并在 iOS 17–18 自动降级为原生材质与高光描边。
+- **核心页面**：首页（弹性氛围头 + 跨层资产总览卡、本月收支分段占比条、2×2 多彩快捷宫格含「图片识账」与「物品陈列」、卡片化最近账单）、账单（黑底胶囊收支筛选、按日独立圆角卡片与服务端权威每日小计、居中悬浮详情卡片配液态玻璃操作条、左上角「识图」入口与右上角「+」记一笔）、计划（跨层四用途总览卡与四色分段条、「智能发现」风格待核对提醒卡、2×2 四用途色彩卡片网格与游标进度条）、物品（跨层物品总览卡与四状态进度条、主题下划线状态筛选、**双列卡片视图 ↔ 3 列白描边贴纸陈列柜**一键切换与认证缩略图缓存、物品详情展示舞台）、收支统计（黑底胶囊区间切换、多色分类分段条与交互式月度趋势柱状图）、AI 助手（「智能发现」风格会话流、液态玻璃悬浮输入栏、流式对话、结果卡片、后台整理进度、单图上传与 Live Activity）、我的（氛围个人卡与可视化主题切换中心、分组圆角卡片菜单涵盖 AI 接口配置、邀请管理、账户/分类/标签/统计/物品/工资/周期/转账/回收站、CSV 与微信支付宝文件导入、图片识账多图识别、导出、每日本地提醒、桌面小组件状态）。
 - **多图图片识账（`BillVisionOCR` + `BillImageImportView`）**：iOS 端使用系统原生 Apple Vision（无第三方依赖、无需付费开发者账号）本地完成 1–10 张消费截图 OCR（长图自动分片与左右列坐标排版），原图不离开手机；经可插拔 `BillOCRParser` 协议调用服务端纯文本 AI 解析并做跨图/账本避重，在极简无杂讯原生审核卡片中核对/编辑后原子批量入账。
-- **桌面小组件（`JizhangWidgets`）**：记账概览与四用途小组件，通过 App Group 快照渲染服务端聚合结果，不直接联网或持有凭证。
-- **构建方式**：无需 CocoaPods/SPM/XcodeGen；增删 Swift 文件后运行 `python3 clients/ios/scripts/generate_project.py` 更新工程；通过 `.github/workflows/ios.yml`（macOS 15 + Xcode 16.4）跑 XCTest 并打出未签名 IPA，本机用 Sideloadly 签名安装。
+- **桌面小组件（`JizhangWidgets`）**：记账概览与四用途小组件，通过 App Group 快照渲染服务端聚合结果并联动当前主题色板，不直接联网或持有凭证。
+- **构建方式**：无需 CocoaPods/SPM/XcodeGen；增删 Swift 文件后运行 `python3 clients/ios/scripts/generate_project.py` 更新工程；通过 `.github/workflows/ios.yml`（`macos-26` + Xcode 26 / iOS 26 SDK）跑 XCTest 并打出未签名 IPA，本机用 Sideloadly 签名安装。
 
 ### 2.3 Android 客户端（`clients/android`）
 - Kotlin + Compose 单 Activity 客户端，具备账单、首页、计划、AI 助手（含多文件 CSV/XLSX 导入与历史消费整理）、主数据与物品管理；完整功能清单与缺口维护在 `clients/android/README.md`。
@@ -77,6 +81,7 @@ python3 clients/ios/scripts/generate_project.py
 
 ## 5. 变更记录（倒序维护）
 
+- **2026-12-23**：完成 iOS 客户端全应用「有数风格 + iOS 26 原生液态玻璃」UI、布局与动效重构，并升级 `.github/workflows/ios.yml` 至 `macos-26`（Xcode 26 / iOS 26 SDK）：新增 6 套多彩主题与外观切换中心（`Shared/AppTheme.swift`、`ThemeSettingsView` 并同步桌面小组件）、`Core/DesignSystem/` 共享动效/液态玻璃/氛围顶栏/数据可视化组件库、`MainTabView` 原生可收缩液态玻璃底部导航栏（iOS 17–18 降级兼容），全面重构首页、账单、悬浮详情卡、计划、物品（双列卡片 + 白描边贴纸陈列柜）、收支统计、AI 助手、我的与登录注册界面，并新增 `AppThemeTests` 单元测试。
 - **2026-12-22**：修复多图图片识账两项体验缺陷：（1）服务端与 iOS 端完整保留账单截图中的真实交易时间（`YYYY-MM-DD HH:mm[:ss]` 按时区解析、审核卡片展示 `HH:mm`、编辑页支持日期+时间选择且不再截断为 0 点，并同步升级同日账本与跨图重复检测以兼容精确时间戳）；（2）修复 `MainTabView` 与 `BillsView` 叠挂 `.topBarTrailing` 工具栏冲突，在账单页改为统一单 toolbar（左上角「识图」+ 右上角「+」，push 子页自动让位返回键）并在首页新增「图片识账」快捷入口卡片。
 - **2026-12-22**：新增多图图片识账功能（服务端 `POST /api/v1/ai/bill-ocr/parse` 只读纯文本 AI 解析 + 跨图/账本避重、`POST /api/v1/transactions/batch` 单事务 `operationId` 幂等批量建账；iOS 端原生 Apple Vision 长图分片 OCR、坐标分行、可插拔 `BillOCRParser` 协议、极简原生审核卡片与账单页/我的双入口）；移除 Trellis 工作流与本机 Trellis 插件，统一改为维护本单文档 `PROJECT.md`。
 - **2026-12-17**：完成后端部署（`ee6f244`）与 iOS build 52 发布记录；修复 purged-id 用途修订号保底问题。

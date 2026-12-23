@@ -145,6 +145,56 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "292C7C41F84697F83F8F6CEA";
 		};
+		"676711D21AA71181055BE62E" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Core/DesignSystem/AtmosphericHeader.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"3E5877AFC258F5D2E11623F8" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "676711D21AA71181055BE62E";
+		};
+		"CFBC02FFA6077963C0FF89A6" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Core/DesignSystem/DataVisualizationComponents.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"110E31A07EDBA4DECDEDCCD8" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "CFBC02FFA6077963C0FF89A6";
+		};
+		"3FA88EBF1B1AE2C3AEABD7B4" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Core/DesignSystem/LiquidGlass.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"733035C610D26F88074328B1" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "3FA88EBF1B1AE2C3AEABD7B4";
+		};
+		"D4C3256398DD36965F13B300" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Core/DesignSystem/MotionSystem.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"7BD6BCFA9C76F9458EE8BB25" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "D4C3256398DD36965F13B300";
+		};
+		"57866768B53FDEE903AC19CE" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Core/DesignSystem/ThemeSettingsView.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"2033084523A01E64C4959804" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "57866768B53FDEE903AC19CE";
+		};
 		"AE8CFD5FBE296152AEBF0F47" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -993,6 +1043,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "614D47762E502DE0D7EE239D";
 		};
+		"49774279B0B56F733F45F065" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "JizhangTests/AppThemeTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"373CCAF2855D0D2B9E67D724" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "49774279B0B56F733F45F065";
+		};
 		"B44A886813A76B2768167472" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1345,6 +1405,11 @@
 				"35F7B8769E4104C29A241637",
 				"B6E780CAF11FBF35EE7FBC65",
 				"292C7C41F84697F83F8F6CEA",
+				"676711D21AA71181055BE62E",
+				"CFBC02FFA6077963C0FF89A6",
+				"3FA88EBF1B1AE2C3AEABD7B4",
+				"D4C3256398DD36965F13B300",
+				"57866768B53FDEE903AC19CE",
 				"AE8CFD5FBE296152AEBF0F47",
 				"2E3A057B16553D585B5C42F2",
 				"5ED7E4CB2A05C68739818ECD",
@@ -1450,6 +1515,7 @@
 		"D60409337774CCE94860379A" = {
 			"isa" = "PBXGroup";
 			"children" = (
+				"49774279B0B56F733F45F065",
 				"B44A886813A76B2768167472",
 				"A663791455D06148CE712401",
 				"04522FB068A204CBB9930AC6",
@@ -1532,6 +1598,11 @@
 				"9A5A5A01C12C6231E3EB913B",
 				"B31E1840F2ADCE624E31D626",
 				"60B46DE8F17A3F439CA6B03D",
+				"3E5877AFC258F5D2E11623F8",
+				"110E31A07EDBA4DECDEDCCD8",
+				"733035C610D26F88074328B1",
+				"7BD6BCFA9C76F9458EE8BB25",
+				"2033084523A01E64C4959804",
 				"4B3AAB0FCB5539B35894611E",
 				"C2D97BB2FF898D0A2FCD4CF9",
 				"9761B47E243BE6F1E7D1EBAF",
@@ -1635,6 +1706,7 @@
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = 2147483647;
 			"files" = (
+				"373CCAF2855D0D2B9E67D724",
 				"BB10EE78CBC87B9D380ED70D",
 				"EE6140226915FDC535D37379",
 				"46EB6858EB9D0A704D68704B",

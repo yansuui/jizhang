@@ -1,11 +1,428 @@
+import Foundation
 import SwiftUI
+import UIKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
-/// The single accent used by the app and by its home-screen widgets. It lives in the shared target
-/// so a widget amount and the same amount on screen cannot drift into two different greens.
+/// Curated multi-color themes shared by the app and its home-screen widgets.
+enum AppThemePreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case lime
+    case sky
+    case sunset
+    case lavender
+    case berry
+    case graphite
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .lime: return "青柠有数"
+        case .sky: return "晴空冰川"
+        case .sunset: return "暖阳琥珀"
+        case .lavender: return "暮光薰衣"
+        case .berry: return "莓果珊瑚"
+        case .graphite: return "极简石墨"
+        }
+    }
+
+    var tagline: String {
+        switch self {
+        case .lime: return "明亮黄绿，轻盈活力"
+        case .sky: return "清透海蓝，通透克制"
+        case .sunset: return "奶油杏橘，温暖治愈"
+        case .lavender: return "柔雾紫调，细腻雅致"
+        case .berry: return "轻盈莓粉，明快灵动"
+        case .graphite: return "冷调雾灰，高级纯粹"
+        }
+    }
+
+    func palette(for colorScheme: ColorScheme) -> AppThemePalette {
+        AppThemePalette.make(preset: self, colorScheme: colorScheme)
+    }
+
+    var dynamicAccentUIColor: UIColor {
+        UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            switch self {
+            case .lime:
+                return isDark ? UIColor(red: 0.66, green: 0.90, blue: 0.21, alpha: 1)
+                              : UIColor(red: 0.09, green: 0.47, blue: 0.29, alpha: 1)
+            case .sky:
+                return isDark ? UIColor(red: 0.39, green: 0.71, blue: 1.00, alpha: 1)
+                              : UIColor(red: 0.06, green: 0.38, blue: 0.77, alpha: 1)
+            case .sunset:
+                return isDark ? UIColor(red: 1.00, green: 0.62, blue: 0.35, alpha: 1)
+                              : UIColor(red: 0.78, green: 0.35, blue: 0.09, alpha: 1)
+            case .lavender:
+                return isDark ? UIColor(red: 0.71, green: 0.60, blue: 1.00, alpha: 1)
+                              : UIColor(red: 0.39, green: 0.26, blue: 0.78, alpha: 1)
+            case .berry:
+                return isDark ? UIColor(red: 1.00, green: 0.48, blue: 0.66, alpha: 1)
+                              : UIColor(red: 0.77, green: 0.17, blue: 0.39, alpha: 1)
+            case .graphite:
+                return isDark ? UIColor(red: 0.84, green: 0.86, blue: 0.89, alpha: 1)
+                              : UIColor(red: 0.10, green: 0.11, blue: 0.12, alpha: 1)
+            }
+        }
+    }
+}
+
+enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+/// Complete semantic token set resolved for a preset and light/dark appearance.
+struct AppThemePalette: Sendable {
+    let preset: AppThemePreset
+    let colorScheme: ColorScheme
+    let headerGradient: [Color]
+    let headerInk: Color
+    let canvas: Color
+    let cardSurface: Color
+    let cardBorder: Color
+    let elevatedRow: Color
+    let accent: Color
+    let accentSoft: Color
+    let highlightBar: Color
+    let pillActiveBackground: Color
+    let pillActiveForeground: Color
+    let chartPalette: [Color]
+    let incomeTint: Color
+    let expenseTint: Color
+    let warningTint: Color
+    let widgetGradient: [Color]
+
+    var isDark: Bool { colorScheme == .dark }
+
+    func purposeColor(_ purpose: LedgerPurpose) -> Color {
+        switch purpose {
+        case .growth: return chartPalette[0]
+        case .reserve: return chartPalette[2]
+        case .essentials: return chartPalette[3]
+        case .joy: return chartPalette[1]
+        }
+    }
+
+    func chartColor(at index: Int) -> Color {
+        guard !chartPalette.isEmpty else { return accent }
+        return chartPalette[Int(index.magnitude % UInt(chartPalette.count))]
+    }
+
+    static func make(preset: AppThemePreset, colorScheme: ColorScheme) -> AppThemePalette {
+        let dark = colorScheme == .dark
+        let canvas = dark
+            ? Color(red: 0.05, green: 0.06, blue: 0.055)
+            : Color(red: 0.96, green: 0.965, blue: 0.953)
+        let cardSurface = dark
+            ? Color(red: 0.10, green: 0.11, blue: 0.105)
+            : Color.white
+        let cardBorder = dark
+            ? Color.white.opacity(0.08)
+            : Color.black.opacity(0.045)
+        let elevatedRow = dark
+            ? Color(red: 0.145, green: 0.16, blue: 0.15)
+            : Color(red: 0.953, green: 0.96, blue: 0.945)
+        let headerInk = dark
+            ? Color.white
+            : Color(red: 0.08, green: 0.09, blue: 0.085)
+        let pillActiveBackground = dark
+            ? Color(red: 0.95, green: 0.96, blue: 0.95)
+            : Color(red: 0.08, green: 0.09, blue: 0.085)
+        let pillActiveForeground = dark
+            ? Color(red: 0.08, green: 0.09, blue: 0.085)
+            : Color.white
+        let incomeTint = dark
+            ? Color(red: 0.35, green: 0.85, blue: 0.58)
+            : Color(red: 0.08, green: 0.52, blue: 0.34)
+        let expenseTint = dark
+            ? Color(red: 0.98, green: 0.45, blue: 0.40)
+            : Color(red: 0.86, green: 0.27, blue: 0.21)
+        let warningTint = dark
+            ? Color(red: 0.99, green: 0.72, blue: 0.30)
+            : Color(red: 0.85, green: 0.47, blue: 0.06)
+
+        switch preset {
+        case .lime:
+            let accent = dark
+                ? Color(red: 0.66, green: 0.90, blue: 0.21)
+                : Color(red: 0.09, green: 0.47, blue: 0.29)
+            let highlight = Color(red: 0.72, green: 0.92, blue: 0.22)
+            return AppThemePalette(
+                preset: preset, colorScheme: colorScheme,
+                headerGradient: dark
+                    ? [Color(red: 0.18, green: 0.25, blue: 0.07), Color(red: 0.10, green: 0.13, blue: 0.07), canvas]
+                    : [Color(red: 0.80, green: 0.96, blue: 0.30), Color(red: 0.93, green: 0.98, blue: 0.77), canvas],
+                headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
+                cardBorder: cardBorder, elevatedRow: elevatedRow,
+                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                highlightBar: highlight,
+                pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
+                chartPalette: [
+                    Color(red: 0.56, green: 0.84, blue: 0.16),
+                    Color(red: 0.98, green: 0.72, blue: 0.22),
+                    Color(red: 0.18, green: 0.76, blue: 0.82),
+                    Color(red: 0.16, green: 0.68, blue: 0.45),
+                    Color(red: 0.28, green: 0.55, blue: 0.96)
+                ],
+                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                widgetGradient: [Color(red: 0.12, green: 0.34, blue: 0.18), Color(red: 0.05, green: 0.16, blue: 0.11)]
+            )
+
+        case .sky:
+            let accent = dark
+                ? Color(red: 0.39, green: 0.71, blue: 1.00)
+                : Color(red: 0.06, green: 0.38, blue: 0.77)
+            let highlight = Color(red: 0.28, green: 0.69, blue: 0.98)
+            return AppThemePalette(
+                preset: preset, colorScheme: colorScheme,
+                headerGradient: dark
+                    ? [Color(red: 0.07, green: 0.19, blue: 0.32), Color(red: 0.07, green: 0.11, blue: 0.17), canvas]
+                    : [Color(red: 0.65, green: 0.86, blue: 1.00), Color(red: 0.89, green: 0.96, blue: 1.00), canvas],
+                headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
+                cardBorder: cardBorder, elevatedRow: elevatedRow,
+                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                highlightBar: highlight,
+                pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
+                chartPalette: [
+                    Color(red: 0.18, green: 0.56, blue: 0.96),
+                    Color(red: 0.98, green: 0.69, blue: 0.27),
+                    Color(red: 0.16, green: 0.77, blue: 0.74),
+                    Color(red: 0.47, green: 0.44, blue: 0.95),
+                    Color(red: 0.30, green: 0.74, blue: 0.48)
+                ],
+                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                widgetGradient: [Color(red: 0.07, green: 0.26, blue: 0.48), Color(red: 0.04, green: 0.12, blue: 0.24)]
+            )
+
+        case .sunset:
+            let accent = dark
+                ? Color(red: 1.00, green: 0.62, blue: 0.35)
+                : Color(red: 0.78, green: 0.35, blue: 0.09)
+            let highlight = Color(red: 0.98, green: 0.58, blue: 0.26)
+            return AppThemePalette(
+                preset: preset, colorScheme: colorScheme,
+                headerGradient: dark
+                    ? [Color(red: 0.31, green: 0.16, blue: 0.07), Color(red: 0.16, green: 0.10, blue: 0.07), canvas]
+                    : [Color(red: 1.00, green: 0.82, blue: 0.60), Color(red: 1.00, green: 0.94, blue: 0.87), canvas],
+                headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
+                cardBorder: cardBorder, elevatedRow: elevatedRow,
+                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                highlightBar: highlight,
+                pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
+                chartPalette: [
+                    Color(red: 0.96, green: 0.48, blue: 0.24),
+                    Color(red: 0.96, green: 0.74, blue: 0.22),
+                    Color(red: 0.22, green: 0.70, blue: 0.58),
+                    Color(red: 0.85, green: 0.35, blue: 0.45),
+                    Color(red: 0.52, green: 0.46, blue: 0.86)
+                ],
+                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                widgetGradient: [Color(red: 0.44, green: 0.20, blue: 0.08), Color(red: 0.20, green: 0.09, blue: 0.05)]
+            )
+
+        case .lavender:
+            let accent = dark
+                ? Color(red: 0.71, green: 0.60, blue: 1.00)
+                : Color(red: 0.39, green: 0.26, blue: 0.78)
+            let highlight = Color(red: 0.60, green: 0.47, blue: 0.98)
+            return AppThemePalette(
+                preset: preset, colorScheme: colorScheme,
+                headerGradient: dark
+                    ? [Color(red: 0.21, green: 0.14, blue: 0.34), Color(red: 0.11, green: 0.09, blue: 0.18), canvas]
+                    : [Color(red: 0.84, green: 0.77, blue: 1.00), Color(red: 0.95, green: 0.92, blue: 1.00), canvas],
+                headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
+                cardBorder: cardBorder, elevatedRow: elevatedRow,
+                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                highlightBar: highlight,
+                pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
+                chartPalette: [
+                    Color(red: 0.53, green: 0.40, blue: 0.95),
+                    Color(red: 0.96, green: 0.58, blue: 0.68),
+                    Color(red: 0.24, green: 0.68, blue: 0.92),
+                    Color(red: 0.26, green: 0.76, blue: 0.62),
+                    Color(red: 0.96, green: 0.75, blue: 0.30)
+                ],
+                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                widgetGradient: [Color(red: 0.25, green: 0.16, blue: 0.47), Color(red: 0.11, green: 0.08, blue: 0.23)]
+            )
+
+        case .berry:
+            let accent = dark
+                ? Color(red: 1.00, green: 0.48, blue: 0.66)
+                : Color(red: 0.77, green: 0.17, blue: 0.39)
+            let highlight = Color(red: 0.94, green: 0.34, blue: 0.54)
+            return AppThemePalette(
+                preset: preset, colorScheme: colorScheme,
+                headerGradient: dark
+                    ? [Color(red: 0.33, green: 0.11, blue: 0.19), Color(red: 0.16, green: 0.08, blue: 0.11), canvas]
+                    : [Color(red: 1.00, green: 0.76, blue: 0.84), Color(red: 1.00, green: 0.94, blue: 0.96), canvas],
+                headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
+                cardBorder: cardBorder, elevatedRow: elevatedRow,
+                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                highlightBar: highlight,
+                pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
+                chartPalette: [
+                    Color(red: 0.91, green: 0.29, blue: 0.51),
+                    Color(red: 0.98, green: 0.56, blue: 0.32),
+                    Color(red: 0.55, green: 0.45, blue: 0.92),
+                    Color(red: 0.19, green: 0.74, blue: 0.66),
+                    Color(red: 0.95, green: 0.75, blue: 0.28)
+                ],
+                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                widgetGradient: [Color(red: 0.45, green: 0.12, blue: 0.25), Color(red: 0.20, green: 0.06, blue: 0.12)]
+            )
+
+        case .graphite:
+            let accent = dark
+                ? Color(red: 0.84, green: 0.86, blue: 0.89)
+                : Color(red: 0.10, green: 0.11, blue: 0.12)
+            let highlight = dark
+                ? Color(red: 0.76, green: 0.80, blue: 0.84)
+                : Color(red: 0.18, green: 0.20, blue: 0.22)
+            return AppThemePalette(
+                preset: preset, colorScheme: colorScheme,
+                headerGradient: dark
+                    ? [Color(red: 0.17, green: 0.18, blue: 0.20), Color(red: 0.10, green: 0.11, blue: 0.12), canvas]
+                    : [Color(red: 0.86, green: 0.88, blue: 0.91), Color(red: 0.95, green: 0.96, blue: 0.97), canvas],
+                headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
+                cardBorder: cardBorder, elevatedRow: elevatedRow,
+                accent: accent, accentSoft: accent.opacity(dark ? 0.16 : 0.08),
+                highlightBar: highlight,
+                pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
+                chartPalette: [
+                    Color(red: 0.22, green: 0.25, blue: 0.29),
+                    Color(red: 0.88, green: 0.64, blue: 0.24),
+                    Color(red: 0.25, green: 0.56, blue: 0.74),
+                    Color(red: 0.26, green: 0.64, blue: 0.49),
+                    Color(red: 0.56, green: 0.60, blue: 0.66)
+                ],
+                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                widgetGradient: [Color(red: 0.16, green: 0.18, blue: 0.20), Color(red: 0.07, green: 0.08, blue: 0.09)]
+            )
+        }
+    }
+}
+
+/// Manages active theme preset and appearance mode with UserDefaults persistence and optional
+/// App Group mirroring for Home Screen widgets.
+@MainActor
+final class ThemeStore: ObservableObject {
+    static let presetStorageKey = "jizhang.theme.preset"
+    static let appearanceStorageKey = "jizhang.theme.appearance"
+
+    static let shared = ThemeStore()
+
+    @Published var preset: AppThemePreset {
+        didSet {
+            guard preset != oldValue else { return }
+            persistPreset()
+        }
+    }
+
+    @Published var appearance: AppAppearanceMode {
+        didSet {
+            guard appearance != oldValue else { return }
+            defaults.set(appearance.rawValue, forKey: Self.appearanceStorageKey)
+        }
+    }
+
+    private let defaults: UserDefaults
+    private let sharedDefaults: UserDefaults?
+    private let reloadWidgets: () -> Void
+
+    init(
+        defaults: UserDefaults = .standard,
+        sharedDefaults: UserDefaults? = AppTheme.defaultSharedDefaults(),
+        reloadWidgets: @escaping () -> Void = ThemeStore.defaultWidgetReload
+    ) {
+        self.defaults = defaults
+        self.sharedDefaults = sharedDefaults
+        self.reloadWidgets = reloadWidgets
+        if let raw = defaults.string(forKey: Self.presetStorageKey),
+           let saved = AppThemePreset(rawValue: raw) {
+            self.preset = saved
+        } else {
+            self.preset = .lime
+        }
+        if let raw = defaults.string(forKey: Self.appearanceStorageKey),
+           let saved = AppAppearanceMode(rawValue: raw) {
+            self.appearance = saved
+        } else {
+            self.appearance = .system
+        }
+    }
+
+    var activeAccent: Color {
+        Color(uiColor: preset.dynamicAccentUIColor)
+    }
+
+    private func persistPreset() {
+        defaults.set(preset.rawValue, forKey: Self.presetStorageKey)
+        if let sharedDefaults {
+            sharedDefaults.set(preset.rawValue, forKey: Self.presetStorageKey)
+            reloadWidgets()
+        }
+    }
+
+    private static func defaultWidgetReload() {
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+    }
+}
+
+private struct JizhangThemePresetKey: EnvironmentKey {
+    static let defaultValue: AppThemePreset = .lime
+}
+
+extension EnvironmentValues {
+    var jizhangThemePreset: AppThemePreset {
+        get { self[JizhangThemePresetKey.self] }
+        set { self[JizhangThemePresetKey.self] = newValue }
+    }
+}
+
+/// Shared compatibility surface for legacy accent call sites and widget theme lookup.
 enum AppTheme {
-    static let accent = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.35, green: 0.83, blue: 0.66, alpha: 1)
-            : UIColor(red: 0.08, green: 0.47, blue: 0.35, alpha: 1)
-    })
+    static var accent: Color {
+        let preset = AppThemePreset(rawValue: UserDefaults.standard.string(forKey: ThemeStore.presetStorageKey) ?? "") ?? .lime
+        return Color(uiColor: preset.dynamicAccentUIColor)
+    }
+
+    static func defaultSharedDefaults() -> UserDefaults? {
+        guard FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: LedgerWidgetSnapshotStore.appGroupIdentifier
+        ) != nil else { return nil }
+        return UserDefaults(suiteName: LedgerWidgetSnapshotStore.appGroupIdentifier)
+    }
+
+    static func sharedWidgetPreset(defaults: UserDefaults? = AppTheme.defaultSharedDefaults()) -> AppThemePreset {
+        guard let raw = defaults?.string(forKey: ThemeStore.presetStorageKey),
+              let preset = AppThemePreset(rawValue: raw) else {
+            return .lime
+        }
+        return preset
+    }
 }

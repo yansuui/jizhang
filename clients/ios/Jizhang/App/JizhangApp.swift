@@ -6,6 +6,7 @@ struct JizhangApp: App {
     @UIApplicationDelegateAdaptor(JizhangNotificationDelegate.self) private var notificationDelegate
     @StateObject private var session = AppSession()
     @StateObject private var reminders = DailyReminderStore.shared
+    @StateObject private var themeStore = ThemeStore.shared
     @State private var selectedTab: JizhangTab = .home
     /// A widget tap can arrive before session restoration finishes; hold it until the shell exists.
     @State private var pendingDeepLinkTab: JizhangTab?
@@ -17,6 +18,7 @@ struct JizhangApp: App {
                 if let api = session.api, let user = session.user {
                     MainTabView(api: api, user: user, selectedTab: $selectedTab, onLogout: {
                         NativeWorkspaceSessions.clear(apiIdentity: api.identity)
+                        ItemThumbnailCache.shared.clear()
                         reminders.deactivate()
                         Task { await session.signOut() }
                     })
@@ -26,7 +28,7 @@ struct JizhangApp: App {
                             if session.isBusy {
                                 ProgressView("正在退出…")
                                     .padding(24)
-                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                                    .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false)
                             }
                         }
                 } else {
@@ -34,7 +36,10 @@ struct JizhangApp: App {
                 }
             }
             .environmentObject(reminders)
-            .tint(AppTheme.accent)
+            .environmentObject(themeStore)
+            .environment(\.jizhangThemePreset, themeStore.preset)
+            .preferredColorScheme(themeStore.appearance.colorScheme)
+            .tint(themeStore.activeAccent)
             .task {
                 await session.restore()
                 reminders.updateSession(api: session.api, user: session.user)
@@ -54,7 +59,10 @@ struct JizhangApp: App {
                 LedgerWidgetSync.shared.clear()
             }
             .onChange(of: session.api?.identity) { old, new in
-                if let old { NativeWorkspaceSessions.clear(apiIdentity: old) }
+                if let old {
+                    NativeWorkspaceSessions.clear(apiIdentity: old)
+                    ItemThumbnailCache.shared.clear()
+                }
                 reminders.updateSession(api: session.api, user: session.user)
                 if old != nil, new == nil {
                     // The shell is gone; a later login starts at Home instead of inheriting the tab
@@ -132,25 +140,7 @@ struct MainTabView: View {
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            NavigationStack { HomeView(api: api).toolbar { recordButton } }
-                .tabItem { Label("首页", systemImage: "house") }
-                .tag(JizhangTab.home)
-            NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
-                .tabItem { Label("账单", systemImage: "list.bullet.rectangle") }
-                .tag(JizhangTab.bills)
-            NavigationStack { PlanView(api: api).toolbar { recordButton } }
-                .tabItem { Label("计划", systemImage: "chart.pie") }
-                .tag(JizhangTab.plan)
-            AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
-                .onAppear { assistantVisible = true }
-                .onDisappear { assistantVisible = false }
-                .tabItem { Label("AI 助手", systemImage: "sparkles") }
-                .tag(JizhangTab.assistant)
-            NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
-                .tabItem { Label("我的", systemImage: "person.crop.circle") }
-                .tag(JizhangTab.my)
-        }
+        tabShell
         // Keeps the home-screen widgets current without making any tab own the snapshot: one
         // coalesced read after startup and after every successful ledger write.
         .ledgerWidgetSnapshot(api: api, userID: user.id ?? "")
@@ -162,8 +152,9 @@ struct MainTabView: View {
                     Button { reminders.clearNotice() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("关闭提醒提示")
                 }
-                .padding(12)
-                .background(.regularMaterial)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
+                .padding(.horizontal, 12).padding(.top, 4)
             }
             if let notice = presentation.notice {
                 HStack(alignment: .top, spacing: 12) {
@@ -172,8 +163,9 @@ struct MainTabView: View {
                     Spacer(minLength: 0)
                     Button("继续打开") { presentation.retry() }.font(.footnote.weight(.semibold))
                 }
-                .padding(12)
-                .background(.regularMaterial)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
+                .padding(.horizontal, 12).padding(.top, 4)
             }
         }
         .environment(\.openJizhangWorkspace, { route in
@@ -206,6 +198,52 @@ struct MainTabView: View {
             queueReview()
         }
         .task(id: presentation.observationID) { await presentWhenAvailable() }
+    }
+
+    @ViewBuilder
+    private var tabShell: some View {
+        if #available(iOS 26.0, *) {
+            TabView(selection: $selectedTab) {
+                Tab("首页", systemImage: "house", value: JizhangTab.home) {
+                    NavigationStack { HomeView(api: api).toolbar { recordButton } }
+                }
+                Tab("账单", systemImage: "list.bullet.rectangle", value: JizhangTab.bills) {
+                    NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
+                }
+                Tab("计划", systemImage: "chart.pie", value: JizhangTab.plan) {
+                    NavigationStack { PlanView(api: api).toolbar { recordButton } }
+                }
+                Tab("AI 助手", systemImage: "sparkles", value: JizhangTab.assistant) {
+                    AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
+                        .onAppear { assistantVisible = true }
+                        .onDisappear { assistantVisible = false }
+                }
+                Tab("我的", systemImage: "person.crop.circle", value: JizhangTab.my) {
+                    NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
+                }
+            }
+            .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            TabView(selection: $selectedTab) {
+                NavigationStack { HomeView(api: api).toolbar { recordButton } }
+                    .tabItem { Label("首页", systemImage: "house") }
+                    .tag(JizhangTab.home)
+                NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
+                    .tabItem { Label("账单", systemImage: "list.bullet.rectangle") }
+                    .tag(JizhangTab.bills)
+                NavigationStack { PlanView(api: api).toolbar { recordButton } }
+                    .tabItem { Label("计划", systemImage: "chart.pie") }
+                    .tag(JizhangTab.plan)
+                AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
+                    .onAppear { assistantVisible = true }
+                    .onDisappear { assistantVisible = false }
+                    .tabItem { Label("AI 助手", systemImage: "sparkles") }
+                    .tag(JizhangTab.assistant)
+                NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
+                    .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                    .tag(JizhangTab.my)
+            }
+        }
     }
 
     private func triggerRecording() {
