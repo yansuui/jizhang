@@ -1,6 +1,6 @@
 import Foundation
 
-struct AuthenticatedUser: Decodable, Equatable {
+struct AuthenticatedUser: Codable, Equatable {
     let id: String?
     let username: String
     let role: String?
@@ -12,6 +12,14 @@ struct AuthenticatedUser: Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey { case id, username, role, capabilities, expiresAt }
+
+    init(id: String?, username: String, role: String?, capabilities: [String], expiresAt: Int64) {
+        self.id = id
+        self.username = username
+        self.role = role
+        self.capabilities = capabilities
+        self.expiresAt = expiresAt
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)

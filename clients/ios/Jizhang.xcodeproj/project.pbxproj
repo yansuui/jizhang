@@ -165,6 +165,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "9C83D5AE12D1940CD5A5EAD7";
 		};
+		"08D1A91095ED43DF50B9A19F" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Core/DesignSystem/CollapsibleTabBar.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"F1339FD65D9700147C2D3273" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "08D1A91095ED43DF50B9A19F";
+		};
 		"CFBC02FFA6077963C0FF89A6" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1113,6 +1123,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "614D47762E502DE0D7EE239D";
 		};
+		"CA65535272FA9030E192E141" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "JizhangTests/AppShellAndPersistenceTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"EABBD1561BD69CDF09E5F3E0" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "CA65535272FA9030E192E141";
+		};
 		"49774279B0B56F733F45F065" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1487,6 +1507,7 @@
 				"292C7C41F84697F83F8F6CEA",
 				"676711D21AA71181055BE62E",
 				"9C83D5AE12D1940CD5A5EAD7",
+				"08D1A91095ED43DF50B9A19F",
 				"CFBC02FFA6077963C0FF89A6",
 				"3FA88EBF1B1AE2C3AEABD7B4",
 				"D4C3256398DD36965F13B300",
@@ -1602,6 +1623,7 @@
 		"D60409337774CCE94860379A" = {
 			"isa" = "PBXGroup";
 			"children" = (
+				"CA65535272FA9030E192E141",
 				"49774279B0B56F733F45F065",
 				"B44A886813A76B2768167472",
 				"A663791455D06148CE712401",
@@ -1688,6 +1710,7 @@
 				"60B46DE8F17A3F439CA6B03D",
 				"3E5877AFC258F5D2E11623F8",
 				"9480EB168FEBC33FAFA59AA1",
+				"F1339FD65D9700147C2D3273",
 				"110E31A07EDBA4DECDEDCCD8",
 				"733035C610D26F88074328B1",
 				"7BD6BCFA9C76F9458EE8BB25",
@@ -1801,6 +1824,7 @@
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = 2147483647;
 			"files" = (
+				"EABBD1561BD69CDF09E5F3E0",
 				"373CCAF2855D0D2B9E67D724",
 				"BB10EE78CBC87B9D380ED70D",
 				"EE6140226915FDC535D37379",

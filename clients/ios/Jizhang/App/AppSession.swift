@@ -14,6 +14,11 @@ final class AppSession: ObservableObject {
     /// it to end account-scoped local state that does not belong to AppSession itself (the widget
     /// snapshot), including a cold start whose saved cookie was already gone or rejected.
     @Published private(set) var endedSessionCount = 0
+    @Published private(set) var hasPendingRestore = false
+    @Published private(set) var dismissedRestoreSplash = false
+
+    private static let cachedUserKey = "jizhang.cachedUser"
+    private static let cachedUserServerKey = "jizhang.cachedUserServer"
 
     private let preferences: UserDefaults
     private let credentialStore: SessionCredentialStore
@@ -21,12 +26,23 @@ final class AppSession: ObservableObject {
     private var operation = UUID()
     private var candidate: APIClient?
     private var attemptedRestore = false
+    private var backgroundVerifyTask: Task<Void, Never>?
 
     init(preferences: UserDefaults = .standard, credentialStore: SessionCredentialStore = KeychainSessionStore(),
          configuration: @escaping () -> URLSessionConfiguration = { .ephemeral }) {
         self.preferences = preferences
         self.credentialStore = credentialStore
         self.configuration = configuration
+        self.hasPendingRestore = Self.hasUsableStoredCookie(
+            serverAddress: preferences.string(forKey: "jizhang.serverAddress") ?? ServerAddress.defaultAddress,
+            credentialStore: credentialStore
+        )
+    }
+
+    /// True while a stored session is pending or actively restoring (and the user hasn't chosen to
+    /// switch to manual login), so cold launches never flash LoginView when already signed in.
+    var isShowingRestoreSplash: Bool {
+        api == nil && !dismissedRestoreSplash && (hasPendingRestore || isRestoring || canRetryRestore)
     }
 
     var savedServerAddress: String {
@@ -40,6 +56,8 @@ final class AppSession: ObservableObject {
     func restore(force: Bool = false) async {
         guard !isBusy, api == nil, force || !attemptedRestore else { return }
         attemptedRestore = true
+        hasPendingRestore = false
+        dismissedRestoreSplash = false
         let ticket = begin(restoring: true)
         defer { finish(ticket) }
         do {
@@ -50,6 +68,12 @@ final class AppSession: ObservableObject {
                 client.invalidate()
                 canRetryRestore = false
                 endSession()
+                return
+            }
+            if let cachedUser = loadCachedUser(for: address) {
+                guard operation == ticket, !Task.isCancelled else { client.invalidate(); return }
+                try activate(client, user: cachedUser)
+                scheduleBackgroundVerification(for: client)
                 return
             }
             let user: AuthenticatedUser = try await client.request("/auth/me")
@@ -69,6 +93,11 @@ final class AppSession: ObservableObject {
             // cookie may still be valid and account-scoped local data must survive.
             if hadClient, !retryable { endSession() }
         }
+    }
+
+    /// Awaits any silent post-restore `/auth/me` verification. Used by unit tests for determinism.
+    func waitForBackgroundVerification() async {
+        await backgroundVerifyTask?.value
     }
 
     func signIn(serverAddress: String, username: String, password: String) async {
@@ -115,18 +144,24 @@ final class AppSession: ObservableObject {
     }
 
     func cancelRestore() {
-        guard isRestoring else { return }
-        operation = UUID()
-        candidate?.invalidate()
-        candidate = nil
-        isBusy = false
-        isRestoring = false
+        guard isRestoring || hasPendingRestore || canRetryRestore else { return }
+        if isRestoring {
+            operation = UUID()
+            candidate?.invalidate()
+            candidate = nil
+            isBusy = false
+            isRestoring = false
+        }
+        hasPendingRestore = false
+        dismissedRestoreSplash = true
         canRetryRestore = true
         errorMessage = nil
     }
 
     func signOut() async {
         guard !isBusy, let client = api else { return }
+        backgroundVerifyTask?.cancel()
+        backgroundVerifyTask = nil
         client.assistantImageUploads?.deactivate(apiIdentity: client.identity)
         let ticket = begin(restoring: false)
         var logoutNotice: String?
@@ -143,6 +178,8 @@ final class AppSession: ObservableObject {
         api = nil
         username = ""
         user = nil
+        hasPendingRestore = false
+        dismissedRestoreSplash = false
         canRetryRestore = false
         errorMessage = logoutNotice
         endSession()
@@ -150,11 +187,18 @@ final class AppSession: ObservableObject {
     }
 
     private func endSession() {
+        backgroundVerifyTask?.cancel()
+        backgroundVerifyTask = nil
+        clearCachedUser()
+        hasPendingRestore = false
+        dismissedRestoreSplash = false
         AssistantImageUploadCoordinator.shared.deactivate()
         endedSessionCount &+= 1
     }
 
     private func begin(restoring: Bool) -> UUID {
+        backgroundVerifyTask?.cancel()
+        backgroundVerifyTask = nil
         candidate?.invalidate()
         candidate = nil
         operation = UUID()
@@ -176,6 +220,8 @@ final class AppSession: ObservableObject {
         guard client.hasSession, user.expiresAt > Int64(Date().timeIntervalSince1970 * 1_000) else {
             throw APIError.sessionMissing
         }
+        backgroundVerifyTask?.cancel()
+        backgroundVerifyTask = nil
         api?.invalidate()
         let uploads = AssistantImageUploadCoordinator.shared
         try uploads.activate(api: client, user: user)
@@ -195,10 +241,72 @@ final class AppSession: ObservableObject {
         }
         preferences.set(client.baseURL.absoluteString, forKey: "jizhang.serverAddress")
         preferences.set(user.username, forKey: "jizhang.username")
+        saveCachedUser(user, server: client.baseURL)
         username = user.username
         self.user = user
+        hasPendingRestore = false
+        dismissedRestoreSplash = false
         canRetryRestore = false
         errorMessage = nil
         api = client
+    }
+
+    private func scheduleBackgroundVerification(for client: APIClient) {
+        let identity = client.identity
+        backgroundVerifyTask = Task { [weak self] in
+            do {
+                let refreshed: AuthenticatedUser = try await client.request("/auth/me")
+                guard let self, !Task.isCancelled, self.api?.identity == identity else { return }
+                guard refreshed.expiresAt > Int64(Date().timeIntervalSince1970 * 1_000) else {
+                    try? client.clearStoredSession()
+                    client.invalidate()
+                    self.operation = UUID()
+                    self.api = nil
+                    self.username = ""
+                    self.user = nil
+                    self.canRetryRestore = false
+                    self.errorMessage = APIError.unauthorized.localizedDescription
+                    self.endSession()
+                    return
+                }
+                self.username = refreshed.username
+                self.user = refreshed
+                self.preferences.set(refreshed.username, forKey: "jizhang.username")
+                self.saveCachedUser(refreshed, server: client.baseURL)
+            } catch {
+                // 401 is already handled inside APIClient.checkStatus -> onUnauthorized.
+                // Transient offline/timeout failures keep the restored session usable.
+            }
+        }
+    }
+
+    private func saveCachedUser(_ user: AuthenticatedUser, server: URL) {
+        guard let data = try? JSONEncoder().encode(user) else { return }
+        preferences.set(data, forKey: Self.cachedUserKey)
+        preferences.set(server.absoluteString, forKey: Self.cachedUserServerKey)
+    }
+
+    private func loadCachedUser(for server: URL) -> AuthenticatedUser? {
+        guard preferences.string(forKey: Self.cachedUserServerKey) == server.absoluteString,
+              let data = preferences.data(forKey: Self.cachedUserKey),
+              let user = try? JSONDecoder().decode(AuthenticatedUser.self, from: data),
+              user.expiresAt > Int64(Date().timeIntervalSince1970 * 1_000) else {
+            return nil
+        }
+        return user
+    }
+
+    private func clearCachedUser() {
+        preferences.removeObject(forKey: Self.cachedUserKey)
+        preferences.removeObject(forKey: Self.cachedUserServerKey)
+    }
+
+    private static func hasUsableStoredCookie(serverAddress: String, credentialStore: SessionCredentialStore) -> Bool {
+        guard let address = try? ServerAddress.parse(serverAddress),
+              let saved = try? credentialStore.load(server: address.absoluteString),
+              let authURL = try? ServerAddress.endpoint(baseURL: address, path: "/auth/me") else {
+            return false
+        }
+        return saved.matches(authURL)
     }
 }

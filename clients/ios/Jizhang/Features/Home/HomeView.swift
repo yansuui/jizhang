@@ -5,16 +5,43 @@ private struct LedgerRecentData {
     let metadata: LedgerMetadata
 }
 
+/// Persists Home screen balance masking across app restarts in `UserDefaults`.
+@MainActor
+final class HomePrivacyStore: ObservableObject {
+    static let balanceHiddenStorageKey = "jizhang.home.balanceHidden"
+    static let shared = HomePrivacyStore()
+
+    @Published var isBalanceHidden: Bool {
+        didSet {
+            guard isBalanceHidden != oldValue else { return }
+            defaults.set(isBalanceHidden, forKey: Self.balanceHiddenStorageKey)
+        }
+    }
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.isBalanceHidden = defaults.bool(forKey: Self.balanceHiddenStorageKey)
+    }
+
+    func toggleBalanceHidden() {
+        isBalanceHidden.toggle()
+    }
+}
+
 @MainActor struct HomeView: View {
     @ObservedObject var api: APIClient
     @StateObject private var balances = LedgerResource<LedgerBalances>()
     @StateObject private var month = LedgerResource<LedgerTrend>()
     @StateObject private var recent = LedgerResource<LedgerRecentData>()
-    @State private var balanceHidden = false
+    @ObservedObject private var privacy = HomePrivacyStore.shared
     @State private var selectedBill: LedgerBillSelection?
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+
+    private var balanceHidden: Bool { privacy.isBalanceHidden }
 
     var body: some View {
         scroll
@@ -80,7 +107,7 @@ private struct LedgerRecentData {
                     Spacer()
                     Button {
                         withAnimation(AppMotion.snappy) {
-                            balanceHidden.toggle()
+                            privacy.toggleBalanceHidden()
                         }
                     } label: {
                         Image(systemName: balanceHidden ? "eye.slash.fill" : "eye.fill")

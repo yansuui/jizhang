@@ -110,11 +110,17 @@ final class APIClient: ObservableObject {
                 }
             }
             let decoded = try JSONDecoder().decode(Response.self, from: data.isEmpty ? Data("null".utf8) : data)
-            if publicAuthentication, let user = decoded as? AuthenticatedUser {
-                guard user.expiresAt > Int64(Date().timeIntervalSince1970 * 1_000),
-                      path != "/auth/register" || user.id != nil else { throw APIError.invalidResponse }
+            var fallbackExpiry: Date?
+            if let user = decoded as? AuthenticatedUser {
+                if publicAuthentication {
+                    guard user.expiresAt > Int64(Date().timeIntervalSince1970 * 1_000),
+                          path != "/auth/register" || user.id != nil else { throw APIError.invalidResponse }
+                }
+                if user.expiresAt > 0 {
+                    fallbackExpiry = Date(timeIntervalSince1970: Double(user.expiresAt) / 1_000)
+                }
             }
-            try captureCookie(http)
+            try captureCookie(http, fallbackExpiresAt: fallbackExpiry)
             return decoded
         } catch {
             throw APIError.transport(error)
@@ -266,13 +272,14 @@ final class APIClient: ObservableObject {
         }
     }
 
-    private func captureCookie(_ response: HTTPURLResponse) throws {
+    private func captureCookie(_ response: HTTPURLResponse, fallbackExpiresAt: Date? = nil) throws {
         guard let url = response.url,
               let header = response.value(forHTTPHeaderField: "Set-Cookie") else { return }
         let parsed = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url)
         let hostOnly = header.range(of: "(?:^|;)\\s*domain\\s*=", options: [.regularExpression, .caseInsensitive]) == nil
         for parsedCookie in parsed where parsedCookie.name == SessionCookie.name {
-            guard let received = SessionCookie.from(parsedCookie, origin: baseURL, hostOnly: hostOnly) else { continue }
+            guard let received = SessionCookie.from(parsedCookie, origin: baseURL, hostOnly: hostOnly,
+                                                    fallbackExpiresAt: fallbackExpiresAt) else { continue }
             if received.value.isEmpty || received.expiresAt.map({ $0 <= Date() }) == true {
                 try clearStoredSession()
             } else {

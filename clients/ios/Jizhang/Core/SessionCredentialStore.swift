@@ -22,13 +22,14 @@ struct SessionCookie: Codable, Equatable, Sendable {
         return domainMatches && pathMatches
     }
 
-    static func from(_ cookie: HTTPCookie, origin: URL, hostOnly: Bool) -> SessionCookie? {
+    static func from(_ cookie: HTTPCookie, origin: URL, hostOnly: Bool, fallbackExpiresAt: Date? = nil) -> SessionCookie? {
         guard cookie.name == name, !cookie.value.contains("\r"), !cookie.value.contains("\n"),
               let host = origin.host?.lowercased() else { return nil }
         let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         guard host == domain || (!hostOnly && host.hasSuffix("." + domain)) else { return nil }
         return SessionCookie(value: cookie.value, domain: domain, path: cookie.path,
-                             secure: cookie.isSecure, hostOnly: hostOnly, expiresAt: cookie.expiresDate)
+                             secure: cookie.isSecure, hostOnly: hostOnly,
+                             expiresAt: cookie.expiresDate ?? fallbackExpiresAt)
     }
 
     var requestHeader: String { "\(Self.name)=\(value)" }

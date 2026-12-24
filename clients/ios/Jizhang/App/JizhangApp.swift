@@ -31,6 +31,8 @@ struct JizhangApp: App {
                                     .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false)
                             }
                         }
+                } else if session.isShowingRestoreSplash {
+                    SessionRestoreSplashView(session: session)
                 } else {
                     LoginView(session: session)
                 }
@@ -107,6 +109,92 @@ struct JizhangApp: App {
 }
 
 @MainActor
+struct SessionRestoreSplashView: View {
+    @ObservedObject var session: AppSession
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        ZStack {
+            palette.canvas.ignoresSafeArea()
+            VStack(spacing: 0) {
+                AtmosphericHeaderBackdrop(height: 220)
+                Spacer()
+            }
+            .ignoresSafeArea(edges: .top)
+
+            VStack(spacing: 22) {
+                Image(systemName: "leaf.fill")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 76, height: 76)
+                    .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.08), radius: 14, y: 6)
+                    .accessibilityHidden(true)
+
+                VStack(spacing: 6) {
+                    Text("记账")
+                        .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                        .foregroundStyle(.primary)
+                    Text("让每一笔，都有答案。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let error = session.errorMessage, !session.isRestoring && !session.hasPendingRestore {
+                    VStack(spacing: 14) {
+                        Label(error, systemImage: "wifi.exclamationmark")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.warningTint)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Button {
+                            Task { await session.restore(force: true) }
+                        } label: {
+                            Text("重试恢复登录")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.onAccent)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(palette.accent, in: Capsule())
+                        }
+                        .buttonStyle(SpringCardButtonStyle(scale: 0.97))
+
+                        Button("改用账号密码登录") {
+                            session.cancelRestore()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                        .frame(minHeight: 40)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: 340)
+                    .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.24 : 0.06), radius: 14, y: 6)
+                    .padding(.top, 8)
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(palette.accent)
+                        Text("正在恢复账本…")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .jizhangGlassSurface(in: Capsule(), interactive: false)
+                    .padding(.top, 6)
+                }
+            }
+            .padding(.horizontal, 24)
+        }
+    }
+}
+
+@MainActor
 struct MainTabView: View {
     let api: APIClient
     let user: AuthenticatedUser
@@ -119,13 +207,19 @@ struct MainTabView: View {
     @State private var workspace: NativeWorkspaceSheet?
     @StateObject private var presentation: NativePresentationQueue
     @StateObject private var workspaceCompletions: NativeWorkspaceCompletionRelay
+    @StateObject private var tabBarState = FloatingTabBarState()
+    @StateObject private var keyboard = KeyboardVisibilityObserver()
+    @State private var mountedTabs: Set<JizhangTab>
     @State private var activeReviewID: String?
+    @State private var assistantMounted = false
     @State private var assistantVisible = false
     @State private var presentedReview: UUID?
     @State private var presentationRetryCounts: [UUID: Int] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(api: APIClient, user: AuthenticatedUser, selectedTab: Binding<JizhangTab>, onLogout: @escaping () -> Void) {
         self.api = api; self.user = user; self._selectedTab = selectedTab; self.onLogout = onLogout
+        _mountedTabs = State(initialValue: [selectedTab.wrappedValue])
         _presentation = StateObject(wrappedValue: NativePresentationQueue(ownerIdentity: api.identity))
         _workspaceCompletions = StateObject(wrappedValue: NativeWorkspaceCompletionRelay(ownerIdentity: api.identity))
     }
@@ -201,49 +295,62 @@ struct MainTabView: View {
         .task(id: presentation.observationID) { await presentWhenAvailable() }
     }
 
+    private var tabBarBottomInset: CGFloat {
+        (keyboard.isVisible || tabBarState.isCollapsed) ? 0 : JizhangFloatingTabBar.expandedSafeAreaHeight
+    }
+
     @ViewBuilder
     private var tabShell: some View {
-        if #available(iOS 26.0, *) {
-            TabView(selection: $selectedTab) {
-                Tab("首页", systemImage: "house", value: JizhangTab.home) {
-                    NavigationStack { HomeView(api: api).toolbar { recordButton } }
-                }
-                Tab("账单", systemImage: "list.bullet.rectangle", value: JizhangTab.bills) {
-                    NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
-                }
-                Tab("计划", systemImage: "chart.pie", value: JizhangTab.plan) {
-                    NavigationStack { PlanView(api: api).toolbar { recordButton } }
-                }
-                Tab("AI 助手", systemImage: "sparkles", value: JizhangTab.assistant) {
-                    AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
-                        .onAppear { assistantVisible = true }
-                        .onDisappear { assistantVisible = false }
-                }
-                Tab("我的", systemImage: "person.crop.circle", value: JizhangTab.my) {
-                    NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
-                }
-            }
-            .tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            TabView(selection: $selectedTab) {
+        let animation = AppMotion.resolve(AppMotion.snappy, reduceMotion: reduceMotion)
+        ZStack {
+            tabLayer(for: .home) {
                 NavigationStack { HomeView(api: api).toolbar { recordButton } }
-                    .tabItem { Label("首页", systemImage: "house") }
-                    .tag(JizhangTab.home)
-                NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
-                    .tabItem { Label("账单", systemImage: "list.bullet.rectangle") }
-                    .tag(JizhangTab.bills)
-                NavigationStack { PlanView(api: api).toolbar { recordButton } }
-                    .tabItem { Label("计划", systemImage: "chart.pie") }
-                    .tag(JizhangTab.plan)
-                AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
-                    .onAppear { assistantVisible = true }
-                    .onDisappear { assistantVisible = false }
-                    .tabItem { Label("AI 助手", systemImage: "sparkles") }
-                    .tag(JizhangTab.assistant)
-                NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
-                    .tabItem { Label("我的", systemImage: "person.crop.circle") }
-                    .tag(JizhangTab.my)
             }
+            tabLayer(for: .bills) {
+                NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
+            }
+            tabLayer(for: .plan) {
+                NavigationStack { PlanView(api: api).toolbar { recordButton } }
+            }
+            tabLayer(for: .assistant) {
+                AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
+                    .onAppear {
+                        assistantMounted = true
+                        assistantVisible = (selectedTab == .assistant)
+                    }
+                    .onDisappear {
+                        assistantMounted = false
+                        assistantVisible = false
+                    }
+            }
+            tabLayer(for: .my) {
+                NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
+            }
+        }
+        .safeAreaPadding(.bottom, tabBarBottomInset)
+        .animation(animation, value: tabBarBottomInset)
+        .overlay(alignment: .bottom) {
+            if !keyboard.isVisible {
+                JizhangFloatingTabBar(selectedTab: $selectedTab, state: tabBarState)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+            }
+        }
+        .onChange(of: selectedTab) { _, next in
+            mountedTabs.insert(next)
+            assistantVisible = (next == .assistant && assistantMounted)
+        }
+    }
+
+    @ViewBuilder
+    private func tabLayer<Content: View>(for tab: JizhangTab, @ViewBuilder content: () -> Content) -> some View {
+        if mountedTabs.contains(tab) {
+            let active = selectedTab == tab
+            content()
+                .opacity(active ? 1 : 0)
+                .allowsHitTesting(active)
+                .accessibilityHidden(!active)
+                .zIndex(active ? 1 : 0)
         }
     }
 
