@@ -7,7 +7,7 @@ recovery requires every mapped ledger. Existing production helpers and old image
 rollback procedures require review before applying this release. No production
 cutover is implied by source or CI verification.
 
-Target: Android / HarmonyOS 4 APK -> `https://jz.yansuu1.xyz/api/v1/**` -> existing Caddy -> Fastify -> existing `/data`.
+Target: iOS client -> `https://jz.yansuu1.xyz/api/v1/**` -> existing Caddy -> Fastify -> existing `/data`.
 The supplied inventory shows `caddy` (`caddy:2`) uses **host networking**. Use `127.0.0.1:8081` and the host Caddy site example; do not apply the shared-network Caddy overlay to this server. Inspect the actual config mount/path before editing or reloading.
 The image contains no Web UI. `/`, old page routes and static assets return JSON 404. Existing Caddy keeps ports 80/443 and TLS.
 
@@ -259,7 +259,7 @@ docker run --rm --env-file "$MIGRATION_DIR/original.env" \
 
 Restore original Compose/environment files and recorded project/image tag, then start the old service with `--no-build --force-recreate`, or start the retained renamed old container after releasing the new port. Restore this site's old Caddy block only if changed; validate/reload, then verify old health/login/ledger and other sites. CLI restore removes stale WAL/SHM and keeps a safety copy. Rollback uses the verified snapshot, not that safety copy; the full cold archive protects other files.
 
-Never use `docker compose down -v`, volume pruning or guessed empty production volumes for migration. Retain old image/config, protected off-server backup and drill evidence until Android/server acceptance.
+Never use `docker compose down -v`, volume pruning or guessed empty production volumes for migration. Retain old image/config, protected off-server backup and drill evidence until client/server acceptance.
 
 ## Official references
 

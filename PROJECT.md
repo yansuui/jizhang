@@ -6,15 +6,14 @@
 
 ## 1. 项目概览与目录结构
 
-私有自托管多用户邀请制记账系统（每账号独立 SQLite 账本与独立 AI 配置），Web 端已退役，服务端纯 API 托管，主客户端为原生 **iOS（SwiftUI）** 与 **Android（Kotlin + Compose）**。
+私有自托管多用户邀请制记账系统（每账号独立 SQLite 账本与独立 AI 配置），Web 端、Android 端与鸿蒙壳工程均已退役，服务端纯 API 托管，唯一原生客户端为 **iOS（SwiftUI）**。
 
 | 路径 | 职责 |
 |---|---|
 | `packages/shared/` | 纯 TypeScript 账务/日期/余额/平台账单解析规则（唯一计算口径来源） |
 | `packages/server/` | Fastify (TypeScript ESM) API 服务、SQLite (`better-sqlite3`)、多用户认证与维护 CLI |
-| `clients/ios/` | **当前主开发端**：SwiftUI / iOS 17+ 原生应用 + WidgetKit 桌面小组件，无第三方依赖 |
-| `clients/android/` | Kotlin + Jetpack Compose 原生客户端（功能目录见 `clients/android/README.md`） |
-| `clients/harmony/` | 历史鸿蒙壳工程（未持续维护） |
+| `packages/cutout/` | 可选私有物品抠图推理服务（Python） |
+| `clients/ios/` | SwiftUI / iOS 17+ 原生应用 + WidgetKit 桌面小组件（iOS 26 原生液态玻璃），无第三方依赖 |
 | `deploy/`、`Dockerfile`、`docker-compose*.yml` | Docker 部署与 Caddy 反代配置（详见 `DEPLOY.md`） |
 
 ---
@@ -40,9 +39,6 @@
 - **多图图片识账（`BillVisionOCR` + `BillImageImportView`）**：iOS 端使用系统原生 Apple Vision（无第三方依赖、无需付费开发者账号）本地完成 1–10 张消费截图 OCR（长图自动分片与左右列坐标排版），原图不离开手机；经可插拔 `BillOCRParser` 协议调用服务端纯文本 AI 解析并做跨图/账本避重，在极简无杂讯原生审核卡片中核对/编辑后原子批量入账。
 - **桌面小组件（`JizhangWidgets`）**：记账概览与四用途小组件，通过 App Group 快照渲染服务端聚合结果并联动当前主题色板，不直接联网或持有凭证。
 - **构建方式**：无需 CocoaPods/SPM/XcodeGen；增删 Swift 文件后运行 `python3 clients/ios/scripts/generate_project.py` 更新工程；通过 `.github/workflows/ios.yml`（`macos-26` + Xcode 26 / iOS 26 SDK）跑 XCTest 并打出未签名 IPA，本机用 Sideloadly 签名安装。
-
-### 2.3 Android 客户端（`clients/android`）
-- Kotlin + Compose 单 Activity 客户端，具备账单、首页、计划、AI 助手（含多文件 CSV/XLSX 导入与历史消费整理）、主数据与物品管理；完整功能清单与缺口维护在 `clients/android/README.md`。
 
 ---
 
@@ -81,6 +77,7 @@ python3 clients/ios/scripts/generate_project.py
 
 ## 5. 变更记录（倒序维护）
 
+- **2026-12-24**：全仓库清理瘦身：移除不再维护的 Android 客户端（`clients/android/`）、鸿蒙壳工程（`clients/harmony/`）、双端历史文档（`clients/docs/`）、早期 Java Spring AI 原型（`ai-server/`）、历史设计/计划文档（`docs/superpowers/`、`docs/ai-assistant-legacy-contract.md`）以及已失效的 `.gitattributes`；同步清理本地 `.gradle-home/`、`artifacts/`、`clients/ios/build/` 与根目录临时日志/脚本，更新 CI（移除 `.github/workflows/verify.yml` 的 Android 任务）与项目文档。
 - **2026-12-23**：完成 iOS 客户端全应用「有数风格 + iOS 26 原生液态玻璃」UI、布局与动效重构，并升级 `.github/workflows/ios.yml` 至 `macos-26`（Xcode 26 / iOS 26 SDK）：新增 6 套多彩主题与外观切换中心（`Shared/AppTheme.swift`、`ThemeSettingsView` 并同步桌面小组件）、`Core/DesignSystem/` 共享动效/液态玻璃/氛围顶栏/数据可视化组件库、`MainTabView` 原生可收缩液态玻璃底部导航栏（iOS 17–18 降级兼容），全面重构首页、账单、悬浮详情卡、计划、物品（双列卡片 + 白描边贴纸陈列柜）、收支统计、AI 助手、我的与登录注册界面，并新增 `AppThemeTests` 单元测试。
 - **2026-12-22**：修复多图图片识账两项体验缺陷：（1）服务端与 iOS 端完整保留账单截图中的真实交易时间（`YYYY-MM-DD HH:mm[:ss]` 按时区解析、审核卡片展示 `HH:mm`、编辑页支持日期+时间选择且不再截断为 0 点，并同步升级同日账本与跨图重复检测以兼容精确时间戳）；（2）修复 `MainTabView` 与 `BillsView` 叠挂 `.topBarTrailing` 工具栏冲突，在账单页改为统一单 toolbar（左上角「识图」+ 右上角「+」，push 子页自动让位返回键）并在首页新增「图片识账」快捷入口卡片。
 - **2026-12-22**：新增多图图片识账功能（服务端 `POST /api/v1/ai/bill-ocr/parse` 只读纯文本 AI 解析 + 跨图/账本避重、`POST /api/v1/transactions/batch` 单事务 `operationId` 幂等批量建账；iOS 端原生 Apple Vision 长图分片 OCR、坐标分行、可插拔 `BillOCRParser` 协议、极简原生审核卡片与账单页/我的双入口）；移除 Trellis 工作流与本机 Trellis 插件，统一改为维护本单文档 `PROJECT.md`。

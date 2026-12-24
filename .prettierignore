@@ -3,7 +3,4 @@ dist
 coverage
 data
 pnpm-lock.yaml
-.trellis
-.agents
-.dsh
 AGENTS.md

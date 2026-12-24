@@ -2,7 +2,7 @@
   "name": "jizhang",
   "version": "0.1.0",
   "private": true,
-  "description": "Jizhang native clients and API workspace",
+  "description": "Jizhang iOS client and API workspace",
   "license": "UNLICENSED",
   "packageManager": "pnpm@10.12.2",
   "engines": {

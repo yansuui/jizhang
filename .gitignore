@@ -46,36 +46,13 @@ packages/cutout/**/.venv/
 jizhang-*.tar
 jizhang-*.tar.gz
 
-# clients preview screenshots (local review only, A11)
-/clients/docs/preview/
-
-# ── native build products (rebuilt via CLI; signatures stay user-local) ──
-*.hap
-*.hsp
-*.apk
-
-# Native caches, SDK paths and local signing material are machine-specific.
-clients/android/.gradle/
-clients/android/**/build/
-clients/android/local.properties
-clients/android/keystore.properties
-*.jks
-*.keystore
-clients/harmony/oh_modules/
-clients/harmony/.hvigor/
-clients/harmony/**/build/
-
 # Generated delivery bundles; source tooling remains under deploy/.
 /artifacts/
 deploy/__pycache__/
 
 # ── local caches and scratch ──────────────────────────────────────────────────
-.gradle-home/
 .pnpm-store/
 .codex/
 .pi/
 __pycache__/
-tmp_brace.py
-trace*.py
-nul
 

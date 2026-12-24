@@ -1,44 +1,39 @@
 # jizhang
 
-Invite-only accounting with private per-user ledgers, native Kotlin/Compose Android and SwiftUI iPhone clients, a Fastify API and SQLite. Android also targets HarmonyOS 4. The backend serves the API; this repository no longer contains the retired Web client.
+Invite-only accounting with private per-user ledgers, a native SwiftUI iOS client, a Fastify API and SQLite. The backend serves the API; retired Web, Android and HarmonyOS clients have been removed from this repository.
 
-The existing server was previously recorded as running the older Web Docker image. Repository changes do **not** establish that production has been upgraded; server and device acceptance remain separate. See [DEPLOY.md](./DEPLOY.md) for delivery, existing-data migration and rollback.
+See [PROJECT.md](./PROJECT.md) for the current project overview and [DEPLOY.md](./DEPLOY.md) for delivery, existing-data migration and rollback.
 
 ## Features and contracts
 
-See [Android current feature inventory](./clients/android/README.md) for the maintained, source-backed page, field, action, API and known-gap catalogue. The [UI redesign plan](./clients/android/ui-redesign/README.md) describes intended design and is not proof of current implementation.
-
-The [iOS client](./clients/ios/README.md) prioritizes AI conversations and compact provider configuration, with read-only native presentation of the other accounting domains. Its GitHub macOS workflow tests and builds an unsigned IPA for local Sideloadly signing. iOS feature scope and validation are tracked separately from Android.
+The [iOS client](./clients/ios/README.md) is the native SwiftUI iPhone application (iOS 17+, with iOS 26 native Liquid Glass and 6 curated themes) plus WidgetKit home-screen widgets. Its GitHub macOS 26 workflow runs XCTest and builds an unsigned IPA for local Sideloadly signing.
 
 - Transactions, refunds, accounts, tags, transfers and recycle bin.
-- Salary allocations, budget templates, historical cycles and carryover pool.
+- Salary grants, continuous four-purpose fund balances and goal progress.
 - Recurring rules, explicit generation, confirmation and ignore.
-- Statistics, CSV and WeChat/Alipay portability, consistent SQLite backups.
+- Statistics, CSV, WeChat/Alipay file import, multi-image Vision OCR bill import, and consistent SQLite backups.
 - AI conversations and confirmation before writes; encrypted provider credentials.
-- Personal items, photographs and optional private cutout inference.
-- Native navigation, system/light/dark appearance and color presets.
+- Personal items, photographs, sticker showcase and optional private cutout inference.
+- Native navigation, system/light/dark appearance and 6 curated color themes.
 - Invitation registration, original-account administration, and private ledger/AI configuration per user. See [multi-user migration and recovery](./docs/MULTIUSER.md).
 
-Money is integer cents; timestamps are epoch milliseconds. Server/shared owns all budget and aggregation rules; Android displays responses. `TZ=Asia/Shanghai` governs the server calendar. Transfers move money between accounts without counting as transaction income or expense. Refunds are income transactions and do not reduce ordinary gross spending. The four-purpose financial execution view is separate and nets only confirmed refund splits. See [USAGE.md](./USAGE.md) for user-facing accounting notes.
+Money is integer cents; timestamps are epoch milliseconds. Server/shared owns all fund and aggregation rules; the iOS client displays authoritative server responses. `TZ=Asia/Shanghai` governs the server calendar. Transfers move money between accounts without counting as transaction income or expense. Refunds are income transactions and do not reduce ordinary gross spending. See [USAGE.md](./USAGE.md) for user-facing accounting notes.
 
 ## Repository
 
 | Path                           | Responsibility                                              |
 | ------------------------------ | ----------------------------------------------------------- |
-| `clients/android/`             | Kotlin + Compose APK                                        |
-| `clients/ios/`                 | SwiftUI iPhone app, XCTest and unsigned IPA build            |
-| `clients/README.md`            | Client status and validation                                |
+| `clients/ios/`                 | SwiftUI iPhone app, WidgetKit extension, XCTest and IPA CI  |
+| `clients/README.md`            | Native client entry point                                   |
 | `packages/server/`             | Fastify API, SQLite, auth and maintenance CLI               |
 | `packages/shared/`             | Pure accounting/date/portability contracts                  |
-| `packages/cutout/`              | Optional private inference worker                           |
+| `packages/cutout/`             | Optional private inference worker                           |
 | `Dockerfile`                   | Server/shared build, Node 22 non-root runtime               |
 | `docker-compose.yml`           | Loopback API, persistent data, opt-in cutout profile        |
 | `docker-compose.migration.yml` | Exact existing external data volume                         |
 | `docker-compose.bind.yml`      | Existing bind-mount alternative                             |
 | `docker-compose.caddy.yml`     | Alternative bridge-network Caddy connection                 |
 | `deploy/`                      | Caddy examples and read-only backup comparison              |
-
-HarmonyOS sources remain a separate client and are outside this repository simplification task.
 
 ## API development
 
@@ -64,9 +59,7 @@ pnpm --filter @jizhang/server test
 pnpm --filter @jizhang/server build
 ```
 
-Android builds from `clients/android` using `gradlew.bat :app:assembleDebug :app:lintDebug` (Windows) or `./gradlew` (Linux/macOS). Release signing belongs to the owner; keep keys/secrets outside Git and Docker contexts. APK build success does not establish device usability.
-
-iOS builds in GitHub Actions or Xcode on a Mac. See [iOS build and installation](./clients/ios/README.md) for the exact workflow, artifact verification and local Sideloadly steps. Apple credentials stay on the signing computer. A successful IPA build is distinct from installation and device acceptance.
+iOS builds in GitHub Actions (`macos-26` + Xcode 26) or Xcode on a Mac. See [iOS build and installation](./clients/ios/README.md) for the exact workflow, artifact verification and local Sideloadly steps. Apple credentials stay on the signing computer. A successful IPA build is distinct from installation and device acceptance.
 
 ## Docker
 

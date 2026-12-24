@@ -1,9 +1,0 @@
-{
-  "modelVersion": "5.0.0",
-  "description": "jizhang Harmony application",
-  "dependencies": {
-  },
-  "devDependencies": {
-    "@ohos/hypium": "1.0.18"
-  }
-}

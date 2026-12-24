@@ -26,7 +26,7 @@ class BundleSafetyTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("export {};", encoding="utf-8")
             secrets = (
-                ".env", ".env.production", "data/jizhang.db", "clients/android/key.jks",
+                ".env", ".env.production", "data/jizhang.db", "clients/ios/key.p12",
                 "packages/web/src/main.ts", "packages/server/src/.env",
                 "packages/server/src/node_modules/generated.ts", "packages/server/src/private.pem",
                 "packages/server/dist/index.ts",
