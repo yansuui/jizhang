@@ -30,16 +30,16 @@ struct AtmosphericHeaderBackdrop: View {
                             .offset(x: 42, y: 24)
                             .allowsHitTesting(false)
                     }
-                    .frame(width: proxy.size.width, height: height + extra + 140)
+                    .frame(width: proxy.size.width, height: height + extra + 180)
                 }
-                .overlay(alignment: .bottomLeading) {
+                .overlay(alignment: .topLeading) {
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(palette.headerInk.opacity(0.76))
+                            .foregroundStyle(palette.headerInk.opacity(0.72))
                             .lineLimit(2)
                             .padding(.horizontal, 20)
-                            .padding(.bottom, subtitleBottomPadding)
+                            .padding(.top, 2)
                     }
                 }
         }

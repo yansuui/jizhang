@@ -46,6 +46,20 @@ enum LedgerFormat {
         return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
     }
 
+    /// Formats server `YYYY-MM` month keys consistently as `YYYY年M月` (e.g. `2026-12` → `2026年12月`).
+    static func monthDisplay(_ rawMonth: String) -> String {
+        let trimmed = rawMonth.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-")
+        guard parts.count == 2,
+              parts[0].count == 4,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              (1...12).contains(month) else {
+            return trimmed
+        }
+        return "\(year)年\(month)月"
+    }
+
     static func ratio(bps: Int64) -> String {
         let amount = NSDecimalNumber(decimal: Decimal(bps) / 100)
         return amount.stringValue + "%"

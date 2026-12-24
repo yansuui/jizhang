@@ -22,9 +22,9 @@ import SwiftUI
         let palette = preset.palette(for: colorScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 152, subtitle: "为生活留足空间，也为未来做好准备。")
+                AtmosphericHeaderBackdrop(height: 44, subtitle: "为生活留足空间，也为未来做好准备。")
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     heroSummaryCard(palette: palette)
                         .staggeredAppear(index: 0)
 
@@ -59,7 +59,7 @@ import SwiftUI
                         .staggeredAppear(index: 4)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -58)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }

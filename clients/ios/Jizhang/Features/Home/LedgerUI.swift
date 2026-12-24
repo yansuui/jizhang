@@ -156,33 +156,105 @@ struct LedgerSymbol: View {
     }
 }
 
+/// Maps payment channels and accounts to intuitive brand-aligned colors (e.g., Alipay blue,
+/// WeChat green, bank indigo/red, cash amber) instead of arbitrary list-index colors.
+enum AccountBrandColor {
+    static func color(name: String, type: Int, fallbackIndex: Int, palette: AppThemePalette) -> Color {
+        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let dark = palette.isDark
+        let wechatGreen = dark ? Color(red: 0.16, green: 0.82, blue: 0.47) : Color(red: 0.03, green: 0.76, blue: 0.38)
+        let alipayBlue = dark ? Color(red: 0.27, green: 0.58, blue: 1.00) : Color(red: 0.09, green: 0.47, blue: 1.00)
+        let creditRed = dark ? Color(red: 0.95, green: 0.43, blue: 0.39) : Color(red: 0.86, green: 0.29, blue: 0.25)
+        let bankIndigo = dark ? Color(red: 0.54, green: 0.46, blue: 0.96) : Color(red: 0.43, green: 0.35, blue: 0.82)
+        let bankGreen = dark ? Color(red: 0.14, green: 0.72, blue: 0.58) : Color(red: 0.00, green: 0.60, blue: 0.46)
+        let cashAmber = dark ? Color(red: 0.96, green: 0.70, blue: 0.24) : Color(red: 0.88, green: 0.58, blue: 0.08)
+
+        if normalized.contains("微信") || normalized.contains("wechat") {
+            return wechatGreen
+        }
+        if normalized.contains("支付宝") || normalized.contains("alipay") || normalized.contains("花呗") || normalized.contains("余额宝") {
+            return alipayBlue
+        }
+        if normalized.contains("农行") || normalized.contains("农业银行") || normalized.contains("邮政") || normalized.contains("邮储") {
+            return bankGreen
+        }
+        if normalized.contains("招行") || normalized.contains("招商") || normalized.contains("工行") || normalized.contains("工商")
+            || normalized.contains("中行") || normalized.contains("中国银行") || normalized.contains("中信")
+            || normalized.contains("广发") || normalized.contains("平安") || normalized.contains("信用卡") || normalized.contains("白条") {
+            return creditRed
+        }
+        if normalized.contains("银行") || normalized.contains("储蓄") || normalized.contains("建行") || normalized.contains("交行")
+            || normalized.contains("浦发") || normalized.contains("兴业") {
+            return bankIndigo
+        }
+        if normalized.contains("现金") || normalized.contains("钱包") {
+            return cashAmber
+        }
+        switch type {
+        case 4: return wechatGreen
+        case 3: return alipayBlue
+        case 2: return creditRed
+        case 1: return bankIndigo
+        case 0: return cashAmber
+        default: return palette.chartColor(at: fallbackIndex)
+        }
+    }
+}
+
+/// Pure display model for `LedgerTransactionRow` that removes duplicate title/category/refund labels.
+struct LedgerTransactionRowDisplay: Equatable {
+    let title: String
+    let subtitleParts: [String]
+    let showsRefundBadge: Bool
+
+    static func make(transaction: LedgerTransaction, metadata: LedgerMetadata) -> Self {
+        let categoryName = metadata.categoryName(transaction.categoryId)
+        let accountName = metadata.accountName(transaction.accountId)
+        let trimmedNote = transaction.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmedNote.isEmpty ? categoryName : trimmedNote
+
+        var parts: [String] = []
+        let categoryDuplicatesTitle = categoryName == title
+        let categoryDuplicatesRefund = transaction.isRefund && categoryName.contains("退款")
+        if !categoryDuplicatesTitle && !categoryDuplicatesRefund {
+            parts.append(categoryName)
+        }
+        parts.append(accountName)
+        parts.append(LedgerFormat.timeOnly(transaction.date))
+
+        let showsRefundBadge = transaction.isRefund && !title.contains("退款")
+        return Self(title: title, subtitleParts: parts, showsRefundBadge: showsRefundBadge)
+    }
+}
+
 struct LedgerTransactionRow: View {
     let transaction: LedgerTransaction
     let metadata: LedgerMetadata
+    var hideAmount = false
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
         let isIncome = transaction.type == .income
-        let categoryHash = transaction.categoryId.utf8.reduce(0) { ($0 &* 31) &+ Int($1) }
-        let badgeColor: Color = transaction.isRefund
-            ? palette.chartPalette[2]
-            : (isIncome ? palette.incomeTint : palette.chartColor(at: categoryHash))
+        let semanticColor: Color = isIncome ? palette.incomeTint : palette.expenseTint
         let symbol = transaction.isRefund
             ? "arrow.uturn.backward"
             : (isIncome ? "arrow.down.left" : "arrow.up.right")
+        let display = LedgerTransactionRowDisplay.make(transaction: transaction, metadata: metadata)
+
         HStack(alignment: .center, spacing: 12) {
-            LedgerSymbol(name: symbol, color: badgeColor)
+            LedgerSymbol(name: symbol, color: semanticColor)
             VStack(alignment: .leading, spacing: 4) {
-                Text(transaction.note.isEmpty ? metadata.categoryName(transaction.categoryId) : transaction.note)
+                Text(display.title)
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
                 HStack(spacing: 6) {
-                    Text(metadata.categoryName(transaction.categoryId))
-                    Text("·").foregroundStyle(.tertiary)
-                    Text(metadata.accountName(transaction.accountId))
-                    Text("·").foregroundStyle(.tertiary)
-                    Text(LedgerFormat.timeOnly(transaction.date))
+                    ForEach(Array(display.subtitleParts.enumerated()), id: \.offset) { index, part in
+                        if index > 0 {
+                            Text("·").foregroundStyle(.tertiary)
+                        }
+                        Text(part)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -190,11 +262,11 @@ struct LedgerTransactionRow: View {
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 4) {
-                Text(transaction.sign + LedgerFormat.money(transaction.amountCents))
+                Text(hideAmount ? "••••" : (transaction.sign + LedgerFormat.money(transaction.amountCents)))
                     .font(.system(.subheadline, design: .rounded).weight(.bold)).monospacedDigit()
-                    .foregroundStyle(isIncome ? palette.incomeTint : Color.primary)
-                if transaction.isRefund {
-                    StatusBadgePill(title: "退款", color: palette.chartPalette[2])
+                    .foregroundStyle(hideAmount ? Color.secondary : semanticColor)
+                if display.showsRefundBadge {
+                    StatusBadgePill(title: "退款", color: palette.incomeTint)
                 }
             }
         }.padding(.vertical, 6)

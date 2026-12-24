@@ -107,9 +107,9 @@ import UIKit
         let palette = preset.palette(for: colorScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 152, subtitle: "算清日均成本，让每件物品心中有数。")
+                AtmosphericHeaderBackdrop(height: 44, subtitle: "算清日均成本，让每件物品心中有数。")
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     overviewSection(palette: palette)
                         .staggeredAppear(index: 0)
 
@@ -165,7 +165,7 @@ import UIKit
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -58)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
@@ -472,9 +472,9 @@ private struct StickerCutoutImage: View {
         let palette = preset.palette(for: colorScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 140)
+                AtmosphericHeaderBackdrop(height: 18)
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     if let item = resource.value {
                         let statusColor = palette.itemStatusColor(item.status)
                         HeroOverviewCard {
@@ -608,7 +608,7 @@ private struct StickerCutoutImage: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -58)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }

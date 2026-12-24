@@ -67,7 +67,7 @@ extension View {
     @ViewBuilder
     func jizhangSoftScrollEdge() -> some View {
         if #available(iOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: .top)
+            self.scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         } else {
             self
         }

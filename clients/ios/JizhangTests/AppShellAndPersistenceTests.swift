@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Jizhang
 
@@ -7,42 +9,71 @@ final class AppShellAndPersistenceTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - 1. Manually Collapsible Floating Tab Bar
+    // MARK: - 1. Transaction Row Deduplication, Month Format & Brand Colors
 
-    @MainActor
-    func testFloatingTabBarSupportsManualCollapseExpandAndSwipeGestures() {
-        let state = FloatingTabBarState()
-        XCTAssertFalse(state.isCollapsed)
+    func testTransactionRowDeduplicatesRefundAndCategoryLabels() throws {
+        let metadata = LedgerMetadata(
+            categories: [
+                LedgerCategory(id: "cat-refund", name: "退款", type: 1, parentId: nil, icon: "arrow.uturn.backward", color: 0, isBuiltin: true),
+                LedgerCategory(id: "cat-food", name: "餐饮", type: 0, parentId: nil, icon: "fork.knife", color: 0, isBuiltin: true)
+            ],
+            accounts: [
+                LedgerAccount(id: "acc-wx", name: "微信", type: 4, initialBalanceCents: 0, isBuiltin: true)
+            ]
+        )
+        let timestamp: Int64 = 1_766_537_580_000 // 2025-12-24 08:53 +08:00
 
-        // Small downward drag does not accidentally collapse the bar.
-        XCTAssertFalse(state.handleVerticalDrag(translationY: 12, predictedEndY: 20))
-        XCTAssertFalse(state.isCollapsed)
+        // Case A: Refund with empty note & "退款" category -> never repeats "退款" 3 times.
+        let bareRefund = try Self.makeTransaction(id: "r1", type: 1, categoryId: "cat-refund", accountId: "acc-wx", date: timestamp, note: "", isRefund: true)
+        let bareDisplay = LedgerTransactionRowDisplay.make(transaction: bareRefund, metadata: metadata)
+        XCTAssertEqual(bareDisplay.title, "退款")
+        XCTAssertFalse(bareDisplay.subtitleParts.contains("退款"))
+        XCTAssertEqual(bareDisplay.subtitleParts.first, "微信")
+        XCTAssertFalse(bareDisplay.showsRefundBadge)
 
-        // Clear downward drag manually collapses the bar.
-        XCTAssertTrue(state.handleVerticalDrag(translationY: 28, predictedEndY: 48))
-        XCTAssertTrue(state.isCollapsed)
+        // Case B: Refund with descriptive note -> shows note as title, skips duplicate "退款" category, keeps single badge.
+        let namedRefund = try Self.makeTransaction(id: "r2", type: 1, categoryId: "cat-refund", accountId: "acc-wx", date: timestamp, note: "淘宝退货", isRefund: true)
+        let namedDisplay = LedgerTransactionRowDisplay.make(transaction: namedRefund, metadata: metadata)
+        XCTAssertEqual(namedDisplay.title, "淘宝退货")
+        XCTAssertFalse(namedDisplay.subtitleParts.contains("退款"))
+        XCTAssertTrue(namedDisplay.showsRefundBadge)
 
-        // Downward drag while already collapsed is a no-op.
-        XCTAssertFalse(state.handleVerticalDrag(translationY: 40, predictedEndY: 60))
-        XCTAssertTrue(state.isCollapsed)
+        // Case C: Ordinary expense with note -> keeps category + account + time.
+        let expenseWithNote = try Self.makeTransaction(id: "e1", type: 0, categoryId: "cat-food", accountId: "acc-wx", date: timestamp, note: "面", isRefund: false)
+        let expenseDisplay = LedgerTransactionRowDisplay.make(transaction: expenseWithNote, metadata: metadata)
+        XCTAssertEqual(expenseDisplay.title, "面")
+        XCTAssertEqual(Array(expenseDisplay.subtitleParts.prefix(2)), ["餐饮", "微信"])
+        XCTAssertFalse(expenseDisplay.showsRefundBadge)
 
-        // Small upward drag does not expand yet.
-        XCTAssertFalse(state.handleVerticalDrag(translationY: -10, predictedEndY: -15))
-        XCTAssertTrue(state.isCollapsed)
+        // Case D: Ordinary expense without note -> title falls back to category, subtitle omits duplicate category.
+        let bareExpense = try Self.makeTransaction(id: "e2", type: 0, categoryId: "cat-food", accountId: "acc-wx", date: timestamp, note: "", isRefund: false)
+        let bareExpenseDisplay = LedgerTransactionRowDisplay.make(transaction: bareExpense, metadata: metadata)
+        XCTAssertEqual(bareExpenseDisplay.title, "餐饮")
+        XCTAssertFalse(bareExpenseDisplay.subtitleParts.contains("餐饮"))
+    }
 
-        // Clear upward drag expands back.
-        XCTAssertTrue(state.handleVerticalDrag(translationY: -24, predictedEndY: -40))
-        XCTAssertFalse(state.isCollapsed)
+    func testMonthDisplayMatchesChineseYearMonthConvention() {
+        XCTAssertEqual(LedgerFormat.monthDisplay("2026-12"), "2026年12月")
+        XCTAssertEqual(LedgerFormat.monthDisplay("2026-04"), "2026年4月")
+        XCTAssertEqual(LedgerFormat.monthDisplay("invalid"), "invalid")
+    }
 
-        // Direct button actions work deterministically.
-        state.collapse()
-        XCTAssertTrue(state.isCollapsed)
-        state.collapse()
-        XCTAssertTrue(state.isCollapsed)
-        state.expand()
-        XCTAssertFalse(state.isCollapsed)
-        state.toggle()
-        XCTAssertTrue(state.isCollapsed)
+    func testAccountBrandColorsAlignWithChinesePaymentChannelMentalModels() {
+        let palette = AppThemePreset.lime.palette(for: .light)
+        let alipay = UIColor(AccountBrandColor.color(name: "支付宝", type: 3, fallbackIndex: 0, palette: palette))
+        let wechat = UIColor(AccountBrandColor.color(name: "微信", type: 4, fallbackIndex: 1, palette: palette))
+        let shBank = UIColor(AccountBrandColor.color(name: "上海银行", type: 1, fallbackIndex: 2, palette: palette))
+
+        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
+        alipay.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
+        XCTAssertGreaterThan(ab, ar + 0.5, "Alipay should be unmistakably blue")
+
+        var wr: CGFloat = 0, wg: CGFloat = 0, wb: CGFloat = 0, wa: CGFloat = 0
+        wechat.getRed(&wr, green: &wg, blue: &wb, alpha: &wa)
+        XCTAssertGreaterThan(wg, wr + 0.5, "WeChat should be unmistakably green")
+        XCTAssertGreaterThan(wg, wb + 0.2, "WeChat should be green, not blue")
+
+        XCTAssertNotEqual(alipay, shBank, "Bank card color should stay distinct from Alipay blue")
     }
 
     // MARK: - 2. Cold-Start Session Restoration & Cookie Expiry Persistence
@@ -245,6 +276,31 @@ final class AppShellAndPersistenceTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private static func makeTransaction(
+        id: String,
+        type: Int,
+        categoryId: String,
+        accountId: String,
+        date: Int64,
+        note: String,
+        isRefund: Bool
+    ) throws -> LedgerTransaction {
+        let json: [String: Any] = [
+            "id": id,
+            "type": type,
+            "amountCents": 1290,
+            "categoryId": categoryId,
+            "accountId": accountId,
+            "date": date,
+            "note": note,
+            "tags": [],
+            "isRefund": isRefund,
+            "updatedAt": date
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(LedgerTransaction.self, from: data)
+    }
 
     private static func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral

@@ -129,9 +129,9 @@ struct AssistantView: View {
         let palette = preset.palette(for: colorScheme)
         return ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 140, subtitle: "把账本里的事，聊明白。")
+                AtmosphericHeaderBackdrop(height: 44, subtitle: "把账本里的事，聊明白。")
 
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     HeroOverviewCard {
                         HStack(alignment: .center, spacing: 12) {
                             LedgerSymbol(name: "sparkles", color: palette.accent)
@@ -256,7 +256,7 @@ struct AssistantView: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -52)
+                .padding(.top, -10)
                 .padding(.bottom, 32)
                 .zIndex(1)
             }

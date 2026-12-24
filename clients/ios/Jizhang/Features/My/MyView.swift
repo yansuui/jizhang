@@ -16,9 +16,9 @@ import Combine
         let palette = preset.palette(for: colorScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 152, subtitle: "个性化主题、账本资料与数据工具。")
+                AtmosphericHeaderBackdrop(height: 44, subtitle: "个性化主题、账本资料与数据工具。")
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     profileHeroCard(palette: palette)
                         .staggeredAppear(index: 0)
 
@@ -125,7 +125,7 @@ import Combine
                     .buttonStyle(SpringCardButtonStyle(scale: 0.98))
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -58)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
@@ -274,9 +274,9 @@ import Combine
         let palette = preset.palette(for: colorScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 140)
+                AtmosphericHeaderBackdrop(height: 18)
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     if let value = resource.value {
                         HeroOverviewCard {
                             HStack {
@@ -308,7 +308,10 @@ import Combine
                                             accountDetail(account)
                                         } label: {
                                             HStack(spacing: 12) {
-                                                LedgerSymbol(name: "creditcard.fill", color: palette.chartColor(at: index))
+                                                LedgerSymbol(
+                                                    name: "creditcard.fill",
+                                                    color: AccountBrandColor.color(name: account.name, type: account.type, fallbackIndex: index, palette: palette)
+                                                )
                                                 VStack(alignment: .leading, spacing: 3) {
                                                     Text(account.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                                                     Text(LedgerFormat.accountType(account.type)).font(.caption).foregroundStyle(.secondary)
@@ -336,7 +339,7 @@ import Combine
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -58)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }

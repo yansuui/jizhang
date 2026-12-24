@@ -248,9 +248,9 @@ struct LedgerTransactionPage: Decodable {
         let palette = preset.palette(for: colorScheme)
         return ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 112)
+                AtmosphericHeaderBackdrop(height: 16)
 
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     filterControls(palette: palette)
 
                     if store.loading && !store.hasLoaded {
@@ -304,7 +304,7 @@ struct LedgerTransactionPage: Decodable {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -52)
+                .padding(.top, -8)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
@@ -369,7 +369,7 @@ struct LedgerTransactionPage: Decodable {
             get: { query.type ?? -1 },
             set: { query.type = $0 == -1 ? nil : $0 }
         )
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 10) {
             SlidingFilterBar(
                 options: [
                     SlidingFilterOption(value: -1, title: "全部"),
@@ -381,12 +381,12 @@ struct LedgerTransactionPage: Decodable {
                 scrollable: false
             )
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     accountFilter(palette: palette).fixedSize(horizontal: true, vertical: false)
                     dateFilter(palette: palette).fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
                 }
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     accountFilter(palette: palette)
                     dateFilter(palette: palette)
                 }
@@ -414,10 +414,10 @@ struct LedgerTransactionPage: Decodable {
             }
             dailySummaryStatus
         }
-        .padding(16)
-        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(12)
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(palette.cardBorder, lineWidth: 0.75)
         )
         .shadow(color: Color.black.opacity(palette.isDark ? 0.24 : 0.05), radius: 14, y: 6)
@@ -475,7 +475,7 @@ struct LedgerTransactionPage: Decodable {
             Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 38)
+        .frame(minHeight: 34)
         .background(palette.elevatedRow, in: Capsule())
         .contentShape(Capsule())
     }

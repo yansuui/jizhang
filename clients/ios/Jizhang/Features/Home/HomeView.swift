@@ -32,11 +32,13 @@ final class HomePrivacyStore: ObservableObject {
 
 @MainActor struct HomeView: View {
     @ObservedObject var api: APIClient
+    var onRecord: (() -> Void)? = nil
     @StateObject private var balances = LedgerResource<LedgerBalances>()
     @StateObject private var month = LedgerResource<LedgerTrend>()
     @StateObject private var recent = LedgerResource<LedgerRecentData>()
     @ObservedObject private var privacy = HomePrivacyStore.shared
     @State private var selectedBill: LedgerBillSelection?
+    @State private var showingBillOCR = false
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
@@ -45,7 +47,32 @@ final class HomePrivacyStore: ObservableObject {
 
     var body: some View {
         scroll
-            .navigationTitle("记账")
+            .navigationTitle("首页")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showingBillOCR = true } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.text.viewfinder")
+                            Text("识图")
+                        }
+                        .font(.subheadline.weight(.medium))
+                    }
+                    .accessibilityLabel("图片识账")
+                }
+                if let onRecord {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: onRecord) {
+                            Label("记一笔", systemImage: "plus.circle.fill")
+                        }
+                        .accessibilityLabel("记一笔收入或支出")
+                    }
+                }
+            }
+            .sheet(isPresented: $showingBillOCR) {
+                NavigationStack {
+                    BillImageImportView(api: api, isModal: true)
+                }
+            }
             .ledgerBillDetail(api: api, selection: $selectedBill, metadata: recent.value?.metadata ?? .empty)
             .task(id: api.ledgerRevision) { await loadBalances() }
             .task(id: api.ledgerRevision) { await loadMonth() }
@@ -57,9 +84,9 @@ final class HomePrivacyStore: ObservableObject {
         let palette = preset.palette(for: colorScheme)
         return ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 152, subtitle: "把每一笔，记在心里。")
+                AtmosphericHeaderBackdrop(height: 44, subtitle: "把每一笔，记在心里。")
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 14) {
                     balanceSection(palette: palette)
                         .staggeredAppear(index: 0)
                     monthSection(palette: palette)
@@ -70,7 +97,7 @@ final class HomePrivacyStore: ObservableObject {
                         .staggeredAppear(index: 3)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -58)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
@@ -155,7 +182,7 @@ final class HomePrivacyStore: ObservableObject {
                         ForEach(Array(value.items.prefix(3).enumerated()), id: \.element.id) { index, account in
                             HStack(spacing: 10) {
                                 Circle()
-                                    .fill(palette.chartColor(at: index))
+                                    .fill(AccountBrandColor.color(name: account.name, type: account.type, fallbackIndex: index, palette: palette))
                                     .frame(width: 8, height: 8)
                                 Text(account.name)
                                     .font(.subheadline.weight(.medium))
@@ -216,31 +243,51 @@ final class HomePrivacyStore: ObservableObject {
         if let point = month.value?.items.last {
             LedgerCard {
                 HStack(alignment: .center) {
-                    LedgerSectionHeading(title: "本月收支", subtitle: point.month + " · 收入包含工资与退款")
+                    LedgerSectionHeading(
+                        title: "本月收支",
+                        subtitle: LedgerFormat.monthDisplay(point.month) + " · 收入包含工资与退款"
+                    )
                     NavigationLink { LedgerStatisticsView(api: api) } label: {
-                        Text("洞悉")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.pillActiveForeground)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(palette.pillActiveBackground, in: Capsule())
+                        HStack(spacing: 4) {
+                            Text("统计").font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(palette.accentSoft, in: Capsule())
                     }
                     .buttonStyle(SpringCardButtonStyle(scale: 0.94))
                 }
                 HStack(spacing: 18) {
-                    LedgerMetric(title: "本月收入", value: LedgerFormat.money(point.incomeCents), tint: palette.incomeTint)
-                    LedgerMetric(title: "本月支出", value: LedgerFormat.money(point.netExpenseCents), tint: palette.expenseTint)
+                    LedgerMetric(
+                        title: "本月收入",
+                        value: balanceHidden ? "••••" : LedgerFormat.money(point.incomeCents),
+                        tint: balanceHidden ? Color.secondary : palette.incomeTint
+                    )
+                    .privacySensitive()
+                    LedgerMetric(
+                        title: "本月支出",
+                        value: balanceHidden ? "••••" : LedgerFormat.money(point.netExpenseCents),
+                        tint: balanceHidden ? Color.secondary : palette.expenseTint
+                    )
+                    .privacySensitive()
                 }
                 SegmentedRatioBar(
                     segments: [
-                        RatioSegment(id: "income", label: "收入", value: Double(max(0, point.incomeCents)),
-                                     detail: LedgerFormat.money(point.incomeCents), color: palette.incomeTint),
-                        RatioSegment(id: "expense", label: "支出", value: Double(max(0, point.netExpenseCents)),
-                                     detail: LedgerFormat.money(point.netExpenseCents), color: palette.chartPalette[1])
+                        RatioSegment(id: "income", label: "收入",
+                                     value: balanceHidden ? 1 : Double(max(0, point.incomeCents)),
+                                     detail: balanceHidden ? "••••" : LedgerFormat.money(point.incomeCents),
+                                     color: palette.incomeTint),
+                        RatioSegment(id: "expense", label: "支出",
+                                     value: balanceHidden ? 1 : Double(max(0, point.netExpenseCents)),
+                                     detail: balanceHidden ? "••••" : LedgerFormat.money(point.netExpenseCents),
+                                     color: palette.expenseTint)
                     ],
                     barHeight: 10,
                     showLegend: false
                 )
+                .opacity(balanceHidden ? 0.28 : 1)
             }
         } else if month.loading {
             LedgerCard { LedgerLoadingView(title: "正在读取本月收支…") }
@@ -359,7 +406,7 @@ final class HomePrivacyStore: ObservableObject {
                     VStack(spacing: 0) {
                         ForEach(value.items) { transaction in
                             Button { selectBill(transaction.id) } label: {
-                                LedgerTransactionRow(transaction: transaction, metadata: value.metadata)
+                                LedgerTransactionRow(transaction: transaction, metadata: value.metadata, hideAmount: balanceHidden)
                             }
                             .buttonStyle(SpringCardButtonStyle(scale: 0.985))
                             if transaction.id != value.items.last?.id {

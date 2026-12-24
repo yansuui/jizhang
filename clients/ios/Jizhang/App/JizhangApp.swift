@@ -207,19 +207,13 @@ struct MainTabView: View {
     @State private var workspace: NativeWorkspaceSheet?
     @StateObject private var presentation: NativePresentationQueue
     @StateObject private var workspaceCompletions: NativeWorkspaceCompletionRelay
-    @StateObject private var tabBarState = FloatingTabBarState()
-    @StateObject private var keyboard = KeyboardVisibilityObserver()
-    @State private var mountedTabs: Set<JizhangTab>
     @State private var activeReviewID: String?
-    @State private var assistantMounted = false
     @State private var assistantVisible = false
     @State private var presentedReview: UUID?
     @State private var presentationRetryCounts: [UUID: Int] = [:]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(api: APIClient, user: AuthenticatedUser, selectedTab: Binding<JizhangTab>, onLogout: @escaping () -> Void) {
         self.api = api; self.user = user; self._selectedTab = selectedTab; self.onLogout = onLogout
-        _mountedTabs = State(initialValue: [selectedTab.wrappedValue])
         _presentation = StateObject(wrappedValue: NativePresentationQueue(ownerIdentity: api.identity))
         _workspaceCompletions = StateObject(wrappedValue: NativeWorkspaceCompletionRelay(ownerIdentity: api.identity))
     }
@@ -295,62 +289,49 @@ struct MainTabView: View {
         .task(id: presentation.observationID) { await presentWhenAvailable() }
     }
 
-    private var tabBarBottomInset: CGFloat {
-        (keyboard.isVisible || tabBarState.isCollapsed) ? 0 : JizhangFloatingTabBar.expandedSafeAreaHeight
-    }
-
     @ViewBuilder
     private var tabShell: some View {
-        let animation = AppMotion.resolve(AppMotion.snappy, reduceMotion: reduceMotion)
-        ZStack {
-            tabLayer(for: .home) {
-                NavigationStack { HomeView(api: api).toolbar { recordButton } }
+        if #available(iOS 26.0, *) {
+            TabView(selection: $selectedTab) {
+                Tab("首页", systemImage: "house", value: JizhangTab.home) {
+                    NavigationStack { HomeView(api: api, onRecord: triggerRecording) }
+                }
+                Tab("账单", systemImage: "list.bullet.rectangle", value: JizhangTab.bills) {
+                    NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
+                }
+                Tab("计划", systemImage: "chart.pie", value: JizhangTab.plan) {
+                    NavigationStack { PlanView(api: api).toolbar { recordButton } }
+                }
+                Tab("AI 助手", systemImage: "sparkles", value: JizhangTab.assistant) {
+                    AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
+                        .onAppear { assistantVisible = true }
+                        .onDisappear { assistantVisible = false }
+                }
+                Tab("我的", systemImage: "person.crop.circle", value: JizhangTab.my) {
+                    NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
+                }
             }
-            tabLayer(for: .bills) {
+            .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            TabView(selection: $selectedTab) {
+                NavigationStack { HomeView(api: api, onRecord: triggerRecording) }
+                    .tabItem { Label("首页", systemImage: "house") }
+                    .tag(JizhangTab.home)
                 NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
-            }
-            tabLayer(for: .plan) {
+                    .tabItem { Label("账单", systemImage: "list.bullet.rectangle") }
+                    .tag(JizhangTab.bills)
                 NavigationStack { PlanView(api: api).toolbar { recordButton } }
-            }
-            tabLayer(for: .assistant) {
+                    .tabItem { Label("计划", systemImage: "chart.pie") }
+                    .tag(JizhangTab.plan)
                 AssistantView(api: api, launch: assistantLaunch, onLaunchCheckpoint: reminders.checkpoint)
-                    .onAppear {
-                        assistantMounted = true
-                        assistantVisible = (selectedTab == .assistant)
-                    }
-                    .onDisappear {
-                        assistantMounted = false
-                        assistantVisible = false
-                    }
-            }
-            tabLayer(for: .my) {
+                    .onAppear { assistantVisible = true }
+                    .onDisappear { assistantVisible = false }
+                    .tabItem { Label("AI 助手", systemImage: "sparkles") }
+                    .tag(JizhangTab.assistant)
                 NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
+                    .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                    .tag(JizhangTab.my)
             }
-        }
-        .safeAreaPadding(.bottom, tabBarBottomInset)
-        .animation(animation, value: tabBarBottomInset)
-        .overlay(alignment: .bottom) {
-            if !keyboard.isVisible {
-                JizhangFloatingTabBar(selectedTab: $selectedTab, state: tabBarState)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-            }
-        }
-        .onChange(of: selectedTab) { _, next in
-            mountedTabs.insert(next)
-            assistantVisible = (next == .assistant && assistantMounted)
-        }
-    }
-
-    @ViewBuilder
-    private func tabLayer<Content: View>(for tab: JizhangTab, @ViewBuilder content: () -> Content) -> some View {
-        if mountedTabs.contains(tab) {
-            let active = selectedTab == tab
-            content()
-                .opacity(active ? 1 : 0)
-                .allowsHitTesting(active)
-                .accessibilityHidden(!active)
-                .zIndex(active ? 1 : 0)
         }
     }
 

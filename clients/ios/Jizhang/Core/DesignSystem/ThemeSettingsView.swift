@@ -18,9 +18,9 @@ import SwiftUI
         let palette = theme.preset.palette(for: effectiveScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 136, subtitle: "选择你喜欢的色彩氛围与外观模式。", subtitleBottomPadding: 66)
+                AtmosphericHeaderBackdrop(height: 44, subtitle: "选择你喜欢的色彩氛围与外观模式。")
 
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     livePreviewCard(palette: palette)
                         .staggeredAppear(index: 0)
 
@@ -36,7 +36,7 @@ import SwiftUI
                         .padding(.horizontal, 4)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -52)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }

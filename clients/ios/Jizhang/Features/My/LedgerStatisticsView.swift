@@ -21,9 +21,9 @@ private struct LedgerStatisticsData {
         let palette = preset.palette(for: colorScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 136, subtitle: "洞察分类结构与月度收支趋势。", subtitleBottomPadding: 66)
+                AtmosphericHeaderBackdrop(height: 44, subtitle: "查看分类结构与月度收支趋势。")
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     SlidingFilterBar(
                         options: [
                             SlidingFilterOption(value: "month", title: "本月"),
@@ -65,7 +65,7 @@ private struct LedgerStatisticsData {
                         .padding(.horizontal, 4)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -52)
+                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
@@ -181,7 +181,7 @@ private struct LedgerStatisticsData {
             } else {
                 if let point = highlighted {
                     HStack(spacing: 12) {
-                        StatusBadgePill(title: point.month, color: palette.accent)
+                        StatusBadgePill(title: LedgerFormat.monthDisplay(point.month), color: palette.accent)
                         Text("收 " + LedgerFormat.money(point.incomeCents))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.incomeTint)
@@ -207,7 +207,7 @@ private struct LedgerStatisticsData {
                         .position(by: .value("类型", "支出"))
                         .cornerRadius(6)
                 }
-                .chartForegroundStyleScale(["收入": palette.incomeTint, "支出": palette.chartPalette[1]])
+                .chartForegroundStyleScale(["收入": palette.incomeTint, "支出": palette.expenseTint])
                 .chartYAxisLabel("元")
                 .frame(height: 220)
                 .accessibilityLabel("近六个月收支柱状图，准确金额列在下方")
@@ -220,7 +220,7 @@ private struct LedgerStatisticsData {
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text(point.month).font(.subheadline.weight(.bold)).foregroundStyle(.primary)
+                                    Text(LedgerFormat.monthDisplay(point.month)).font(.subheadline.weight(.bold)).foregroundStyle(.primary)
                                     Spacer()
                                     if let salary = point.salaryIncomeCents, let refund = point.refundIncomeCents {
                                         Text("工资 " + LedgerFormat.money(salary) + " · 退款 " + LedgerFormat.money(refund))
