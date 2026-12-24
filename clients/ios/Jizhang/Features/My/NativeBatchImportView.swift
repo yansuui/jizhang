@@ -34,7 +34,7 @@ import UniformTypeIdentifiers
                         NativeImportReviewSummary(value: review["summary"])
                         if store.result == nil {
                             Button(store.uncertain ? "核对并重试同一确认" : "确认导入上面这些记录") { Task { await store.confirm() } }
-                                .buttonStyle(.borderedProminent).disabled(store.busy)
+                                .buttonStyle(.jizhangProminentCompact).disabled(store.busy)
                         }
                     }
                 }

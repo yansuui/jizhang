@@ -54,7 +54,7 @@ enum AppThemePreset: String, CaseIterable, Identifiable, Codable, Sendable {
                               : UIColor(red: 0.06, green: 0.38, blue: 0.77, alpha: 1)
             case .sunset:
                 return isDark ? UIColor(red: 1.00, green: 0.62, blue: 0.35, alpha: 1)
-                              : UIColor(red: 0.78, green: 0.35, blue: 0.09, alpha: 1)
+                              : UIColor(red: 0.74, green: 0.32, blue: 0.06, alpha: 1)
             case .lavender:
                 return isDark ? UIColor(red: 0.71, green: 0.60, blue: 1.00, alpha: 1)
                               : UIColor(red: 0.39, green: 0.26, blue: 0.78, alpha: 1)
@@ -104,6 +104,7 @@ struct AppThemePalette: Sendable {
     let cardBorder: Color
     let elevatedRow: Color
     let accent: Color
+    let onAccent: Color
     let accentSoft: Color
     let highlightBar: Color
     let pillActiveBackground: Color
@@ -111,10 +112,45 @@ struct AppThemePalette: Sendable {
     let chartPalette: [Color]
     let incomeTint: Color
     let expenseTint: Color
+    let destructiveFill: Color
+    let onDestructive: Color
+    let destructiveText: Color
     let warningTint: Color
     let widgetGradient: [Color]
 
     var isDark: Bool { colorScheme == .dark }
+
+    /// WCAG 2.1 contrast ratio between two resolved sRGB colors (1.0 to 21.0).
+    static func contrastRatio(foreground: UIColor, background: UIColor) -> Double {
+        let l1 = relativeLuminance(foreground)
+        let l2 = relativeLuminance(background)
+        let lighter = max(l1, l2)
+        let darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    /// Picks either crisp white or deep ink depending on which achieves higher WCAG contrast
+    /// against `background` (ideal for dynamic category colors and user-defined hex tints).
+    static func contrastingInk(on background: Color) -> Color {
+        let bg = UIColor(background)
+        let darkInk = UIColor(red: 0.08, green: 0.09, blue: 0.085, alpha: 1)
+        let whiteContrast = contrastRatio(foreground: .white, background: bg)
+        let darkContrast = contrastRatio(foreground: darkInk, background: bg)
+        return whiteContrast >= darkContrast ? .white : Color(red: 0.08, green: 0.09, blue: 0.085)
+    }
+
+    private static func relativeLuminance(_ color: UIColor) -> Double {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func linear(_ component: CGFloat) -> Double {
+            let value = Double(max(0, min(1, component)))
+            return value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
 
     func purposeColor(_ purpose: LedgerPurpose) -> Color {
         switch purpose {
@@ -159,6 +195,14 @@ struct AppThemePalette: Sendable {
         let expenseTint = dark
             ? Color(red: 0.98, green: 0.45, blue: 0.40)
             : Color(red: 0.86, green: 0.27, blue: 0.21)
+        let onAccent = dark
+            ? Color(red: 0.08, green: 0.09, blue: 0.085)
+            : Color.white
+        let destructiveFill = dark
+            ? Color(red: 0.85, green: 0.22, blue: 0.19)
+            : Color(red: 0.80, green: 0.17, blue: 0.14)
+        let onDestructive = Color.white
+        let destructiveText = expenseTint
         let warningTint = dark
             ? Color(red: 0.99, green: 0.72, blue: 0.30)
             : Color(red: 0.85, green: 0.47, blue: 0.06)
@@ -176,7 +220,7 @@ struct AppThemePalette: Sendable {
                     : [Color(red: 0.80, green: 0.96, blue: 0.30), Color(red: 0.93, green: 0.98, blue: 0.77), canvas],
                 headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
                 cardBorder: cardBorder, elevatedRow: elevatedRow,
-                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                accent: accent, onAccent: onAccent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
                 highlightBar: highlight,
                 pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
                 chartPalette: [
@@ -186,7 +230,9 @@ struct AppThemePalette: Sendable {
                     Color(red: 0.16, green: 0.68, blue: 0.45),
                     Color(red: 0.28, green: 0.55, blue: 0.96)
                 ],
-                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                incomeTint: incomeTint, expenseTint: expenseTint,
+                destructiveFill: destructiveFill, onDestructive: onDestructive, destructiveText: destructiveText,
+                warningTint: warningTint,
                 widgetGradient: [Color(red: 0.12, green: 0.34, blue: 0.18), Color(red: 0.05, green: 0.16, blue: 0.11)]
             )
 
@@ -202,7 +248,7 @@ struct AppThemePalette: Sendable {
                     : [Color(red: 0.65, green: 0.86, blue: 1.00), Color(red: 0.89, green: 0.96, blue: 1.00), canvas],
                 headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
                 cardBorder: cardBorder, elevatedRow: elevatedRow,
-                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                accent: accent, onAccent: onAccent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
                 highlightBar: highlight,
                 pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
                 chartPalette: [
@@ -212,14 +258,16 @@ struct AppThemePalette: Sendable {
                     Color(red: 0.47, green: 0.44, blue: 0.95),
                     Color(red: 0.30, green: 0.74, blue: 0.48)
                 ],
-                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                incomeTint: incomeTint, expenseTint: expenseTint,
+                destructiveFill: destructiveFill, onDestructive: onDestructive, destructiveText: destructiveText,
+                warningTint: warningTint,
                 widgetGradient: [Color(red: 0.07, green: 0.26, blue: 0.48), Color(red: 0.04, green: 0.12, blue: 0.24)]
             )
 
         case .sunset:
             let accent = dark
                 ? Color(red: 1.00, green: 0.62, blue: 0.35)
-                : Color(red: 0.78, green: 0.35, blue: 0.09)
+                : Color(red: 0.74, green: 0.32, blue: 0.06)
             let highlight = Color(red: 0.98, green: 0.58, blue: 0.26)
             return AppThemePalette(
                 preset: preset, colorScheme: colorScheme,
@@ -228,7 +276,7 @@ struct AppThemePalette: Sendable {
                     : [Color(red: 1.00, green: 0.82, blue: 0.60), Color(red: 1.00, green: 0.94, blue: 0.87), canvas],
                 headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
                 cardBorder: cardBorder, elevatedRow: elevatedRow,
-                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                accent: accent, onAccent: onAccent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
                 highlightBar: highlight,
                 pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
                 chartPalette: [
@@ -238,7 +286,9 @@ struct AppThemePalette: Sendable {
                     Color(red: 0.85, green: 0.35, blue: 0.45),
                     Color(red: 0.52, green: 0.46, blue: 0.86)
                 ],
-                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                incomeTint: incomeTint, expenseTint: expenseTint,
+                destructiveFill: destructiveFill, onDestructive: onDestructive, destructiveText: destructiveText,
+                warningTint: warningTint,
                 widgetGradient: [Color(red: 0.44, green: 0.20, blue: 0.08), Color(red: 0.20, green: 0.09, blue: 0.05)]
             )
 
@@ -254,7 +304,7 @@ struct AppThemePalette: Sendable {
                     : [Color(red: 0.84, green: 0.77, blue: 1.00), Color(red: 0.95, green: 0.92, blue: 1.00), canvas],
                 headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
                 cardBorder: cardBorder, elevatedRow: elevatedRow,
-                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                accent: accent, onAccent: onAccent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
                 highlightBar: highlight,
                 pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
                 chartPalette: [
@@ -264,7 +314,9 @@ struct AppThemePalette: Sendable {
                     Color(red: 0.26, green: 0.76, blue: 0.62),
                     Color(red: 0.96, green: 0.75, blue: 0.30)
                 ],
-                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                incomeTint: incomeTint, expenseTint: expenseTint,
+                destructiveFill: destructiveFill, onDestructive: onDestructive, destructiveText: destructiveText,
+                warningTint: warningTint,
                 widgetGradient: [Color(red: 0.25, green: 0.16, blue: 0.47), Color(red: 0.11, green: 0.08, blue: 0.23)]
             )
 
@@ -280,7 +332,7 @@ struct AppThemePalette: Sendable {
                     : [Color(red: 1.00, green: 0.76, blue: 0.84), Color(red: 1.00, green: 0.94, blue: 0.96), canvas],
                 headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
                 cardBorder: cardBorder, elevatedRow: elevatedRow,
-                accent: accent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
+                accent: accent, onAccent: onAccent, accentSoft: accent.opacity(dark ? 0.18 : 0.12),
                 highlightBar: highlight,
                 pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
                 chartPalette: [
@@ -290,7 +342,9 @@ struct AppThemePalette: Sendable {
                     Color(red: 0.19, green: 0.74, blue: 0.66),
                     Color(red: 0.95, green: 0.75, blue: 0.28)
                 ],
-                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                incomeTint: incomeTint, expenseTint: expenseTint,
+                destructiveFill: destructiveFill, onDestructive: onDestructive, destructiveText: destructiveText,
+                warningTint: warningTint,
                 widgetGradient: [Color(red: 0.45, green: 0.12, blue: 0.25), Color(red: 0.20, green: 0.06, blue: 0.12)]
             )
 
@@ -308,7 +362,7 @@ struct AppThemePalette: Sendable {
                     : [Color(red: 0.86, green: 0.88, blue: 0.91), Color(red: 0.95, green: 0.96, blue: 0.97), canvas],
                 headerInk: headerInk, canvas: canvas, cardSurface: cardSurface,
                 cardBorder: cardBorder, elevatedRow: elevatedRow,
-                accent: accent, accentSoft: accent.opacity(dark ? 0.16 : 0.08),
+                accent: accent, onAccent: onAccent, accentSoft: accent.opacity(dark ? 0.16 : 0.08),
                 highlightBar: highlight,
                 pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
                 chartPalette: [
@@ -318,7 +372,9 @@ struct AppThemePalette: Sendable {
                     Color(red: 0.26, green: 0.64, blue: 0.49),
                     Color(red: 0.56, green: 0.60, blue: 0.66)
                 ],
-                incomeTint: incomeTint, expenseTint: expenseTint, warningTint: warningTint,
+                incomeTint: incomeTint, expenseTint: expenseTint,
+                destructiveFill: destructiveFill, onDestructive: onDestructive, destructiveText: destructiveText,
+                warningTint: warningTint,
                 widgetGradient: [Color(red: 0.16, green: 0.18, blue: 0.20), Color(red: 0.07, green: 0.08, blue: 0.09)]
             )
         }

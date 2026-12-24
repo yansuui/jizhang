@@ -122,10 +122,9 @@ import UIKit
                         Text("重试解析（无需重新识字）")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                            .padding(.vertical, 4)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.accent)
+                    .buttonStyle(.jizhangProminent)
                 } else if !store.imageDataList.isEmpty {
                     Button {
                         store.launchRecognition()
@@ -133,10 +132,9 @@ import UIKit
                         Text("开始识别（\(store.imageDataList.count) 张）")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                            .padding(.vertical, 4)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.accent)
+                    .buttonStyle(.jizhangProminent)
                     .disabled(loadingPhotos)
                 }
             }
@@ -538,16 +536,15 @@ import UIKit
                 } label: {
                     HStack(spacing: 8) {
                         if store.stage == .submitting {
-                            ProgressView().tint(.white)
+                            ProgressView()
                         }
                         Text(commitButtonTitle)
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 2)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.accent)
+                .buttonStyle(.jizhangProminent)
                 .disabled(store.stage == .submitting || (!store.isCommitFrozen && store.selectedCandidates.isEmpty))
             }
             .padding(.horizontal, 16)
@@ -581,10 +578,9 @@ import UIKit
                 Text("完成")
                     .fontWeight(.semibold)
                     .frame(maxWidth: 220)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 2)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(AppTheme.accent)
+            .buttonStyle(.jizhangProminent)
             .padding(.top, 6)
             Spacer()
         }

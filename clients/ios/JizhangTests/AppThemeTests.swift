@@ -114,4 +114,47 @@ final class AppThemeTests: XCTestCase {
         XCTAssertNotEqual(keyA1, keyA2)
         XCTAssertNotEqual(keyA1, keyB1)
     }
+
+    func testAllThemeButtonColorPairsMeetWCAGContrast() {
+        for preset in AppThemePreset.allCases {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let palette = preset.palette(for: scheme)
+                let accentRatio = AppThemePalette.contrastRatio(
+                    foreground: UIColor(palette.onAccent),
+                    background: UIColor(palette.accent)
+                )
+                XCTAssertGreaterThanOrEqual(
+                    accentRatio, 4.5,
+                    "\(preset.rawValue) \(scheme) accent/onAccent contrast \(accentRatio) < 4.5"
+                )
+
+                let destructiveRatio = AppThemePalette.contrastRatio(
+                    foreground: UIColor(palette.onDestructive),
+                    background: UIColor(palette.destructiveFill)
+                )
+                XCTAssertGreaterThanOrEqual(
+                    destructiveRatio, 4.5,
+                    "\(preset.rawValue) \(scheme) destructive contrast \(destructiveRatio) < 4.5"
+                )
+
+                let pillRatio = AppThemePalette.contrastRatio(
+                    foreground: UIColor(palette.pillActiveForeground),
+                    background: UIColor(palette.pillActiveBackground)
+                )
+                XCTAssertGreaterThanOrEqual(
+                    pillRatio, 4.5,
+                    "\(preset.rawValue) \(scheme) pill contrast \(pillRatio) < 4.5"
+                )
+
+                for color in palette.chartPalette {
+                    let ink = AppThemePalette.contrastingInk(on: color)
+                    let ratio = AppThemePalette.contrastRatio(foreground: UIColor(ink), background: UIColor(color))
+                    XCTAssertGreaterThanOrEqual(
+                        ratio, 4.0,
+                        "\(preset.rawValue) \(scheme) chart icon contrast \(ratio) < 4.0"
+                    )
+                }
+            }
+        }
+    }
 }

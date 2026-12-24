@@ -73,6 +73,102 @@ enum LedgerAmountExpression {
     }
 }
 
+/// Top-level bookkeeping mode exposed in both editor layouts.
+enum LedgerEditorMode: Int, CaseIterable, Hashable, Identifiable {
+    case expense = 0
+    case income = 1
+    case refund = 2
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .expense: return "支出"
+        case .income: return "收入"
+        case .refund: return "退款"
+        }
+    }
+}
+
+enum LedgerKeypadKey: Equatable {
+    case digit(Int)
+    case decimal
+    case plus
+    case minus
+    case backspace
+    case clear
+}
+
+/// Pure input reducer for Mode A's built-in 4×4 calculator keypad.
+enum LedgerKeypadInput {
+    static func needsEvaluation(_ text: String) -> Bool {
+        LedgerAmountExpression.containsOperator(text)
+    }
+
+    static func apply(_ key: LedgerKeypadKey, to current: String) -> String {
+        switch key {
+        case .clear:
+            return ""
+        case .backspace:
+            guard !current.isEmpty else { return "" }
+            return String(current.dropLast())
+        case .plus:
+            return appendOperator("+", to: current)
+        case .minus:
+            return appendOperator("-", to: current)
+        case .decimal:
+            let term = currentTerm(in: current)
+            guard !term.contains(".") else { return current }
+            if term.isEmpty {
+                return current + "0."
+            }
+            return current + "."
+        case .digit(let value):
+            guard (0...9).contains(value) else { return current }
+            let digitChar = String(value)
+            let term = currentTerm(in: current)
+            if let dotIndex = term.firstIndex(of: ".") {
+                let decimals = term.distance(from: term.index(after: dotIndex), to: term.endIndex)
+                guard decimals < 2 else { return current }
+                return current + digitChar
+            }
+            // Cap integer digits per term to 12 to stay comfortably below Int64/safe-integer limits.
+            guard term.count < 12 else { return current }
+            if term == "0" {
+                return String(current.dropLast()) + digitChar
+            }
+            return current + digitChar
+        }
+    }
+
+    private static func appendOperator(_ op: String, to current: String) -> String {
+        var text = current
+        while let last = text.last, last == "+" || last == "-" || last == "−" || last == "＋" {
+            text.removeLast()
+        }
+        guard !text.isEmpty else { return "" }
+        if text.last == "." {
+            text.removeLast()
+            guard !text.isEmpty else { return "" }
+        }
+        // Prevent starting an expression with a zero term (e.g. "0+"), which LedgerTransactionDraft rejects.
+        let term = currentTerm(in: text)
+        if (try? LedgerTransactionDraft.cents(term)) == nil {
+            return current
+        }
+        return text + op
+    }
+
+    private static func currentTerm(in text: String) -> String {
+        var result = ""
+        for ch in text.reversed() {
+            if ch == "+" || ch == "-" || ch == "＋" || ch == "−" { break }
+            result.insert(ch, at: result.startIndex)
+        }
+        return result
+    }
+}
+
 struct LedgerBillPurposeSnapshot: Decodable {
     struct Facts: Decodable {
         let transactionId: String
@@ -205,6 +301,7 @@ private struct LedgerBillPendingWrite {
     @Published private(set) var conflictSource: LedgerTransaction?
     private var snapshot: LedgerBillPurposeSnapshot.Facts?
     private var baseline: LedgerTransactionDraft?
+    private var retainedRefundLinkedTxIds: [String] = []
     private var needsConflictRefresh = false
     private let transaction: LedgerTransaction?
     private let refundOf: LedgerTransaction?
@@ -295,6 +392,100 @@ private struct LedgerBillPendingWrite {
         }
         draft.amount = LedgerTransactionDraft.amountText(cents)
         error = nil
+    }
+
+    var editorMode: LedgerEditorMode {
+        if draft.isRefund { return .refund }
+        return draft.type == .income ? .income : .expense
+    }
+
+    func selectMode(_ mode: LedgerEditorMode) {
+        guard mode != editorMode else { return }
+        if draft.isRefund && !draft.refundLinkedTxIds.isEmpty {
+            retainedRefundLinkedTxIds = draft.refundLinkedTxIds
+        }
+        switch mode {
+        case .expense:
+            draft.isRefund = false
+            draft.refundLinkedTxIds = []
+            draft.type = .expense
+            let expenseCategories = metadata.categories.filter { $0.type == LedgerBillKind.expense.rawValue }
+            if !expenseCategories.contains(where: { $0.id == draft.categoryId }) {
+                draft.categoryId = expenseCategories.first?.id ?? ""
+            }
+        case .income:
+            let wasRefund = draft.isRefund
+            draft.isRefund = false
+            draft.refundLinkedTxIds = []
+            draft.type = .income
+            draft.purpose = nil
+            let incomeCategories = metadata.categories.filter { $0.type == LedgerBillKind.income.rawValue }
+            let preferred = incomeCategories.first(where: { !$0.name.contains("退款") }) ?? incomeCategories.first
+            let currentCategory = incomeCategories.first(where: { $0.id == draft.categoryId })
+            if currentCategory == nil || (wasRefund && currentCategory?.name.contains("退款") == true) {
+                draft.categoryId = preferred?.id ?? ""
+            }
+        case .refund:
+            setRefund(true)
+            if draft.refundLinkedTxIds.isEmpty {
+                if !retainedRefundLinkedTxIds.isEmpty {
+                    draft.refundLinkedTxIds = retainedRefundLinkedTxIds
+                } else if let baselineLinks = baseline?.refundLinkedTxIds, !baselineLinks.isEmpty {
+                    draft.refundLinkedTxIds = baselineLinks
+                }
+            }
+        }
+        error = nil
+    }
+
+    func applyKeypad(_ key: LedgerKeypadKey) {
+        draft.amount = LedgerKeypadInput.apply(key, to: draft.amount)
+        if error == LedgerBillEditError.invalidAmount.localizedDescription {
+            error = nil
+        }
+    }
+
+    /// Toggles one original expense inside `refundLinkedTxIds` and smartly prefills untouched
+    /// account/note defaults when selecting the first original bill for a new refund.
+    func toggleRefundSource(_ source: LedgerTransaction) {
+        guard source.type == .expense, !source.isRefund else { return }
+        if !draft.isRefund {
+            setRefund(true)
+        }
+        if let idx = draft.refundLinkedTxIds.firstIndex(of: source.id) {
+            draft.refundLinkedTxIds.remove(at: idx)
+            return
+        }
+        let wasEmpty = draft.refundLinkedTxIds.isEmpty
+        draft.refundLinkedTxIds.append(source.id)
+        if wasEmpty && transaction == nil {
+            if metadata.accounts.contains(where: { $0.id == source.accountId }) {
+                draft.accountId = source.accountId
+            }
+            if draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let label = source.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                draft.note = label.isEmpty ? "退款" : "退款：" + label
+            }
+        }
+        if error == LedgerBillEditError.invalidRefund.localizedDescription {
+            error = nil
+        }
+    }
+
+    /// Resets entry-specific fields after a successful create so "再记一笔" can continue smoothly
+    /// while preserving the active mode, category, account, and date.
+    func resetForNextEntry() {
+        guard transaction == nil, !saving, !awaitingReconciliation else { return }
+        draft.amount = ""
+        draft.note = ""
+        draft.tags = ""
+        if draft.isRefund {
+            draft.refundLinkedTxIds = []
+        }
+        retainedRefundLinkedTxIds = []
+        error = nil
+        committed = false
+        pending = nil
     }
 
     /// A refund is an income row that links back to the expenses it offsets. Turning the flag on

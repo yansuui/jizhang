@@ -151,7 +151,7 @@ struct LedgerIncomeAllocationRequest: Equatable {
                         .font(compact ? .footnote : .subheadline.weight(.medium))
                         .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? nil : 36)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.jizhangProminentCompact)
                 .disabled(store.busyId != nil)
                 .accessibilityIdentifier("income-allocate")
                 .accessibilityHint("按当前四用途比例把这一笔收入拆成四份；不会记成工资")

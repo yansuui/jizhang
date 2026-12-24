@@ -51,7 +51,7 @@ import UniformTypeIdentifiers
                     }
                     if store.result == nil {
                         Button(store.uncertain ? "核对并重试原确认" : "确认导入整个文件") { Task { await store.confirm() } }
-                            .buttonStyle(.borderedProminent).disabled(store.busy)
+                            .buttonStyle(.jizhangProminentCompact).disabled(store.busy)
                     }
                 }
             }

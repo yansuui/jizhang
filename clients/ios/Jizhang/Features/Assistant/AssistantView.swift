@@ -563,7 +563,7 @@ private struct AssistantChatView: View {
                             if reduceMotion { proxy.scrollTo("assistant-bottom", anchor: .bottom) }
                             else { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("assistant-bottom", anchor: .bottom) } }
                         } label: { Label("有新回复", systemImage: "arrow.down").font(.subheadline.weight(.medium)) }
-                            .buttonStyle(.borderedProminent).tint(AppTheme.accent).clipShape(Capsule()).padding(.bottom, 10)
+                            .buttonStyle(.jizhangProminentCapsule).padding(.bottom, 10)
                     }
                 }
             }
@@ -835,7 +835,7 @@ private struct AssistantMessageBubble: View {
             if pending {
                 Text("尚未修改账本，请核对后确认。").font(.caption).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 10) {
-                    Button("查看并确认") { onReview(card) }.buttonStyle(.borderedProminent).disabled(!mayConfirm)
+                    Button("查看并确认") { onReview(card) }.buttonStyle(.jizhangProminentCompact).disabled(!mayConfirm)
                     HStack(spacing: 12) {
                         Button("调整草案") { onRevise(card) }.buttonStyle(.bordered).disabled(!mayConfirm)
                         Button("取消草案", role: .cancel) { onCancel(card) }.buttonStyle(.bordered).disabled(!mayCancel)

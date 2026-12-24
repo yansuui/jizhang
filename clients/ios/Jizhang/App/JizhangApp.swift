@@ -173,6 +173,7 @@ struct MainTabView: View {
             presentation.enqueue(.workspace(route), owner: api.identity)
         })
         .environment(\.jizhangCanManageInvitations, user.canManageInvitations)
+        .environment(\.jizhangAccountScope, "\(api.baseURL.absoluteString)|\(user.id ?? user.username)")
         .sheet(item: $recording, onDismiss: retryPendingPresentation) { sheet in
             LedgerTransactionEditor(api: api, onSaved: { recording = nil })
                 .onAppear { presentation.acknowledgeAppearance(sheet.requestID) }

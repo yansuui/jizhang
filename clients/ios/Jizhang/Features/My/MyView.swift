@@ -7,6 +7,7 @@ import Combine
     let onLogout: () -> Void
     @State private var confirmingLogout = false
     @ObservedObject private var themeStore = ThemeStore.shared
+    @ObservedObject private var styleStore = BookkeepingStyleStore.shared
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
@@ -179,6 +180,30 @@ import Combine
                             Circle().fill(color).frame(width: 10, height: 10)
                         }
                     }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(12)
+                .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(SpringCardButtonStyle(scale: 0.98))
+
+            NavigationLink { BookkeepingStyleSettingsView(store: styleStore) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: styleStore.style.symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.chartPalette[1])
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("记账界面风格")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(styleStore.style.title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    StatusBadgePill(title: styleStore.style == .keypad ? "键盘" : "卡片", color: palette.accent)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.tertiary)

@@ -152,10 +152,21 @@ struct LedgerTransactionPage: Decodable {
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.jizhangAccountScope) private var accountScope
+    @ObservedObject private var pinStore = RefundSourcePinStore.shared
 
-    private enum BillsSheet: String, Identifiable {
-        case dates, billOCR
-        var id: String { rawValue }
+    private enum BillsSheet: Identifiable {
+        case dates
+        case billOCR
+        case refund(LedgerTransaction)
+
+        var id: String {
+            switch self {
+            case .dates: return "dates"
+            case .billOCR: return "billOCR"
+            case .refund(let tx): return "refund:" + tx.id
+            }
+        }
     }
 
     /// 默认进入「本月」；显式传入查询（账户/分类/标签入口）保留其自己的日期范围。
@@ -205,6 +216,10 @@ struct LedgerTransactionPage: Decodable {
             case .billOCR:
                 NavigationStack {
                     BillImageImportView(api: api, isModal: true)
+                }
+            case .refund(let original):
+                LedgerTransactionEditor(api: api, refundOf: original) {
+                    activeSheet = nil
                 }
             }
         }
@@ -311,6 +326,29 @@ struct LedgerTransactionPage: Decodable {
                             .padding(.vertical, 4)
                     }
                     .buttonStyle(SpringCardButtonStyle(scale: 0.985))
+                    .contextMenu {
+                        Button {
+                            selectBill(transaction.id)
+                        } label: {
+                            Label("查看详情", systemImage: "doc.text")
+                        }
+                        if transaction.type == .expense && !transaction.isRefund {
+                            let pinned = pinStore.isPinned(transaction.id, scope: accountScope)
+                            Button {
+                                activeSheet = .refund(transaction)
+                            } label: {
+                                Label("记录退款", systemImage: "arrow.uturn.backward")
+                            }
+                            Button {
+                                pinStore.togglePin(transaction.id, scope: accountScope)
+                            } label: {
+                                Label(
+                                    pinned ? "取消置顶常退原单" : "置顶为常退原单",
+                                    systemImage: pinned ? "pin.slash" : "pin"
+                                )
+                            }
+                        }
+                    }
                     if transaction.id != transactions.last?.id {
                         Divider().padding(.leading, 70).padding(.trailing, 16).opacity(0.55)
                     }

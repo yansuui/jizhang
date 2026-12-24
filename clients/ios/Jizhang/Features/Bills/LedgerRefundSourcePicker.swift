@@ -1,5 +1,21 @@
 import SwiftUI
 
+enum RefundSourceFilterMode: Int, CaseIterable, Hashable, Identifiable {
+    case all = 0
+    case recent30Days = 1
+    case sameAmount = 2
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .recent30Days: return "近30天"
+        case .sameAmount: return "同金额"
+        }
+    }
+}
+
 /// Server-authoritative page of original expenses for one refund. Only expenses can be linked:
 /// the server rejects a link to an income, to another refund, or to a deleted row.
 @MainActor final class LedgerRefundSourceStore: ObservableObject {
@@ -12,22 +28,48 @@ import SwiftUI
     private let pageSize = 30
     private var generation = 0
     private var text = ""
+    private var filter: RefundSourceFilterMode = .all
+    private var suggestedAmountCents: Int64?
 
     var hasMore: Bool { items.count < total }
-    private var isSearching: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var effectiveSearchText: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if filter == .sameAmount, let cents = suggestedAmountCents, cents > 0 {
+            return LedgerTransactionDraft.amountText(cents)
+        }
+        return ""
+    }
+    private var isSearching: Bool { !effectiveSearchText.isEmpty }
 
     /// Expenses only: a refund is income-typed, so it can never appear as its own original bill.
     private var query: LedgerBillQuery {
         var query = LedgerBillQuery()
         query.type = LedgerBillKind.expense.rawValue
-        query.text = text
+        query.text = effectiveSearchText
+        if filter == .recent30Days {
+            let now = Date()
+            let calendar = LedgerBillDates.calendar
+            if let start = calendar.date(byAdding: .day, value: -30, to: now),
+               let bounds = LedgerBillDates.range(start: start, end: now) {
+                query.from = bounds.from
+                query.to = bounds.to
+            }
+        }
         return query
     }
 
-    func reload(api: APIClient, text: String) async {
+    func reload(
+        api: APIClient,
+        text: String,
+        filter: RefundSourceFilterMode = .all,
+        suggestedAmountCents: Int64? = nil
+    ) async {
         generation += 1
         let ticket = generation
         self.text = text
+        self.filter = filter
+        self.suggestedAmountCents = suggestedAmountCents
         let query = self.query
         let searching = self.isSearching
         loading = true
@@ -74,74 +116,196 @@ import SwiftUI
     let api: APIClient
     let metadata: LedgerMetadata
     @Binding var selectedIds: [String]
+    var suggestedAmountCents: Int64? = nil
+    var onResolvedTransactions: (([LedgerTransaction]) -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.jizhangAccountScope) private var accountScope
+    @ObservedObject private var pinStore = RefundSourcePinStore.shared
     @StateObject private var store = LedgerRefundSourceStore()
     @State private var text = ""
+    @State private var filter: RefundSourceFilterMode = .all
+    @State private var pinnedItems: [LedgerTransaction] = []
+
+    private var availableFilters: [SlidingFilterOption<RefundSourceFilterMode>] {
+        var options: [SlidingFilterOption<RefundSourceFilterMode>] = [
+            SlidingFilterOption(value: .all, title: RefundSourceFilterMode.all.title),
+            SlidingFilterOption(value: .recent30Days, title: RefundSourceFilterMode.recent30Days.title)
+        ]
+        if let suggestedAmountCents, suggestedAmountCents > 0 {
+            options.append(SlidingFilterOption(value: .sameAmount, title: "同金额 \(LedgerFormat.money(suggestedAmountCents))"))
+        }
+        return options
+    }
+
+    private var displayedItems: [LedgerTransaction] {
+        let hasManualSearch = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !hasManualSearch, filter == .sameAmount, let target = suggestedAmountCents, target > 0 else {
+            return store.items
+        }
+        let exact = store.items.filter { $0.amountCents == target }
+        return exact.isEmpty ? store.items : exact
+    }
+
+    private var listSectionTitle: String {
+        let hasManualSearch = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasManualSearch { return "搜索结果" }
+        switch filter {
+        case .all: return "全部支出"
+        case .recent30Days: return "近 30 天支出"
+        case .sameAmount:
+            if let target = suggestedAmountCents, target > 0 {
+                let exactCount = store.items.filter { $0.amountCents == target }.count
+                return exactCount > 0 ? "同金额支出" : "含相近金额支出"
+            }
+            return "同金额支出"
+        }
+    }
+
+    private var reloadTrigger: String {
+        "\(text)|\(filter.rawValue)|\(suggestedAmountCents ?? 0)"
+    }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         NavigationStack {
             List {
                 Section {
-                    HStack {
-                        Text("已选择 \(selectedIds.count) 笔原支出").font(.subheadline)
-                        Spacer(minLength: 8)
-                        if !selectedIds.isEmpty {
-                            Button("清空") { selectedIds = [] }.font(.footnote)
-                        }
-                    }
-                }
-                if store.loading && !store.hasLoaded { LedgerLoadingView(title: "正在读取支出…") }
-                if let error = store.error {
-                    LedgerErrorView(message: error, showingPrevious: !store.items.isEmpty) {
-                        Task { await store.reload(api: api, text: text) }
-                    }
-                }
-                if store.hasLoaded && store.items.isEmpty && store.error == nil {
-                    LedgerEmptyView(title: "没有可关联的支出",
-                                    message: "只有支出可以作为退款原单；退款本身不能再被关联。",
-                                    symbol: "arrow.up.right")
-                }
-                ForEach(store.items) { transaction in
-                    Button { toggle(transaction.id) } label: {
-                        HStack(spacing: 12) {
-                            LedgerTransactionRow(transaction: transaction, metadata: metadata)
-                            Image(systemName: selectedIds.contains(transaction.id) ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(selectedIds.contains(transaction.id) ? AppTheme.accent : Color.secondary)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(selectedIds.contains(transaction.id) ? "已关联" : "未关联")
-                }
-                if store.hasMore {
-                    Button { Task { await store.next(api: api) } } label: {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Spacer()
-                            if store.loadingMore { ProgressView() } else { Text("加载更多") }
-                            Spacer()
+                            Text("已选择 \(selectedIds.count) 笔原支出")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer(minLength: 8)
+                            if !selectedIds.isEmpty {
+                                Button("清空") { selectedIds = [] }
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
+                            }
                         }
-                    }.disabled(store.loading || store.loadingMore)
+                        SlidingFilterBar(
+                            options: availableFilters,
+                            selection: $filter,
+                            style: .blackPill,
+                            scrollable: true
+                        )
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                if !pinnedItems.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section {
+                        ForEach(pinnedItems) { transaction in
+                            sourceRow(transaction, palette: palette, showPinnedTag: true)
+                        }
+                    } header: {
+                        Label("已置顶常退原单", systemImage: "pin.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(palette.accent)
+                    }
+                }
+
+                Section {
+                    if store.loading && !store.hasLoaded { LedgerLoadingView(title: "正在读取支出…") }
+                    if let error = store.error {
+                        LedgerErrorView(message: error, showingPrevious: !store.items.isEmpty) {
+                            Task { await store.reload(api: api, text: text, filter: filter, suggestedAmountCents: suggestedAmountCents) }
+                        }
+                    }
+                    if store.hasLoaded && store.items.isEmpty && store.error == nil {
+                        LedgerEmptyView(title: "没有匹配的支出",
+                                        message: "只有支出可以作为退款原单；可切换筛选或直接输入金额/备注搜索。",
+                                        symbol: "arrow.up.right")
+                    }
+                    ForEach(displayedItems) { transaction in
+                        sourceRow(transaction, palette: palette, showPinnedTag: false)
+                    }
+                    if store.hasMore {
+                        Button { Task { await store.next(api: api) } } label: {
+                            HStack {
+                                Spacer()
+                                if store.loadingMore { ProgressView() } else { Text("加载更多") }
+                                Spacer()
+                            }
+                        }.disabled(store.loading || store.loadingMore)
+                    }
+                } header: {
+                    Text(listSectionTitle)
                 }
             }
             .navigationTitle("选择原支出")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $text, prompt: "搜索备注、分类或标签")
+            .searchable(text: $text, prompt: "搜索备注、分类、标签或金额")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
-            // First appearance loads immediately; typing debounces like the bill search.
-            .task(id: text) {
+            .task(id: reloadTrigger) {
                 if !text.isEmpty {
                     do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                 }
-                await store.reload(api: api, text: text)
+                await store.reload(api: api, text: text, filter: filter, suggestedAmountCents: suggestedAmountCents)
+                onResolvedTransactions?(store.items)
+            }
+            .task(id: pinStore.version) {
+                let ids = pinStore.pinnedIds(scope: accountScope)
+                let loaded = await RefundSourceDetailLoader.load(ids: ids, api: api, pinStore: pinStore, scope: accountScope)
+                pinnedItems = loaded
+                if !loaded.isEmpty {
+                    onResolvedTransactions?(loaded)
+                }
             }
         }
     }
 
-    private func toggle(_ id: String) {
-        if let index = selectedIds.firstIndex(of: id) { selectedIds.remove(at: index) }
-        else { selectedIds.append(id) }
+    private func sourceRow(_ transaction: LedgerTransaction, palette: AppThemePalette, showPinnedTag: Bool) -> some View {
+        let selected = selectedIds.contains(transaction.id)
+        let pinned = pinStore.isPinned(transaction.id, scope: accountScope)
+        return HStack(spacing: 10) {
+            Button {
+                toggle(transaction)
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        LedgerTransactionRow(transaction: transaction, metadata: metadata)
+                        if let refund = transaction.refundSummary, refund.refundCount > 0 {
+                            let remaining = max(0, transaction.amountCents - refund.totalRefundCents)
+                            Text("已退 \(LedgerFormat.money(refund.totalRefundCents))（\(refund.refundCount) 笔）· 剩余 \(LedgerFormat.money(remaining))")
+                                .font(.caption2)
+                                .foregroundStyle(palette.accent)
+                                .padding(.leading, 54)
+                        }
+                    }
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selected ? palette.accent : Color.secondary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(selected ? "已关联" : "未关联")
+
+            Button {
+                pinStore.togglePin(transaction.id, scope: accountScope)
+            } label: {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(pinned ? palette.accent : Color.secondary.opacity(0.75))
+                    .frame(width: 34, height: 34)
+                    .background(
+                        (pinned ? palette.accentSoft : palette.elevatedRow),
+                        in: Circle()
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(pinned ? "取消置顶" : "置顶为常退原单")
+        }
+    }
+
+    private func toggle(_ transaction: LedgerTransaction) {
+        onResolvedTransactions?([transaction])
+        if let index = selectedIds.firstIndex(of: transaction.id) { selectedIds.remove(at: index) }
+        else { selectedIds.append(transaction.id) }
     }
 }

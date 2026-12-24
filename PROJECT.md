@@ -32,9 +32,12 @@
 
 ### 2.2 iOS 客户端（`clients/ios`）
 - **视觉与动效体系（有数风格 + iOS 26 原生液态玻璃）**：
-  - **6 套精选多彩主题 + 外观模式（`Shared/AppTheme.swift` + `ThemeSettingsView`）**：青柠有数（默认）、晴空冰川、暖阳琥珀、暮光薰衣、莓果珊瑚、极简石墨，支持浅/深色与跟随系统，主存储于 `UserDefaults.standard`（免付费开发者账号依赖），App Group 可用时自动镜像同步给桌面小组件；
+  - **6 套精选多彩主题 + 外观模式 + 高对比度按钮系统（`Shared/AppTheme.swift` + `ThemeSettingsView` + `ThemeButtons.swift`）**：青柠有数（默认）、晴空冰川、暖阳琥珀、暮光薰衣、莓果珊瑚、极简石墨，支持浅/深色与跟随系统，主存储于 `UserDefaults.standard`（免付费开发者账号依赖），App Group 可用时自动镜像同步给桌面小组件；内置 `onAccent` / `destructiveFill` / `onDestructive` 语义对比色、`JizhangGlassActionButton` 与 `JizhangProminentButtonStyle`（全 6 主题 × 浅/深色 WCAG 对比度 ≥ 4.5:1 单元测试覆盖）；
   - **共享动效与数据可视化底座（`Jizhang/Core/DesignSystem/`）**：弹性氛围渐变顶栏（`AtmosphericHeaderBackdrop`）、跨层悬浮总览卡（`HeroOverviewCard`）、数字滚动（`RollingMoneyText`）、黑底胶囊/主题下划线弹簧筛选条（`SlidingFilterBar`）、带游标进度条（`CursorProgressBar`）、多色横向分段占比条（`SegmentedRatioBar`）、按压回弹与交错入场（`SpringCardButtonStyle` / `StaggeredAppearModifier`），全套尊重 `accessibilityReduceMotion`；
   - **iOS 26 原生可收缩液态玻璃（`LiquidGlass.swift` + `MainTabView`）**：基于 `#available(iOS 26.0, *)` 启用声明式 `Tab` + `.tabBarMinimizeBehavior(.onScrollDown)`、`.glassEffect`、`GlassEffectContainer` 与 `.scrollEdgeEffectStyle(.soft, for: .top)`，并在 iOS 17–18 自动降级为原生材质与高光描边。
+- **双模式记账与快捷退款关联（`LedgerTransactionEditor` + `BookkeepingStyle.swift` + `RefundSourcePinStore.swift`）**：
+  - 顶层「支出 | 收入 | 退款」三段切换，支持在「我的 → 记账界面风格」与记账页右上角自由切换**速记键盘模式**（4 列彩色图标分类网格 + 底部 4×4 内置计算器数字键盘 + 「再记一笔」连续记账）与**卡片表单模式**（有数圆角卡片 + 系统数字键盘 + 键盘附件栏轻量加减）；两种模式共享 `LedgerTransactionEditorStore` 校验、乐观锁冲突对照与 `operationId` 幂等恢复；
+  - 退款工作流支持按账号作用域隔离的**置顶原支出 / 最近常退原单**（详情卡、账单列表长按菜单与原单选择器均可一键置顶，解决充值回款类原单沉底问题）、内联一键关联、按 `全部 / 近30天 / 同金额` 与金额搜索筛选，以及基于服务端实时 `refundSummary`/`refundDetails` 计算的整数分快捷金额胶囊（`上次` / `剩余` / `全额` / `1/2` / `1/3` / `1/4`）。
 - **核心页面**：首页（弹性氛围头 + 跨层资产总览卡、本月收支分段占比条、2×2 多彩快捷宫格含「图片识账」与「物品陈列」、卡片化最近账单）、账单（黑底胶囊收支筛选、按日独立圆角卡片与服务端权威每日小计、居中悬浮详情卡片配液态玻璃操作条、左上角「识图」入口与右上角「+」记一笔）、计划（跨层四用途总览卡与四色分段条、「智能发现」风格待核对提醒卡、2×2 四用途色彩卡片网格与游标进度条）、物品（跨层物品总览卡与四状态进度条、主题下划线状态筛选、**双列卡片视图 ↔ 3 列白描边贴纸陈列柜**一键切换与认证缩略图缓存、物品详情展示舞台）、收支统计（黑底胶囊区间切换、多色分类分段条与交互式月度趋势柱状图）、AI 助手（「智能发现」风格会话流、液态玻璃悬浮输入栏、流式对话、结果卡片、后台整理进度、单图上传与 Live Activity）、我的（氛围个人卡与可视化主题切换中心、分组圆角卡片菜单涵盖 AI 接口配置、邀请管理、账户/分类/标签/统计/物品/工资/周期/转账/回收站、CSV 与微信支付宝文件导入、图片识账多图识别、导出、每日本地提醒、桌面小组件状态）。
 - **多图图片识账（`BillVisionOCR` + `BillImageImportView`）**：iOS 端使用系统原生 Apple Vision（无第三方依赖、无需付费开发者账号）本地完成 1–10 张消费截图 OCR（长图自动分片与左右列坐标排版），原图不离开手机；经可插拔 `BillOCRParser` 协议调用服务端纯文本 AI 解析并做跨图/账本避重，在极简无杂讯原生审核卡片中核对/编辑后原子批量入账。
 - **桌面小组件（`JizhangWidgets`）**：记账概览与四用途小组件，通过 App Group 快照渲染服务端聚合结果并联动当前主题色板，不直接联网或持有凭证。
@@ -77,6 +80,7 @@ python3 clients/ios/scripts/generate_project.py
 
 ## 5. 变更记录（倒序维护）
 
+- **2026-12-24**：iOS 客户端体验专项修复与记账重构：（1）修复 iOS 26 液态玻璃按钮字底同色融合（账单详情卡删除/退款/拆四份）及深色模式 `.borderedProminent` 对比度不足问题，在 `AppThemePalette` 新增 `onAccent`/`destructiveFill`/`onDestructive` 语义对比色、`ThemeButtons.swift` 统一高对比度按钮组件与 WCAG 4.5:1 单元测试；（2）重构退款关联流程：记账页顶层独立「退款」栏目、新增按账号隔离的「置顶原支出 / 最近常退」存储与实时明细加载（详情卡/账单长按菜单/原单选择器一键置顶）、增强原单选择器（置顶分组 + 近30天/同金额筛选 + 金额搜索），并新增精确整数分快捷金额胶囊（`上次`/`剩余`/`全额`/`1/2`/`1/3`/`1/4`）；（3）重构记账页 UI 为可在「我的 → 记账界面风格」及记账页右上角自由切换的双模式界面——**速记键盘模式**（图标分类网格 + 底部 4×4 计算器键盘 + 再记一笔）与**卡片表单模式**（有数圆角卡片 + 系统数字键盘 + 键盘附件栏加减），新增 `RefundWorkflowAndStyleTests` 单元测试并同步 Xcode 工程。
 - **2026-12-24**：全仓库清理瘦身：移除不再维护的 Android 客户端（`clients/android/`）、鸿蒙壳工程（`clients/harmony/`）、双端历史文档（`clients/docs/`）、早期 Java Spring AI 原型（`ai-server/`）、历史设计/计划文档（`docs/superpowers/`、`docs/ai-assistant-legacy-contract.md`）以及已失效的 `.gitattributes`；同步清理本地 `.gradle-home/`、`artifacts/`、`clients/ios/build/` 与根目录临时日志/脚本，更新 CI（移除 `.github/workflows/verify.yml` 的 Android 任务）与项目文档。
 - **2026-12-23**：完成 iOS 客户端全应用「有数风格 + iOS 26 原生液态玻璃」UI、布局与动效重构，并升级 `.github/workflows/ios.yml` 至 `macos-26`（Xcode 26 / iOS 26 SDK）：新增 6 套多彩主题与外观切换中心（`Shared/AppTheme.swift`、`ThemeSettingsView` 并同步桌面小组件）、`Core/DesignSystem/` 共享动效/液态玻璃/氛围顶栏/数据可视化组件库、`MainTabView` 原生可收缩液态玻璃底部导航栏（iOS 17–18 降级兼容），全面重构首页、账单、悬浮详情卡、计划、物品（双列卡片 + 白描边贴纸陈列柜）、收支统计、AI 助手、我的与登录注册界面，并新增 `AppThemeTests` 单元测试。
 - **2026-12-22**：修复多图图片识账两项体验缺陷：（1）服务端与 iOS 端完整保留账单截图中的真实交易时间（`YYYY-MM-DD HH:mm[:ss]` 按时区解析、审核卡片展示 `HH:mm`、编辑页支持日期+时间选择且不再截断为 0 点，并同步升级同日账本与跨图重复检测以兼容精确时间戳）；（2）修复 `MainTabView` 与 `BillsView` 叠挂 `.topBarTrailing` 工具栏冲突，在账单页改为统一单 toolbar（左上角「识图」+ 右上角「+」，push 子页自动让位返回键）并在首页新增「图片识账」快捷入口卡片。

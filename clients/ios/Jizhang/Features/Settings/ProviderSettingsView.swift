@@ -205,10 +205,10 @@ struct ProviderSettingsView: View {
                 }.buttonStyle(.bordered).disabled(!store.canTest)
                 Button { Task { await store.save() } } label: {
                     HStack(spacing: 7) {
-                        if store.operation == .save { ProgressView().tint(.white) }
+                        if store.operation == .save { ProgressView() }
                         Text(store.draft.enabled && store.saved?.enabled != true ? "保存并启用" : "保存")
-                    }.font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 34)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                    }.font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 24)
+                }.buttonStyle(.jizhangProminent)
                     .disabled(store.saved == nil || store.busy || !store.dirty)
             }
             Text(store.dirty ? "保存修改后可测试连接。" : "测试使用已保存配置，会向服务商发送一次请求。")

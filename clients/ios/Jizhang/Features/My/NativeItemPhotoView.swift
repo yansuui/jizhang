@@ -33,7 +33,7 @@ import UniformTypeIdentifiers
                 Section("待保存预览") {
                     photo(draft.image)
                     Text("\(draft.bytes.count / 1_024) KiB · \(draft.mimeType)").font(.caption).foregroundStyle(.secondary)
-                    Button("确认保存这张照片") { saving = true }.buttonStyle(.borderedProminent).disabled(store.busy)
+                    Button("确认保存这张照片") { saving = true }.buttonStyle(.jizhangProminentCompact).disabled(store.busy)
                     Button("生成抠图候选") { Task { await store.startCutout() } }
                         .disabled(store.busy || store.running)
                     Text("生成候选只处理图片，选中并确认保存后才会替换物品照片。").font(.footnote).foregroundStyle(.secondary)

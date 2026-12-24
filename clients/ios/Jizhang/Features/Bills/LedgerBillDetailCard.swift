@@ -14,6 +14,8 @@ import SwiftUI
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.jizhangAccountScope) private var accountScope
+    @ObservedObject private var pinStore = RefundSourcePinStore.shared
 
     @StateObject private var resource = LedgerResource<LedgerTransaction>()
     @StateObject private var allocation = LedgerIncomeAllocationStore()
@@ -113,6 +115,22 @@ import SwiftUI
                 .minimumScaleFactor(0.8)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
+            if !readOnly, let value = resource.value, value.type == .expense, !value.isRefund {
+                let pinned = pinStore.isPinned(value.id, scope: accountScope)
+                let palette = preset.palette(for: colorScheme)
+                Button {
+                    pinStore.togglePin(value.id, scope: accountScope)
+                } label: {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(pinned ? palette.accent : Color.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(pinned ? "取消置顶为常退原单" : "置顶为常退原单")
+                .accessibilityHint("置顶后在记录退款时会优先显示在顶部")
+            }
             if let onClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -158,7 +176,7 @@ import SwiftUI
         let tint = income ? palette.incomeTint : palette.expenseTint
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Image(systemName: Self.categorySymbol(value, metadata: metadata))
+                Image(systemName: LedgerCategoryVisuals.symbol(for: value, metadata: metadata))
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(tint)
                     .frame(width: 48, height: 48)
@@ -297,48 +315,30 @@ import SwiftUI
     }
 
     @ViewBuilder private func actionButtons(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
-        capsuleButton("编辑", tint: nil, textColor: .primary) {
+        JizhangGlassActionButton(title: "编辑", role: .neutral) {
             editSelection = LedgerBillCardEdit(transaction: value, refund: false)
         }
         .accessibilityHint("打开账单编辑表单")
         .accessibilityIdentifier("bill-detail-edit")
         if value.type == .expense && !value.isRefund {
-            capsuleButton("记录退款", tint: palette.accent, textColor: palette.accent) {
+            JizhangGlassActionButton(title: "记录退款", role: .accent) {
                 editSelection = LedgerBillCardEdit(transaction: value, refund: true)
             }
             .accessibilityHint("为这笔支出记录一笔关联退款收入")
         }
         if value.type == .income && value.fundIncomeAllocated != true {
-            capsuleButton(allocating ? "分配中…" : "按比例拆四份",
-                          tint: palette.accent, textColor: palette.accent) {
+            JizhangGlassActionButton(title: allocating ? "分配中…" : "按比例拆四份", role: .accent) {
                 confirmingAllocation = true
             }
             .disabled(allocating)
             .accessibilityIdentifier("bill-detail-allocate")
             .accessibilityHint("按当前四用途比例把这一笔收入拆成四份，不会记成工资")
         }
-        capsuleButton(deleting ? "删除中…" : "删除",
-                      tint: Self.deleteTint, textColor: Self.deleteTint) {
+        JizhangGlassActionButton(title: deleting ? "删除中…" : "删除", role: .destructive) {
             confirmingDelete = true
         }
         .disabled(deleting)
         .accessibilityHint("删除前会再次确认")
-    }
-
-    private func capsuleButton(_ title: String, tint: Color?, textColor: Color,
-                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(textColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 44)
-                .jizhangGlassSurface(in: Capsule(style: .continuous), tint: tint, interactive: true)
-                .contentShape(Capsule(style: .continuous))
-        }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.96))
     }
 
     // MARK: - 状态视图
@@ -388,6 +388,7 @@ import SwiftUI
             do {
                 let _: EmptyResponse = try await api.request("/transactions/" + LedgerURL.segment(id), method: "DELETE")
                 deleting = false
+                pinStore.remove(id, scope: accountScope)
                 // 先关闭卡片，再广播账本变化：避免卡片在“已删除”的 id 上再读一次而闪现 404。
                 if let onClose { onClose() } else { resource.clear() }
                 api.notifyLedgerChanged()
@@ -419,26 +420,6 @@ import SwiftUI
     private static func statusTitle(_ value: LedgerTransaction) -> String {
         if value.isRefund { return "已退款" }
         return value.type == .income ? "已收入" : "已支出"
-    }
-
-    /// 服务端 `categories.icon` 语义值 → SF Symbol；未识别的值退回收支方向图标。
-    private static func categorySymbol(_ value: LedgerTransaction, metadata: LedgerMetadata) -> String {
-        if value.isRefund { return "arrow.uturn.backward" }
-        let semantic = metadata.categories.first { $0.id == value.categoryId }?.icon
-        switch semantic?.lowercased() {
-        case "food": return "fork.knife"
-        case "transport": return "car.fill"
-        case "housing": return "house.fill"
-        case "shopping": return "bag.fill"
-        case "entertainment": return "gamecontroller.fill"
-        case "salary": return "banknote.fill"
-        case "medical": return "cross.case.fill"
-        case "education": return "graduationcap.fill"
-        case "pet", "pets": return "pawprint.fill"
-        case "refund": return "arrow.uturn.backward"
-        case "work": return "briefcase.fill"
-        default: return value.type == .income ? "arrow.down.left" : "arrow.up.right"
-        }
     }
 
     /// 「今天 HH:mm」「昨天 HH:mm」「M月d日 HH:mm」「yyyy年M月d日」，与安卓详情一致。

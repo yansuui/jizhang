@@ -60,7 +60,7 @@ struct AssistantSelectionCard: View {
                 Task { if let generation = await selection.answer() { onGeneration(generation) } }
             } label: {
                 HStack { if selection.submitting { ProgressView() }; Text(selection.editingLocked && !selection.submitting ? "核对并重试同一选择" : "使用所选，继续处理") }
-            }.buttonStyle(.borderedProminent).disabled(!enabled || !selection.canAnswer)
+            }.buttonStyle(.jizhangProminentCompact).disabled(!enabled || !selection.canAnswer)
             Text("选择用于继续处理；涉及修改时仍会先展示草案。")
                 .font(.caption2).foregroundStyle(.secondary)
         }.disabled(!enabled && !selection.submitting)
