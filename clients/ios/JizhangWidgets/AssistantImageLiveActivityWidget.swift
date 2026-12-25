@@ -35,7 +35,8 @@ struct AssistantImageLiveActivityWidget: Widget {
             }
             .widgetURL(URL(string: "jizhang://assistant"))
             .keylineTint(palette.readableTint(palette.accent, on: .black, minimumContrast: 4.5))
-            .contentMargins(.horizontal, 8, for: .compact)
+            .contentMargins(.horizontal, 8, for: .compactLeading)
+            .contentMargins(.horizontal, 8, for: .compactTrailing)
             .contentMargins(.all, 12, for: .expanded)
             .contentMargins(.horizontal, 6, for: .minimal)
         }
