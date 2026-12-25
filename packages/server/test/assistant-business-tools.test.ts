@@ -71,6 +71,54 @@ function expense(note = 'lunch') {
 }
 
 describe('assistant business confirmations', () => {
+  it('flags duplicates against timed ledger rows and within the batch, and keeps income separate', async () => {
+    expense();
+    const item = { type: 0, accountId: ACCOUNT, categoryId: FOOD, amountCents: 2500, date: NOW };
+    const items = [item, { ...item, amountCents: 800 }, { ...item, amountCents: 800 },
+      { ...item, type: 'income', categoryId: context.services.masterData.listCategories(1)[0]!.id }];
+    const { action, prepared } = await prepare('transaction.batch-create', { items });
+    expect(prepared.values).toEqual({ expenseCents: 4100, incomeCents: 2500 });
+    expect(prepared.preview['rows']).toMatchObject([
+      { possibleDuplicate: true, duplicateInLedger: true, duplicateInBatch: false },
+      { possibleDuplicate: true, duplicateInLedger: false, duplicateInBatch: true },
+      { possibleDuplicate: true, duplicateInLedger: false, duplicateInBatch: true },
+      { possibleDuplicate: false },
+    ]);
+    expense('more');
+    await expect(orchestrator.confirmAction(action.conversationId, action.id)).rejects.toMatchObject({ statusCode: 409 });
+    expect(context.services.transactions.list().total).toBe(2);
+  });
+
+  it('validates each batch item, never truncates or silently treats refunds or generated IDs as ordinary income', async () => {
+    const item = { type: 0, accountId: ACCOUNT, categoryId: FOOD, amountCents: 800, date: NOW };
+    for (const invalid of [
+      { items: [item], operationId: 'bad' }, { items: [] }, { items: Array(101).fill(item) },
+      ...[{ amountCents: 1.5 }, { date: '2026-02-30' }, { categoryId: 'absent' }, { type: 1 },
+        { accountId: 'absent' }, { operationId: 'bad' }, { isRefund: true }, { refundLinkedTxIds: ['original'] },
+        { isRefund: false, refundLinkedTxIds: ['original'] }, { note: 'x'.repeat(201) }, { tags: Array(21).fill('tag') },
+        { amountCents: Number.MAX_SAFE_INTEGER }].map((fields) => ({ items: [item, { ...item, ...fields }] })),
+    ]) await expect(registry.prepare(context, 'transaction.batch-create', invalid)).rejects.toThrow();
+    const { prepared } = await prepare('transaction.batch-create', { items: [item, { amountCents: null, note: '午餐' }] });
+    expect(prepared.values).toEqual({});
+    expect(prepared.preview['missing']).toEqual([2]);
+    expect(context.services.transactions.list().total).toBe(0);
+  });
+
+  it('rolls back a partially failed batch and rechecks ledger facts inside the confirmation transaction', async () => {
+    const item = { type: 0, accountId: ACCOUNT, categoryId: FOOD, amountCents: 2500, date: NOW };
+    const { action } = await prepare('transaction.batch-create', { items: [item, { ...item, note: 'stop' }] });
+    db.exec("CREATE TRIGGER fail_second BEFORE INSERT ON transactions WHEN NEW.note='stop' BEGIN SELECT RAISE(ABORT, 'stop'); END;");
+    await expect(orchestrator.confirmAction(action.conversationId, action.id)).rejects.toThrow('stop');
+    expect(conversations.pending(action.id).status).toBe('pending');
+    expect(context.services.transactions.list().total).toBe(0);
+    expect(db.prepare('SELECT 1 FROM financial_operations WHERE operation_id=?').get(action.id)).toBeUndefined();
+    db.exec('DROP TRIGGER fail_second');
+    const ready = await orchestrator.prepareConfirmation(action.conversationId, action.id);
+    expense();
+    expect(() => registry.confirmInTransaction(ready.context, action.toolName, ready.arguments)).toThrow();
+    expect(context.services.transactions.list().total).toBe(1);
+  });
+
   it('previews then confirms expense, ordinary income and linked refund with gross totals intact', async () => {
     const categoryId = context.services.masterData.listCategories(1)[0]!.id;
     const initial = await execute('transaction.create', { type: 'expense', amountCents: 2500, categoryId: FOOD, accountId: ACCOUNT, date: NOW, note: 'expense', fundPurpose: 'essentials' });

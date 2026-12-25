@@ -85,6 +85,51 @@ beforeEach(async () => {
 afterEach(async () => { await app.close(); closeDatabase(db); rmSync(directory, { recursive: true, force: true }); });
 
 describe('negotiated durable conversational workspace', () => {
+  it('turns a sentence into an editable batch, keeps only reviewed rows, and writes once under the action ID', async () => {
+    const cid = await conversation();
+    const item = { type: 'expense', categoryId: 'builtin-expense-food', date: '2026-11-06' };
+    const accountId = 'builtin-default-account';
+    turns.push({ toolCall: { name: 'transaction.batch-create', arguments: { items: [
+      { ...item, accountId, amountCents: 800, note: '早餐' },
+      { ...item, amountCents: 3200, note: '午饭' },
+      { ...item, amountCents: 3200, note: '午饭' },
+    ] } } });
+    const first = await generate(cid, '今天早餐8，午饭32，午饭32');
+    expect(first.outcome, JSON.stringify(first.error)).toBe('pending-confirmation');
+    expect(prompts[0]).toContain('transaction.batch-create');
+    const card = messages(first).find((m) => m.content.card)!.content.card!;
+    expect(card.preview['missing']).toEqual([2, 3]);
+    expect(card.values).toMatchObject({ expenseCents: 7200, incomeCents: 0 });
+    expect((await request('POST', `/actions/${card.actionId}/confirm`, {})).statusCode).toBe(400);
+    expect(count()).toBe(0);
+    const revise = { clientRequestId: 'pick-two', arguments: { items: [
+      { ...item, accountId, amountCents: 800, note: '早餐', tags: ['餐饮', '餐饮'] },
+      { ...item, accountId, amountCents: 3210, note: '午饭', fundPurpose: 'essentials' },
+    ] } };
+    const path = `/conversations/${cid}/workspace/actions/${card.actionId}/revise`;
+    const updated = await request('POST', path, revise);
+    expect(updated.statusCode, updated.body).toBe(200);
+    const id = updated.json().action.id as string;
+    expect((await request('POST', path, revise)).json().action.id).toBe(id);
+    expect(updated.json().messages.at(-1).content.card).toMatchObject({
+      status: 'pending', values: { expenseCents: 4010, incomeCents: 0 }, preview: { missing: [] },
+    });
+    expect((await request('POST', `/actions/${card.actionId}/confirm`, {})).statusCode).toBe(409);
+    expect((await request('POST', `/actions/${id}/confirm`, { selectedIds: [] })).statusCode).toBe(400);
+    expect(count()).toBe(0);
+    const confirmed = await request('POST', `/actions/${id}/confirm`, {});
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    expect(confirmed.json().action.result).toMatchObject({ operationId: id, count: 2, items: [
+      { amountCents: 800, tags: ['餐饮'], date: Date.parse('2026-11-06T00:00:00+08:00') },
+      { amountCents: 3210, fundPurpose: 'essentials' },
+    ] });
+    expect((await request('POST', `/actions/${id}/confirm`, {})).json()).toEqual(confirmed.json());
+    expect(count()).toBe(2);
+    expect(db.prepare('SELECT operation_id,resource FROM financial_operations WHERE operation_id=?').get(id))
+      .toEqual({ operation_id: id, resource: '/api/v1/transactions/batch' });
+    expect(prompts).toHaveLength(1);
+  });
+
   it('selects from multiple pages, revises28to35, confirms exactly once and resumes the original task with verified facts', async () => {
     for (let index = 0; index < 75; index++) db.prepare('INSERT INTO accounts(id,name,type,initial_balance_cents,deleted,updated_at) VALUES(?,?,0,0,0,?)').run(`page-account-${index}`, `账户${String(index).padStart(2, '0')}`, NOW);
     const cid = await conversation();

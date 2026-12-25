@@ -368,6 +368,10 @@ export class AssistantOrchestrator {
     if (pending.conversationId !== conversationId) throw new AssistantActionStaleError();
     if (pending.status !== 'pending') throw new AssistantActionStaleError();
     if (pending.toolName === 'transaction.create' && Array.isArray(pending.preview['missing']) && pending.preview['missing'].length > 0) throw new AssistantValidationError('图片账单信息不完整，请先修改草案并补齐缺失字段。');
+    if (pending.toolName === 'transaction.batch-create') {
+      if (Array.isArray(pending.preview['missing']) && pending.preview['missing'].length) throw new AssistantValidationError('请先补齐缺失信息或取消勾选，并重新预览。');
+      if (edits && Object.keys(edits).length) throw new AssistantValidationError('请先调整批量账单草案，重新预览后再确认。');
+    }
     if (pending.attachment !== null) {
       if (attachmentBytes === undefined) throw new AssistantActionStaleError('附件预览已失效，请重新附加原文件。');
       const { createHash } = await import('node:crypto');
@@ -407,6 +411,9 @@ export class AssistantOrchestrator {
       argumentsForConfirm = (isBusinessTool(pending.toolName) || ['tag.rename', 'tag.delete'].includes(pending.toolName))
         ? jsonObject({ ...pending.arguments, __fingerprint: pending.fingerprint })
         : pending.arguments;
+      if (pending.toolName === 'transaction.batch-create') {
+        argumentsForConfirm = jsonObject({ ...pending.arguments, operationId: pending.id, __fingerprint: pending.fingerprint });
+      }
     }
     return { pending, context: toolContext, arguments: argumentsForConfirm, ...(attachmentBytes === undefined ? {} : { attachmentBytes }) };
   }

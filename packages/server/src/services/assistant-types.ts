@@ -32,6 +32,7 @@ export const ASSISTANT_TOOL_NAMES = [
   'backups.list',
   'backup.export-links',
   'transaction.create',
+  'transaction.batch-create',
   'transaction.update',
   'transaction.delete',
   'transaction.restore',

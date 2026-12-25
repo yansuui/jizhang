@@ -1,6 +1,7 @@
 /** Allowlisted assistant tools. Adapters call domain services directly, never sibling HTTP routes. */
 import { createHash, randomUUID } from 'node:crypto';
 import { createBusinessTools, simulateAssistantWrite } from './assistant-business-tools.js';
+import { assistantBatchCreateTool } from './assistant-batch-create.js';
 import { createWorkspaceTools } from './assistant-workspace-tools.js';
 import { organizationPage } from './assistant-organization-page.js';
 import { financialTransactionToken } from './financial-purpose-store.js';
@@ -451,7 +452,7 @@ export class AssistantToolRegistry {
 
   private registerAll(): void {
     const definitions = new Map(createDefinitions().map((definition) => [definition.name, definition]));
-    for (const tool of [...createBusinessTools(), ...createWorkspaceTools()]) {
+    for (const tool of [...createBusinessTools(), ...createWorkspaceTools(), assistantBatchCreateTool]) {
       definitions.set(tool.definition.name, tool.definition);
       this.tools.set(tool.definition.name, tool);
     }
