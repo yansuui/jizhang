@@ -153,6 +153,9 @@ struct LedgerTransferDraft: Equatable {
     private let editing: Bool
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store: LedgerTransferEditorStore
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     init(api: APIClient, transfer: LedgerTransfer? = nil, onSaved: @escaping () -> Void) {
         self.api = api
@@ -166,63 +169,58 @@ struct LedgerTransferDraft: Equatable {
     var body: some View {
         NavigationStack {
             Form {
-                if store.loading { ProgressView("正在读取账户…") }
-                if let error = store.error {
-                    Section {
-                        Text(error).font(.subheadline).foregroundStyle(.red)
-                        if !store.ready && !store.loading {
-                            Button("重新读取") { Task { await store.load(api: api) } }
-                        }
-                    }
-                }
                 Group {
-                    Section {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("¥").font(.title2)
-                            TextField("0.00", text: $store.draft.amount)
-                                .font(.system(.largeTitle, design: .rounded).weight(.semibold))
-                                .keyboardType(.decimalPad).monospacedDigit()
-                                .accessibilityLabel("转账金额，单位元")
-                        }.padding(.vertical, 8)
-                    }
-                    Section("转账账户") {
-                        Picker("转出账户", selection: $store.draft.fromAccountId) {
-                            accountOption(store.draft.fromAccountId, placeholder: "请选择转出账户")
-                            ForEach(store.accounts) { Text($0.name).tag($0.id) }
-                        }
-                        Picker("转入账户", selection: $store.draft.toAccountId) {
-                            accountOption(store.draft.toAccountId, placeholder: "请选择转入账户")
-                            ForEach(store.accounts) { Text($0.name).tag($0.id) }
+                    if store.loading { ProgressView("正在读取账户…") }
+                    if let error = store.error {
+                        Section {
+                            Text(error).font(.subheadline).foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
+                            if !store.ready && !store.loading {
+                                Button("重新读取") { Task { await store.load(api: api) } }
+                            }
                         }
                     }
-                    Section("转账信息") {
-                        DatePicker("日期", selection: $store.draft.date, displayedComponents: [.date, .hourAndMinute])
-                            .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
-                        TextField("备注（选填）", text: $store.draft.note, axis: .vertical).lineLimit(2...5)
-                    }
-                    Section {
-                        Text("转账只改变两个账户的余额，不计为收入或支出。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if store.needsVerification {
-                        Section("待核对的提交") {
-                            Text("这份转账已冻结。请关闭后到「账户转账」列表核对是否已经生效。")
+                    Group {
+                        Section {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("¥").font(.title2)
+                                TextField("0.00", text: $store.draft.amount)
+                                    .font(.system(.largeTitle, design: .rounded).weight(.semibold))
+                                    .keyboardType(.decimalPad).monospacedDigit()
+                                    .accessibilityLabel("转账金额，单位元")
+                            }.padding(.vertical, 8)
+                        }
+                        Section("转账账户") {
+                            Picker("转出账户", selection: $store.draft.fromAccountId) {
+                                accountOption(store.draft.fromAccountId, placeholder: "请选择转出账户")
+                                ForEach(store.accounts) { Text($0.name).tag($0.id) }
+                            }
+                            Picker("转入账户", selection: $store.draft.toAccountId) {
+                                accountOption(store.draft.toAccountId, placeholder: "请选择转入账户")
+                                ForEach(store.accounts) { Text($0.name).tag($0.id) }
+                            }
+                        }
+                        Section("转账信息") {
+                            DatePicker("日期", selection: $store.draft.date, displayedComponents: [.date, .hourAndMinute])
+                                .environment(\.locale, Locale(identifier: "zh_CN"))
+                                .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
+                            TextField("备注（选填）", text: $store.draft.note, axis: .vertical).lineLimit(2...5)
+                        }
+                        Section {
+                            Text("转账只改变两个账户的余额，不计为收入或支出。")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                    }
-                    if !store.needsVerification {
-                        Section {
-                            Button { save() } label: {
-                                HStack {
-                                    Spacer()
-                                    if store.saving { ProgressView() } else { Text(editing ? "保存修改" : "保存转账").bold() }
-                                    Spacer()
-                                }.padding(.vertical, 6)
-                            }.disabled(blocked)
+                        if store.needsVerification {
+                            Section("待核对的提交") {
+                                Text("这份转账已冻结。请关闭后到「账户转账」列表核对是否已经生效。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
-                    }
-                }.disabled(blocked)
+                    }.disabled(blocked)
+                }.jizhangThemedRow()
+                    .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
             }
+            .jizhangThemedList()
+            .jizhangDecimalKeyboardToolbar()
             .navigationTitle(editing ? "编辑转账" : "账户转账")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -230,7 +228,13 @@ struct LedgerTransferDraft: Equatable {
                     Button("取消") { dismiss() }.disabled(store.saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }.disabled(blocked)
+                    Button { save() } label: {
+                        HStack(spacing: 6) {
+                            Text("保存")
+                            if store.saving { ProgressView().controlSize(.small) }
+                        }
+                    }.disabled(blocked)
+                        .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
                 }
             }
             .interactiveDismissDisabled(store.saving)
@@ -241,7 +245,8 @@ struct LedgerTransferDraft: Equatable {
     /// The picker must still show a label for a disabled account rather than an empty selection.
     @ViewBuilder private func accountOption(_ id: String, placeholder: String) -> some View {
         if !store.accounts.contains(where: { $0.id == id }) {
-            Text(id.isEmpty ? placeholder : "保留原账户（已停用）").tag(id)
+            let title = store.ready ? "保留原账户（已停用）" : "原账户待核对"
+            Text(id.isEmpty ? placeholder : title).tag(id)
         }
     }
 

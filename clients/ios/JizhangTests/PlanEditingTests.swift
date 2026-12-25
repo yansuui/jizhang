@@ -213,6 +213,7 @@ final class PlanEditingTests: XCTestCase {
         XCTAssertFalse(LedgerPurposeAssignment.isAmbiguous(APIError(status: 400, code: "X", message: "x")))
         XCTAssertFalse(LedgerPurposeAssignment.isAmbiguous(APIError(status: 409, code: "X", message: "x")))
         XCTAssertTrue(LedgerPurposeAssignment.isAmbiguous(APIError(status: 408, code: "X", message: "x")))
+        XCTAssertTrue(LedgerPurposeAssignment.isAmbiguous(APIError(status: 429, code: "RATE_LIMITED", message: "x")))
         XCTAssertTrue(LedgerPurposeAssignment.isAmbiguous(APIError(status: 503, code: "X", message: "x")))
         XCTAssertTrue(LedgerPurposeAssignment.isAmbiguous(APIError(status: 0, code: "TIMEOUT", message: "x")))
         XCTAssertTrue(LedgerPurposeAssignment.isAmbiguous(URLError(.timedOut)))
@@ -416,6 +417,7 @@ final class PlanEditingTests: XCTestCase {
             "expectedTransactionToken": .string("tok-1"), "expectedFundConfigRevision": .integer(4)
         ]))
         XCTAssertFalse(LedgerIncomeAllocationRequest.isAmbiguous(APIError(status: 409, code: "X", message: "x")))
+        XCTAssertTrue(LedgerIncomeAllocationRequest.isAmbiguous(APIError(status: 429, code: "RATE_LIMITED", message: "x")))
         XCTAssertTrue(LedgerIncomeAllocationRequest.isAmbiguous(APIError(status: 0, code: "TIMEOUT", message: "x")))
     }
 

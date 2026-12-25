@@ -42,7 +42,7 @@ enum AssistantToolPresentation {
             if let value = item[field].stringValue, !value.isEmpty { return value }
         }
         if let month = item["month"].stringValue, !month.isEmpty { return month }
-        if let date = item["date"].intValue, date > 1_000_000_000_000 { return LedgerFormat.date(date) }
+        if let date = item["date"].intValue, date > 0 { return LedgerFormat.date(date) }
         return "第 \(index + 1) 项"
     }
 
@@ -90,7 +90,7 @@ enum AssistantToolPresentation {
     }
 
     func page(_ offset: Int64) async {
-        guard !interactionID.isEmpty else { return }
+        guard !interactionID.isEmpty, !editingLocked, !loading else { return }
         let current = UUID(); ticket = current; loading = true; error = nil
         defer { if ticket == current { loading = false } }
         do {
@@ -127,14 +127,102 @@ enum AssistantToolPresentation {
             finished = true
             return response.generation
         } catch {
-            if let apiError = error as? APIError, (400..<500).contains(apiError.status), apiError.status != 408 { frozenBody = nil }
+            if let apiError = error as? APIError, apiError.isDefinitiveWriteRejection { frozenBody = nil }
             self.error = frozenBody == nil ? error.localizedDescription : "选择结果待核对。重试会使用同一份选择，不会自动发起新任务。"
             return nil
         }
     }
 }
 
+/// Resource labels are resolved from account-owned API facts, never from generic "已选择"
+/// placeholders or a machine identifier. The current edited transaction type filters choices.
+struct AssistantDraftChoices {
+    struct Item: Identifiable {
+        let id: String
+        let name: String
+        let detail: String?
+    }
+    var accounts: [LedgerAccount] = []
+    var categories: [LedgerCategory] = []
+
+    func name(resource: String, selected: String) -> String {
+        guard !selected.isEmpty, selected != "null" else { return resource == "parents" ? "无上级分类" : "请选择" }
+        if resource == "accounts" { return accounts.first { $0.id == selected }?.name ?? "所选账户暂不可用" }
+        return categories.first { $0.id == selected }?.name ?? "所选分类暂不可用"
+    }
+
+    func categoryMatches(_ selected: String, type: Int64?, parent: Bool = false) -> Bool {
+        if parent && selected == "null" { return true }
+        return selectableCategories(type: type, parent: parent).contains { $0.id == selected }
+    }
+
+    private func selectableCategories(type: Int64?, parent: Bool) -> [LedgerCategory] {
+        if parent {
+            return categories.filter { type == 0 && $0.type == 0 && $0.parentId == nil }
+        }
+        let parents = Set(categories.compactMap(\.parentId))
+        return categories.filter { (type == nil || Int64($0.type) == type) && !parents.contains($0.id) }
+    }
+
+    func items(resource: String, type: Int64?, query: String) -> [Item] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if resource == "accounts" {
+            return accounts.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+                .map { Item(id: $0.id, name: $0.name, detail: LedgerFormat.accountType($0.type)) }
+        }
+        let parent = resource == "parents"
+        var items = selectableCategories(type: type, parent: parent).filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+        }.map { category in
+            Item(id: category.id, name: category.name, detail: categories.first { $0.id == category.parentId }?.name)
+        }
+        if parent && query.isEmpty { items.insert(Item(id: "null", name: "无上级分类", detail: nil), at: 0) }
+        return items
+    }
+}
+
 enum AssistantDraftEditing {
+    static func requiresCompletion(_ card: JSONValue) -> Bool {
+        card["toolName"].stringValue == "transaction.create" && card["preview"]["missing"].arrayValue?.isEmpty == false
+    }
+
+    static func transactionIssue(original: JSONValue, edits: [String: String]) -> String? {
+        func value(_ field: String) -> String { edits[field] ?? text(original[field]) }
+        let missing = ["type", "amountCents", "categoryId", "accountId", "date"].filter { field in
+            guard let edited = edits[field] else { return original[field] == .null }
+            return edited == "null" || edited.isEmpty
+        }
+        if !missing.isEmpty { return "请补充" + missing.map(AssistantPreviewFormat.label).joined(separator: "、") + "。" }
+        if let amount = edits["amountCents"], (Int64(amount) ?? 0) <= 0 { return "请填写大于零的有效金额。" }
+        if value("isRefund") == "true" {
+            if transactionType(original: original["type"], edits: edits) != 1 { return "退款需要选择收入类型和收入分类。" }
+            if value("fundPurpose") != "null" { return "退款会按当前比例自动分配，请将资金用途选为未设置。" }
+        } else {
+            let links = edits["refundLinkedTxIds"].flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+                ?? original["refundLinkedTxIds"].arrayValue?.compactMap(\.stringValue) ?? []
+            if !links.isEmpty { return "仍有关联支出，请开启退款或明确移除关联支出。" }
+        }
+        return nil
+    }
+
+    static func transactionType(original: JSONValue, edits: [String: String]) -> Int64? {
+        switch edits["type"] ?? text(original) {
+        case "expense", "0": return 0
+        case "income", "1": return 1
+        default: return nil
+        }
+    }
+
+    /// A prepared transaction stores 0/1, while its editor schema uses expense/income tags.
+    /// Only translate the displayed selection. An untouched draft keeps its original JSON.
+    static func fieldText(_ value: JSONValue, field: String, schema: JSONValue) -> String {
+        let raw = text(value)
+        guard field == "type", let options = schema["enum"].arrayValue,
+              !options.contains(value), let type = transactionType(original: value, edits: [:]) else { return raw }
+        let tag = JSONValue.string(type == 0 ? "expense" : "income")
+        if options.contains(tag) { return text(tag) }
+        return options.contains(.integer(type)) ? String(type) : raw
+    }
     static func moneyCents(_ text: String) -> Int64? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let negative = text.hasPrefix("-")
@@ -167,14 +255,22 @@ enum AssistantDraftEditing {
             let allowedTypes = Set(definition["type"].arrayValue?.compactMap(\.stringValue) ?? [])
             let enumValues = definition["enum"].arrayValue ?? []
             if !enumValues.isEmpty {
-                if let match = enumValues.first(where: { $0.stringValue == text }) {
-                    object[key] = match
-                    continue
+                guard let match = enumValues.first(where: { Self.text($0) == text }) else {
+                    throw LedgerDataError.invalidResponse
                 }
-                if let integer = Int64(text), enumValues.contains(.integer(integer)) {
-                    object[key] = .integer(integer)
-                    continue
-                }
+                object[key] = match
+                continue
+            }
+            if text == "null", type == "null" || allowedTypes.contains("null") {
+                object[key] = .null
+                continue
+            }
+            // Dual date schemas accept a YYYY-MM-DD string or an integer epoch, never a
+            // quoted millisecond count. Keep numeric-looking strings in unrelated fields intact.
+            if AssistantPreviewFormat.dateFields.contains(key), allowedTypes.contains("integer"),
+               let milliseconds = Int64(text) {
+                object[key] = .integer(milliseconds)
+                continue
             }
             if type == "string" || allowedTypes.contains("string") || object[key]?.stringValue != nil {
                 object[key] = .string(text)

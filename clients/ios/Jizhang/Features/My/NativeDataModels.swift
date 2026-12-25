@@ -2,6 +2,25 @@ import Foundation
 import Combine
 import CryptoKit
 
+/// Synchronously claims a UI action before a Task starts and releases only its matching completion.
+struct MyAsyncActionGate: Equatable {
+    private var ticket: UUID?
+    var pending: Bool { ticket != nil }
+
+    mutating func begin() -> UUID? {
+        guard ticket == nil else { return nil }
+        let current = UUID()
+        ticket = current
+        return current
+    }
+
+    @discardableResult mutating func finish(_ current: UUID) -> Bool {
+        guard ticket == current else { return false }
+        ticket = nil
+        return true
+    }
+}
+
 enum NativeDataError: LocalizedError {
     case invalidFile, tooManyFiles, invalidResponse, staleReview
     var errorDescription: String? {
@@ -39,7 +58,11 @@ struct NativeBillFile: Identifiable, Equatable {
 /// The authenticated feature tree clears this cache on disappearance/account replacement.
 @MainActor enum NativeWorkspaceSessions {
     private static var csvStores: [String: NativeCSVImportStore] = [:]
-    private static var batchStores: [String: NativeBatchImportStore] = [:]
+    private struct BatchDraft: Equatable {
+        let conversationID: String?
+        let sourceMessageID: String?
+    }
+    private static var batchStores: [(draft: BatchDraft?, store: NativeBatchImportStore)] = []
     private static var photoStores: [String: NativeItemPhotoStore] = [:]
     static func csv(_ api: APIClient, sourceMessageID: String? = nil) -> NativeCSVImportStore {
         let key = api.identity.uuidString + ":" + (sourceMessageID ?? "standalone")
@@ -47,13 +70,17 @@ struct NativeBillFile: Identifiable, Equatable {
         let store = NativeCSVImportStore(api: api, sourceMessageID: sourceMessageID); csvStores[key] = store; return store
     }
     static func batch(_ api: APIClient, conversationID: String?, batchID: String?, sourceMessageID: String? = nil) -> NativeBatchImportStore {
-        if let batchID, let store = batchStores.values.first(where: {
-            $0.api.identity == api.identity && $0.conversationID == conversationID && $0.batchID == batchID
-        }) { return store }
-        let key = api.identity.uuidString + ":" + (conversationID ?? "standalone") + ":" + (batchID ?? "new") + ":" + (sourceMessageID ?? "")
-        if let store = batchStores[key] { return store }
+        // A draft keeps its original entry point after creation. A link to a named batch must
+        // match the live ID, since starting another import can change the store's batch ID.
+        let draft = batchID == nil ? BatchDraft(conversationID: conversationID, sourceMessageID: sourceMessageID) : nil
+        for entry in batchStores where entry.store.api.identity == api.identity {
+            if let batchID {
+                if entry.store.conversationID == conversationID && entry.store.batchID == batchID { return entry.store }
+            } else if entry.draft == draft { return entry.store }
+        }
         let store = NativeBatchImportStore(api: api, conversationID: conversationID, batchID: batchID, sourceMessageID: sourceMessageID)
-        batchStores[key] = store; return store
+        batchStores.append((draft, store))
+        return store
     }
     static func photo(_ api: APIClient, itemID: String) -> NativeItemPhotoStore {
         let key = api.identity.uuidString + ":" + itemID
@@ -62,7 +89,7 @@ struct NativeBillFile: Identifiable, Equatable {
     }
     static func clear(apiIdentity: UUID) {
         csvStores = csvStores.filter { !$0.key.hasPrefix(apiIdentity.uuidString + ":") }
-        batchStores = batchStores.filter { !$0.key.hasPrefix(apiIdentity.uuidString + ":") }
+        batchStores.removeAll { $0.store.api.identity == apiIdentity }
         photoStores = photoStores.filter { !$0.key.hasPrefix(apiIdentity.uuidString + ":") }
     }
 }
@@ -116,19 +143,18 @@ struct NativeBillFile: Identifiable, Equatable {
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
     func confirm() async {
-        guard !busy, result == nil, let id = preview?["id"].stringValue,
+        guard !Task.isCancelled, !busy, result == nil, let id = preview?["id"].stringValue,
               let file, let text = String(data: file.bytes, encoding: .utf8) else { return }
         busy = true; error = nil; defer { busy = false }
         do {
             let value: JSONValue = try await api.request("/assistant/data-import/" + LedgerURL.segment(id) + "/confirm",
                 method: "POST", body: .object(["csv": .string(text)]))
-            try Task.checkCancellation()
             guard value["result"]["inserted"].intValue.map({ $0 >= 0 }) == true,
                   value["result"]["skipped"].intValue.map({ $0 >= 0 }) == true else { throw NativeDataError.invalidResponse }
             result = value["result"]; uncertain = false; api.notifyLedgerChanged()
         } catch {
-            guard !Task.isCancelled else { return }
-            if let failure = error as? APIError, (400..<500).contains(failure.status) {
+            // A cancelled request, timeout or throttled replay cannot establish that nothing was written.
+            if let failure = error as? APIError, failure.isDefinitiveWriteRejection {
                 uncertain = false; preview = nil; previewRequestID = UUID().uuidString
             } else { uncertain = true }
             self.error = uncertain ? "导入结果尚未确认，请使用原文件和原预览重试核对，避免重复导入。" : error.localizedDescription

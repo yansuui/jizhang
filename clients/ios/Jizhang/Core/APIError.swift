@@ -7,6 +7,12 @@ struct APIError: Error, LocalizedError, Equatable {
 
     var errorDescription: String? { message }
 
+    /// A timeout or a throttled replay cannot rule out success of an earlier attempt
+    /// with this operationId. Keep the frozen request available for reconciliation.
+    var isDefinitiveWriteRejection: Bool {
+        (400..<500).contains(status) && status != 408 && status != 429
+    }
+
     static let invalidAddress = APIError(status: 0, code: "INVALID_ADDRESS", message: "请填写完整的 HTTPS 服务器地址，不含路径、账号或查询参数。")
     static let invalidPath = APIError(status: 0, code: "INVALID_PATH", message: "请求地址无效。请重试或更新应用。")
     static let invalidResponse = APIError(status: 0, code: "INVALID_RESPONSE", message: "服务器返回的数据无法读取，请检查服务器版本后重试。")

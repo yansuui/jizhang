@@ -73,6 +73,20 @@ struct LedgerLoadingView: View {
     }
 }
 
+/// Error-card text and retry fill must be resolved together: stacking warning tints
+/// twice made the retry label unreadable in light mode despite a valid base palette.
+struct LedgerErrorColors {
+    let ink: Color
+    let cardTint: Color
+    let retryFill: Color
+
+    init(palette: AppThemePalette) {
+        ink = palette.warningTint
+        cardTint = ink.opacity(palette.isDark ? 0.14 : 0.09)
+        retryFill = palette.cardSurface
+    }
+}
+
 struct LedgerErrorView: View {
     let message: String
     var showingPrevious = false
@@ -82,27 +96,29 @@ struct LedgerErrorView: View {
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
+        let colors = LedgerErrorColors(palette: palette)
         VStack(alignment: .leading, spacing: 10) {
             Label(showingPrevious ? "刷新失败，当前为上次读取的数据" : "暂时无法读取", systemImage: "exclamationmark.circle.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.warningTint)
+                .foregroundStyle(colors.ink)
             Text(message).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
             if let retry {
                 Button(action: retry) {
                     Text("重试")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(palette.warningTint)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(palette.warningTint.opacity(0.14), in: Capsule())
-                        .contentShape(Capsule())
+                        .foregroundStyle(colors.ink)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(colors.retryFill, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(SpringCardButtonStyle(scale: 0.95))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(palette.warningTint.opacity(palette.isDark ? 0.14 : 0.09), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(colors.cardTint, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }
@@ -135,8 +151,20 @@ struct LedgerMetric: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            RollingMoneyText(text: value, font: .system(.title3, design: .rounded).weight(.bold), color: tint, minimumScaleFactor: 0.65)
+            RollingMoneyText(text: value, font: .system(.title3, design: .rounded).weight(.bold), color: tint, minimumScaleFactor: 0.75)
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Resolve icon ink against the darkest shared row and then use a lighter tile tint,
+/// so both the icon and its own backdrop stay visible after compositing.
+struct LedgerSymbolColors {
+    let ink: Color
+    let fill: Color
+
+    init(color: Color, palette: AppThemePalette) {
+        ink = palette.readableTint(color, on: palette.elevatedRow, minimumContrast: 4.0)
+        fill = ink.opacity(0.08)
     }
 }
 
@@ -148,10 +176,10 @@ struct LedgerSymbol: View {
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
-        let resolved = color ?? palette.accent
+        let colors = LedgerSymbolColors(color: color ?? palette.accent, palette: palette)
         Image(systemName: name).font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(resolved).frame(width: 42, height: 42)
-            .background(resolved.opacity(palette.isDark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .foregroundStyle(colors.ink).frame(width: 42, height: 42)
+            .background(colors.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -162,12 +190,12 @@ enum AccountBrandColor {
     static func color(name: String, type: Int, fallbackIndex: Int, palette: AppThemePalette) -> Color {
         let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let dark = palette.isDark
-        let wechatGreen = dark ? Color(red: 0.16, green: 0.82, blue: 0.47) : Color(red: 0.03, green: 0.76, blue: 0.38)
+        let wechatGreen = dark ? Color(red: 0.16, green: 0.82, blue: 0.47) : Color(red: 0.02, green: 0.58, blue: 0.28)
         let alipayBlue = dark ? Color(red: 0.27, green: 0.58, blue: 1.00) : Color(red: 0.09, green: 0.47, blue: 1.00)
-        let creditRed = dark ? Color(red: 0.95, green: 0.43, blue: 0.39) : Color(red: 0.86, green: 0.29, blue: 0.25)
+        let creditRed = dark ? Color(red: 0.95, green: 0.43, blue: 0.39) : Color(red: 0.82, green: 0.24, blue: 0.20)
         let bankIndigo = dark ? Color(red: 0.54, green: 0.46, blue: 0.96) : Color(red: 0.43, green: 0.35, blue: 0.82)
-        let bankGreen = dark ? Color(red: 0.14, green: 0.72, blue: 0.58) : Color(red: 0.00, green: 0.60, blue: 0.46)
-        let cashAmber = dark ? Color(red: 0.96, green: 0.70, blue: 0.24) : Color(red: 0.88, green: 0.58, blue: 0.08)
+        let bankGreen = dark ? Color(red: 0.14, green: 0.72, blue: 0.58) : Color(red: 0.00, green: 0.56, blue: 0.42)
+        let cashAmber = dark ? Color(red: 0.96, green: 0.70, blue: 0.24) : Color(red: 0.72, green: 0.45, blue: 0.02)
 
         if normalized.contains("微信") || normalized.contains("wechat") {
             return wechatGreen
@@ -242,29 +270,30 @@ struct LedgerTransactionRow: View {
             ? "arrow.uturn.backward"
             : (isIncome ? "arrow.down.left" : "arrow.up.right")
         let display = LedgerTransactionRowDisplay.make(transaction: transaction, metadata: metadata)
+        let subtitleText = display.subtitleParts.joined(separator: " · ")
+        let kindLabel = transaction.isRefund ? "退款" : (isIncome ? "收入" : "支出")
+        let amountSummary = hideAmount ? "金额已隐藏" : (transaction.sign + LedgerFormat.money(transaction.amountCents))
 
         HStack(alignment: .center, spacing: 12) {
             LedgerSymbol(name: symbol, color: semanticColor)
             VStack(alignment: .leading, spacing: 4) {
                 Text(display.title)
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
-                HStack(spacing: 6) {
-                    ForEach(Array(display.subtitleParts.enumerated()), id: \.offset) { index, part in
-                        if index > 0 {
-                            Text("·").foregroundStyle(.tertiary)
-                        }
-                        Text(part)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                Text(subtitleText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 4) {
                 Text(hideAmount ? "••••" : (transaction.sign + LedgerFormat.money(transaction.amountCents)))
                     .font(.system(.subheadline, design: .rounded).weight(.bold)).monospacedDigit()
                     .foregroundStyle(hideAmount ? Color.secondary : semanticColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .layoutPriority(1)
+                    .privacySensitive()
                 if display.showsRefundBadge {
                     StatusBadgePill(title: "退款", color: palette.incomeTint)
                 }
@@ -273,6 +302,8 @@ struct LedgerTransactionRow: View {
             // A plain-styled Button only hit-tests its drawn subviews, so the gap between the note
             // and the amount used to be inert. Fill the row's own frame with the tap target.
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(kindLabel)，\(display.title)，\(subtitleText)，\(amountSummary)")
     }
 }
 
@@ -285,27 +316,5 @@ struct LedgerFieldRow: View {
             Spacer(minLength: 12)
             Text(value).fontWeight(.medium).multilineTextAlignment(.trailing).textSelection(.enabled)
         }.font(.subheadline).padding(.vertical, 4)
-    }
-}
-
-struct LedgerAvailabilityView: View {
-    let title: String
-    let symbol: String
-    let message: String
-    @Environment(\.jizhangThemePreset) private var preset
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let palette = preset.palette(for: colorScheme)
-        ScrollView {
-            LedgerCard {
-                LedgerEmptyView(title: title, message: message, symbol: symbol)
-                Text("当前 iOS 版本先提供浏览功能。现有数据仍保存在服务器，可继续通过现有客户端管理。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }.padding(20)
-        }
-        .background(palette.canvas)
-        .jizhangSoftScrollEdge()
-        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }
 }

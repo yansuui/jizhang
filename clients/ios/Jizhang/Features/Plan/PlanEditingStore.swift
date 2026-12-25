@@ -42,7 +42,7 @@ import Combine
             error = "操作结果尚未确认。回到当前账号后请核对收入记录。"
         } catch {
             if let failure = error as? APIError,
-               (400..<500).contains(failure.status), ![408, 429].contains(failure.status) {
+               failure.isDefinitiveWriteRejection {
                 // A recovery endpoint error says nothing about whether the original write committed.
                 if attemptedWrite && failure.code != "FINANCIAL_OPERATION_MISMATCH" {
                     pending = nil
@@ -132,6 +132,7 @@ import Combine
     private var issueOffset = 0
     private var generation = UUID()
     private var reviews: [String: PlanReviewStore] = [:]
+    private var owner: UUID?
 
     func review(for target: PlanReviewTarget) -> PlanReviewStore {
         if let value = reviews[target.id] { return value }
@@ -143,6 +144,8 @@ import Combine
     var hasMoreIssues: Bool { issueOffset < issueTotal }
 
     func load(api: APIClient) async {
+        guard owner == nil || owner == api.identity else { return }
+        owner = api.identity
         let ticket = UUID()
         generation = ticket
         loading = true
@@ -164,7 +167,7 @@ import Combine
     }
 
     func loadMoreIssues(api: APIClient) async {
-        guard !loading, hasMoreIssues else { return }
+        guard !loading, hasMoreIssues, owner == api.identity else { return }
         let ticket = generation
         let offset = issueOffset
         loading = true
@@ -199,7 +202,7 @@ enum PlanReviewTarget: Identifiable {
 
 @MainActor final class PlanReviewStore: ObservableObject, Identifiable {
     let target: PlanReviewTarget
-    var id: String { target.id }
+    nonisolated let id: String
     let mutation = PlanMutation()
     @Published private(set) var sources: [PlanSalarySource] = []
     @Published private(set) var ratios: LedgerPurposeAmounts?
@@ -208,7 +211,7 @@ enum PlanReviewTarget: Identifiable {
     @Published private(set) var error: String?
     private var owner: UUID?
 
-    init(target: PlanReviewTarget) { self.target = target }
+    init(target: PlanReviewTarget) { self.target = target; id = target.id }
 
     var request: PlanWriteRequest? {
         guard let ratios, let revision, !sources.isEmpty, error == nil else { return nil }

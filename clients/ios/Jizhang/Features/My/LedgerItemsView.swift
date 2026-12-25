@@ -11,18 +11,20 @@ import UIKit
         store.countLimit = 60
         return store
     }()
-    private var inFlight: Set<String> = []
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private var misses: Set<String> = []
+    private var generation = 0
 
     nonisolated static func cacheKey(apiIdentity: UUID, itemID: String, updatedAt: Int64) -> String {
         "\(apiIdentity.uuidString):\(itemID):\(updatedAt)"
     }
 
     func clear() {
-        cache.removeAllObjects()
+        generation &+= 1
+        inFlight.values.forEach { $0.cancel() }
         inFlight.removeAll()
+        cache.removeAllObjects()
         misses.removeAll()
-        objectWillChange.send()
     }
 
     func image(for item: LedgerItem, apiIdentity: UUID) -> UIImage? {
@@ -31,30 +33,41 @@ import UIKit
         return cache.object(forKey: key as NSString)
     }
 
-    func loadIfNeeded(item: LedgerItem, api: APIClient) async {
-        guard item.photoUrl != nil else { return }
+    func loadIfNeeded(item: LedgerItem, api: APIClient) async { _ = await loadImage(item: item, api: api) }
+
+    /// Returns one row's image instead of publishing a list-wide refresh for every thumbnail.
+    func loadImage(item: LedgerItem, api: APIClient) async -> UIImage? {
+        guard item.photoUrl != nil else { return nil }
         let key = Self.cacheKey(apiIdentity: api.identity, itemID: item.id, updatedAt: item.updatedAt)
-        if cache.object(forKey: key as NSString) != nil || inFlight.contains(key) || misses.contains(key) {
-            return
+        if let image = cache.object(forKey: key as NSString) { return image }
+        if misses.contains(key) { return nil }
+        let ticket = generation
+        if let pending = inFlight[key] {
+            let image = await pending.value
+            return generation == ticket ? image : nil
         }
-        inFlight.insert(key)
-        defer { inFlight.remove(key) }
-        do {
-            let path = "/items/" + LedgerURL.segment(item.id) + "/photo"
-            let response = try await api.binary(path, accept: "image/*", maximumBytes: 2 * 1_024 * 1_024)
-            guard !Task.isCancelled else { return }
-            guard ["image/png", "image/jpeg", "image/webp"].contains(response.mimeType),
-                  let image = UIImage(data: response.data) else {
-                misses.insert(key)
-                return
-            }
-            cache.setObject(image, forKey: key as NSString)
-            objectWillChange.send()
-        } catch {
-            if let apiError = error as? APIError, apiError.status == 404 {
-                misses.insert(key)
+        let request = Task<UIImage?, Never> { [self] in
+            do {
+                let response = try await api.binary("/items/" + LedgerURL.segment(item.id) + "/photo",
+                                                    accept: "image/*", maximumBytes: 2 * 1_024 * 1_024)
+                guard !Task.isCancelled, generation == ticket else { return nil }
+                guard ["image/png", "image/jpeg", "image/webp"].contains(response.mimeType),
+                      let image = UIImage(data: response.data) else {
+                    misses.insert(key); return nil
+                }
+                cache.setObject(image, forKey: key as NSString)
+                return image
+            } catch {
+                if !Task.isCancelled, generation == ticket, let failure = error as? APIError, failure.status == 404 {
+                    misses.insert(key)
+                }
+                return nil
             }
         }
+        inFlight[key] = request
+        let image = await request.value
+        if generation == ticket { inFlight.removeValue(forKey: key) }
+        return generation == ticket ? image : nil
     }
 }
 
@@ -62,7 +75,6 @@ import UIKit
     let api: APIClient
     @StateObject private var summary = LedgerResource<LedgerItemSummary>()
     @StateObject private var store = LedgerReadListStore<LedgerItem>()
-    @ObservedObject private var thumbnails = ItemThumbnailCache.shared
 
     @State private var statusFilter: ItemFilter = .all
     @State private var displayMode: DisplayMode = .grid
@@ -116,19 +128,17 @@ import UIKit
                     controlsRow(palette: palette)
 
                     if store.loading && !store.hasLoaded {
-                        LedgerCard { LedgerLoadingView(title: "正在读取物品清单…") }
+                        LedgerLoadingView(title: "正在读取物品清单…")
                     }
                     if let error = store.error {
                         LedgerErrorView(message: error, showingPrevious: store.hasLoaded) { Task { await loadList() } }
                     }
                     if store.hasLoaded && filteredItems.isEmpty && !store.loading {
-                        LedgerCard {
-                            LedgerEmptyView(
+                        LedgerEmptyView(
                                 title: store.items.isEmpty ? "暂无物品" : "该状态下暂无物品",
                                 message: store.items.isEmpty ? "记录拥有的数码、装备或好物，即可查看日均成本。" : "可以切换上方状态标签查看其它物品。",
                                 symbol: "shippingbox"
-                            )
-                        }
+                        )
                     } else if !filteredItems.isEmpty {
                         Group {
                             switch displayMode {
@@ -165,11 +175,11 @@ import UIKit
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("物品")
@@ -201,7 +211,7 @@ import UIKit
                             text: LedgerFormat.money(value.cumulativePurchaseCents),
                             font: .system(.title2, design: .rounded).weight(.bold),
                             color: .primary,
-                            minimumScaleFactor: 0.6
+                            minimumScaleFactor: 0.75
                         )
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,8 +221,8 @@ import UIKit
                         RollingMoneyText(
                             text: LedgerFormat.money(value.currentDailyCostCents) + "/天",
                             font: .system(.title2, design: .rounded).weight(.bold),
-                            color: palette.accent,
-                            minimumScaleFactor: 0.6
+                            color: palette.readableTint(palette.accent, minimumContrast: 4.5),
+                            minimumScaleFactor: 0.75
                         )
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -232,7 +242,7 @@ import UIKit
                     .foregroundStyle(.secondary)
             }
         } else if summary.loading {
-            HeroOverviewCard { LedgerLoadingView(title: "正在读取物品概览…") }
+            LedgerLoadingView(title: "正在读取物品概览…")
         }
         if let error = summary.error {
             LedgerErrorView(message: "物品概览：" + error, showingPrevious: summary.value != nil) { Task { await loadSummary() } }
@@ -265,7 +275,7 @@ import UIKit
                     modeButton(.stickers, symbol: "sparkles.rectangle.stack.fill", label: "贴纸陈列柜", palette: palette)
                 }
                 .padding(4)
-                .jizhangGlassSurface(in: Capsule(), interactive: true)
+                .jizhangGlassSurface(in: Capsule(), interactive: false)
             }
         }
     }
@@ -280,7 +290,7 @@ import UIKit
             Image(systemName: symbol)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(active ? palette.pillActiveForeground : .secondary)
-                .frame(width: 32, height: 28)
+                .frame(width: 44, height: 44)
                 .background {
                     if active {
                         Capsule()
@@ -288,25 +298,23 @@ import UIKit
                             .matchedGeometryEffect(id: "item-mode", in: modeNamespace)
                     }
                 }
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SpringCardButtonStyle(scale: 0.96))
         .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func itemCardGrid(palette: AppThemePalette) -> some View {
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
         return LazyVGrid(columns: columns, spacing: 12) {
-            ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
+            ForEach(filteredItems) { item in
                 NavigationLink {
                     LedgerItemDetailView(api: api, itemID: item.id, metadata: store.metadata)
                 } label: {
                     itemGridCard(item, palette: palette)
                 }
                 .buttonStyle(SpringCardButtonStyle())
-                .staggeredAppear(index: min(index, 6))
-                .task(id: "\(item.id):\(item.updatedAt)") {
-                    await thumbnails.loadIfNeeded(item: item, api: api)
-                }
             }
         }
     }
@@ -316,37 +324,29 @@ import UIKit
         let milestoneProgress = min(1.0, Double(max(0, item.heldDays)) / 365.0)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
-                if let image = thumbnails.image(for: item, apiIdentity: api.identity) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 52, height: 52)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-                } else {
-                    LedgerSymbol(name: "shippingbox.fill", color: statusColor)
-                }
-                Spacer(minLength: 4)
-                StatusBadgePill(title: item.status.title, color: statusColor)
+                ItemThumbnailView(api: api, item: item, size: 52, sticker: false)
+                Spacer(minLength: 0)
             }
+            StatusBadgePill(title: item.status.title, color: statusColor)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text((item.purchasePriceCents.map { LedgerFormat.money($0) } ?? "价格未知") + " · \(item.heldDays) 天")
-                    .font(.caption2)
+                    .lineLimit(2)
+                Text(item.purchasePriceCents.map { LedgerFormat.money($0) } ?? "价格未知")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .lineLimit(1)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                Text("已持有 \(item.heldDays) 天").font(.caption2).foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.dailyCostCents.map { LedgerFormat.money($0) + "/天" } ?? "成本未知")
                     .font(.system(.subheadline, design: .rounded).weight(.bold))
                     .monospacedDigit()
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.readableTint(palette.accent, minimumContrast: 4.5))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
 
@@ -354,7 +354,7 @@ import UIKit
 
                 Text(item.category.isEmpty ? "未分类" : item.category)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -375,21 +375,17 @@ import UIKit
             GridItem(.flexible(), spacing: 12)
         ]
         return LazyVGrid(columns: columns, spacing: 18) {
-            ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
+            ForEach(filteredItems) { item in
                 NavigationLink {
                     LedgerItemDetailView(api: api, itemID: item.id, metadata: store.metadata)
                 } label: {
                     stickerTile(item, palette: palette)
                 }
                 .buttonStyle(SpringCardButtonStyle(scale: 0.93))
-                .staggeredAppear(index: min(index, 8))
-                .task(id: "\(item.id):\(item.updatedAt)") {
-                    await thumbnails.loadIfNeeded(item: item, api: api)
-                }
             }
         }
         .padding(16)
-        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .background { ItemStickerCabinetStage().clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous)) }
         .overlay(
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(palette.cardBorder, lineWidth: 0.75)
@@ -399,38 +395,27 @@ import UIKit
     private func stickerTile(_ item: LedgerItem, palette: AppThemePalette) -> some View {
         let statusColor = palette.itemStatusColor(item.status)
         return VStack(spacing: 8) {
-            ZStack {
-                if let image = thumbnails.image(for: item, apiIdentity: api.identity) {
-                    StickerCutoutImage(image: image, size: 78)
-                } else {
-                    Image(systemName: "shippingbox.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(statusColor)
-                        .frame(width: 72, height: 72)
-                        .background(statusColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .strokeBorder(Color.white.opacity(palette.isDark ? 0.22 : 0.95), lineWidth: 3)
-                        )
-                        .shadow(color: .black.opacity(palette.isDark ? 0.30 : 0.08), radius: 8, y: 4)
-                }
-            }
-            .frame(height: 84)
+            ItemThumbnailView(api: api, item: item, size: 78, sticker: true)
+                .frame(height: 88)
 
             VStack(spacing: 2) {
                 Text(item.name)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(item.dailyCostCents.map { LedgerFormat.money($0) + "/天" } ?? item.status.title)
+                    .lineLimit(2)
+                Text(item.status.title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.readableTint(statusColor, on: palette.elevatedRow, minimumContrast: 4.5))
+                Text(item.dailyCostCents.map { LedgerFormat.money($0) + "/天" } ?? "成本未知")
                     .font(.caption2.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(palette.accent)
-                    .lineLimit(1)
+                    .foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(palette.elevatedRow, in: Capsule())
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 8)
+            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
@@ -438,22 +423,89 @@ import UIKit
     private func loadList() async { await store.reload(api: api, path: "/items", paginated: true, needsMetadata: true) }
 }
 
-/// Renders an item photo or transparent PNG cutout with Youshu-style crisp white sticker border.
+/// One view owns one thumbnail state. Cached/late images never invalidate the entire item grid.
+@MainActor private struct ItemThumbnailView: View {
+    let api: APIClient
+    let item: LedgerItem
+    let size: CGFloat
+    let sticker: Bool
+    @State private var image: UIImage?
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        Group {
+            if let image {
+                if sticker { StickerCutoutImage(image: image, size: size) }
+                else {
+                    Image(uiImage: image).resizable().scaledToFit().frame(width: size, height: size)
+                        .background { ItemPhotoCheckerboardStage() }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            } else {
+                Image(systemName: "shippingbox.fill")
+                    .font(.system(size: size * 0.4, weight: .semibold))
+                    .foregroundStyle(palette.readableTint(palette.itemStatusColor(item.status), on: palette.elevatedRow, minimumContrast: 4.5))
+                    .frame(width: size, height: size)
+                    .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: sticker ? 20 : 12))
+                    .overlay(RoundedRectangle(cornerRadius: sticker ? 20 : 12)
+                        .strokeBorder(sticker ? Color.white.opacity(0.9) : palette.cardBorder, lineWidth: sticker ? 2.5 : 0.75))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .task(id: ItemThumbnailCache.cacheKey(apiIdentity: api.identity, itemID: item.id, updatedAt: item.updatedAt)) {
+            image = ItemThumbnailCache.shared.image(for: item, apiIdentity: api.identity)
+            let loaded = await ItemThumbnailCache.shared.loadImage(item: item, api: api)
+            guard !Task.isCancelled else { return }
+            image = loaded
+        }
+    }
+}
+
+/// Neutral tinted layers contrast with white sticker edges in every light-theme cabinet.
+private struct ItemStickerCabinetStage: View {
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        ZStack {
+            palette.cardSurface
+            if !palette.isDark { Color.black.opacity(0.09) }
+            LinearGradient(colors: [palette.accent.opacity(palette.isDark ? 0.09 : 0.10),
+                                    Color.black.opacity(palette.isDark ? 0.20 : 0.10),
+                                    palette.accentSoft], startPoint: .topLeading, endPoint: .bottomTrailing)
+            RoundedRectangle(cornerRadius: 24).strokeBorder(Color.white.opacity(palette.isDark ? 0.06 : 0.30), lineWidth: 1)
+                .padding(5)
+        }.accessibilityHidden(true)
+    }
+}
+
+/// Eight direct alpha silhouettes make a smooth edge without cascading four jagged shadows.
 private struct StickerCutoutImage: View {
     let image: UIImage
     let size: CGFloat
+    private let edgeOffsets: [CGSize] = [
+        CGSize(width: 2.4, height: 0), CGSize(width: -2.4, height: 0),
+        CGSize(width: 0, height: 2.4), CGSize(width: 0, height: -2.4),
+        CGSize(width: 1.7, height: 1.7), CGSize(width: -1.7, height: 1.7),
+        CGSize(width: 1.7, height: -1.7), CGSize(width: -1.7, height: -1.7)
+    ]
 
     var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .frame(width: size, height: size)
-            // Multi-offset white shadows outline alpha-channel cutouts like a physical vinyl sticker.
-            .shadow(color: .white, radius: 0.6, x: 2, y: 0)
-            .shadow(color: .white, radius: 0.6, x: -2, y: 0)
-            .shadow(color: .white, radius: 0.6, x: 0, y: 2)
-            .shadow(color: .white, radius: 0.6, x: 0, y: -2)
-            .shadow(color: .black.opacity(0.16), radius: 8, y: 5)
+        ZStack {
+            ForEach(edgeOffsets.indices, id: \.self) { index in
+                Image(uiImage: image).resizable().renderingMode(.template).scaledToFit()
+                    .foregroundStyle(.white).frame(width: size, height: size)
+                    .offset(edgeOffsets[index])
+            }
+            Image(uiImage: image).resizable().scaledToFit().frame(width: size, height: size)
+        }
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.10), radius: 1.5, y: 1.5)
+        .shadow(color: .black.opacity(0.09), radius: 5, y: 3)
     }
 }
 
@@ -462,7 +514,6 @@ private struct StickerCutoutImage: View {
     let itemID: String
     let metadata: LedgerMetadata
     @StateObject private var resource = LedgerResource<LedgerItem>()
-    @ObservedObject private var thumbnails = ItemThumbnailCache.shared
     @State private var selectedBill: LedgerBillSelection?
 
     @Environment(\.jizhangThemePreset) private var preset
@@ -479,35 +530,19 @@ private struct StickerCutoutImage: View {
                         let statusColor = palette.itemStatusColor(item.status)
                         HeroOverviewCard {
                             VStack(spacing: 14) {
-                                ZStack {
-                                    Circle()
-                                        .fill(palette.highlightBar.opacity(palette.isDark ? 0.14 : 0.22))
-                                        .frame(width: 148, height: 148)
-                                        .blur(radius: 26)
-                                    if let image = thumbnails.image(for: item, apiIdentity: api.identity) {
-                                        StickerCutoutImage(image: image, size: 132)
-                                    } else {
-                                        Image(systemName: "shippingbox.fill")
-                                            .font(.system(size: 46, weight: .semibold))
-                                            .foregroundStyle(statusColor)
-                                            .frame(width: 104, height: 104)
-                                            .background(statusColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 4)
+                                ItemThumbnailView(api: api, item: item, size: 132, sticker: true)
+                                    .frame(maxWidth: .infinity, minHeight: 176)
+                                    .background { ItemStickerCabinetStage() }
+                                    .clipShape(RoundedRectangle(cornerRadius: 22))
 
                                 VStack(spacing: 6) {
-                                    HStack(spacing: 8) {
-                                        Text(item.name)
-                                            .font(.title3.weight(.bold))
-                                        StatusBadgePill(title: item.status.title, color: statusColor)
-                                    }
+                                    Text(item.name).font(.title3.weight(.bold)).multilineTextAlignment(.center)
+                                    StatusBadgePill(title: item.status.title, color: statusColor)
                                     RollingMoneyText(
                                         text: item.dailyCostCents.map { LedgerFormat.money($0) + "/天" } ?? "暂不可计算",
                                         font: .system(size: 30, weight: .bold, design: .rounded),
-                                        color: palette.accent,
-                                        minimumScaleFactor: 0.6
+                                        color: palette.readableTint(palette.accent, minimumContrast: 4.5),
+                                        minimumScaleFactor: 0.75
                                     )
                                     Text("总价：" + (item.purchasePriceCents.map { LedgerFormat.money($0) } ?? "未记录") + " · 已用 \(item.heldDays) 天")
                                         .font(.caption)
@@ -517,16 +552,13 @@ private struct StickerCutoutImage: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .task(id: "\(item.id):\(item.updatedAt)") {
-                            await thumbnails.loadIfNeeded(item: item, api: api)
-                        }
 
                         LedgerCard {
                             LedgerSectionHeading(title: "持有与成本")
                             HStack(spacing: 12) {
                                 LedgerMetric(title: "购入金额", value: item.purchasePriceCents.map { LedgerFormat.money($0) } ?? "未记录")
                                 LedgerMetric(title: "持有天数", value: "\(item.heldDays) 天")
-                                LedgerMetric(title: "净成本", value: item.netCostCents.map { LedgerFormat.money($0) } ?? "未知", tint: palette.accent)
+                                LedgerMetric(title: "净成本", value: item.netCostCents.map { LedgerFormat.money($0) } ?? "未知", tint: palette.readableTint(palette.accent, minimumContrast: 4.5))
                             }
                             CursorProgressBar(
                                 progress: min(1.0, Double(max(0, item.heldDays)) / 365.0),
@@ -601,18 +633,18 @@ private struct StickerCutoutImage: View {
                             }
                         }
                     } else if resource.loading {
-                        HeroOverviewCard { LedgerLoadingView(title: "正在读取物品详情…") }
+                        LedgerLoadingView(title: "正在读取物品详情…")
                     }
                     if let error = resource.error {
                         LedgerErrorView(message: error, showingPrevious: resource.value != nil) { Task { await load() } }
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("物品详情")
@@ -629,7 +661,7 @@ private struct StickerCutoutImage: View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(color)
+                .foregroundStyle(palette.readableTint(color, on: palette.elevatedRow, minimumContrast: 4.5))
             Text(title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)

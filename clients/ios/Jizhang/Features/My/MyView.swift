@@ -24,11 +24,13 @@ import Combine
 
                     menuGroup(title: "AI 助手", palette: palette) {
                         NavigationLink { ProviderSettingsView(api: api) } label: {
-                            menuRow("助手配置", subtitle: "服务地址、密钥与模型", symbol: "sparkles", color: palette.chartPalette[0], palette: palette)
+                            menuRow("AI 配置", subtitle: "服务地址、密钥与模型", symbol: "sparkles", color: palette.chartPalette[0], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { DailyReminderSettingsView() } label: {
                             menuRow("每日提醒", subtitle: "记账与复盘时间", symbol: "bell.fill", color: palette.chartPalette[1], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { NativePasswordView(api: api, onLogout: onLogout) } label: {
                             menuRow("修改密码", symbol: "key.fill", color: palette.chartPalette[2], palette: palette)
                         }
@@ -40,46 +42,54 @@ import Combine
                             NavigationLink { InvitationManagementView(api: api, user: user) } label: {
                                 menuRow("邀请码管理", subtitle: "邀请新用户，账本各自独立", symbol: "person.badge.plus", color: palette.accent, palette: palette)
                             }
-                        }
+                        }.staggeredAppear(index: 2)
                     }
 
                     menuGroup(title: "账本资料", palette: palette) {
                         NavigationLink { LedgerAccountsView(api: api) } label: {
                             menuRow("账户", subtitle: "余额与资金流向", symbol: "creditcard.fill", color: palette.chartPalette[0], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerCategoriesView(api: api) } label: {
                             menuRow("分类", subtitle: "收入与支出分类", symbol: "square.grid.2x2.fill", color: palette.chartPalette[1], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerTagsView(api: api) } label: {
                             menuRow("标签", subtitle: "记录分类，可查关联账单", symbol: "tag.fill", color: palette.chartPalette[2], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerStatisticsView(api: api) } label: {
                             menuRow("收支统计", subtitle: "趋势与分类占比", symbol: "chart.bar.xaxis", color: palette.chartPalette[3], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerItemsView(api: api) } label: {
                             menuRow("物品", subtitle: "持有状态、日均成本与贴纸柜", symbol: "shippingbox.fill", color: palette.chartPalette[4], palette: palette)
                         }
                     }
-                    .staggeredAppear(index: 2)
+                    .staggeredAppear(index: 3)
 
                     menuGroup(title: "计划与记录", palette: palette) {
                         NavigationLink { LedgerSalariesView(api: api) } label: {
                             menuRow("工资记录", symbol: "banknote.fill", color: palette.incomeTint, palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerRecurringView(api: api) } label: {
                             menuRow("周期账单", symbol: "repeat", color: palette.chartPalette[2], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerPendingView(api: api) } label: {
                             menuRow("待确认账单", symbol: "clock.fill", color: palette.warningTint, palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerTransfersView(api: api) } label: {
                             menuRow("账户转账", symbol: "arrow.left.arrow.right", color: palette.chartPalette[4], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { LedgerTrashView(api: api) } label: {
                             menuRow("回收站", symbol: "trash.fill", color: palette.expenseTint, palette: palette)
                         }
                     }
-                    .staggeredAppear(index: 3)
+                    .staggeredAppear(index: 4)
 
                     menuGroup(
                         title: "数据管理",
@@ -89,31 +99,35 @@ import Combine
                         NavigationLink { NativeCSVImportView(api: api) } label: {
                             menuRow("导入账本 CSV", symbol: "square.and.arrow.down", color: palette.chartPalette[0], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { NativeBatchImportView(api: api, conversationID: nil, batchID: nil) } label: {
-                            menuRow("微信 / 支付宝文件", subtitle: "多文件融合与审核", symbol: "doc.on.doc.fill", color: palette.chartPalette[2], palette: palette)
+                            menuRow("微信 / 支付宝导入", subtitle: "多文件融合与审核", symbol: "doc.on.doc.fill", color: palette.chartPalette[2], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { BillImageImportView(api: api) } label: {
                             menuRow("图片识账", subtitle: "微信 / 支付宝 / 银行卡多图识别", symbol: "doc.text.viewfinder", color: palette.chartPalette[3], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { NativeExportView(api: api) } label: {
-                            menuRow("导出 CSV", symbol: "square.and.arrow.up", color: palette.chartPalette[1], palette: palette)
+                            menuRow("导出账本", symbol: "square.and.arrow.up", color: palette.chartPalette[1], palette: palette)
                         }
+                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
                         NavigationLink { NativeBackupView(api: api) } label: {
                             menuRow("备份", symbol: "externaldrive.fill", color: palette.chartPalette[4], palette: palette)
                         }
                     }
-                    .staggeredAppear(index: 4)
+                    .staggeredAppear(index: 5)
 
                     menuGroup(title: "手机", palette: palette) {
                         NavigationLink { LedgerWidgetStatusView(api: api, userID: user.id ?? "") } label: {
                             menuRow("桌面小组件", subtitle: "余额与四用途金额", symbol: "rectangle.3.group.fill", color: palette.accent, palette: palette)
                         }
-                    }
+                    }.staggeredAppear(index: 6)
 
                     Button(role: .destructive) { confirmingLogout = true } label: {
                         Text("退出登录")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.expenseTint)
+                            .foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 15)
                             .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -123,13 +137,14 @@ import Combine
                             )
                     }
                     .buttonStyle(SpringCardButtonStyle(scale: 0.98))
+                    .staggeredAppear(index: 7)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("我的")
@@ -165,7 +180,7 @@ import Combine
                 HStack(spacing: 12) {
                     Image(systemName: "paintpalette.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("主题与外观")
                             .font(.subheadline.weight(.semibold))
@@ -193,7 +208,7 @@ import Combine
                 HStack(spacing: 12) {
                     Image(systemName: styleStore.style.symbol)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.chartPalette[1])
+                        .foregroundStyle(palette.readableTint(palette.chartPalette[1], on: palette.elevatedRow, minimumContrast: 4.5))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("记账界面风格")
                             .font(.subheadline.weight(.semibold))
@@ -226,9 +241,10 @@ import Combine
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
-            VStack(spacing: 6) {
+            VStack(spacing: 0) {
                 content()
             }
+            .buttonStyle(SpringCardButtonStyle(scale: 0.98))
             .padding(10)
             .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
@@ -257,8 +273,9 @@ import Combine
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)
         }
+        .frame(minHeight: 44)
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
     }
 }
@@ -288,20 +305,20 @@ import Combine
                                 text: LedgerFormat.money(value.totalBalanceCents),
                                 font: .system(size: 32, weight: .bold, design: .rounded),
                                 color: .primary,
-                                minimumScaleFactor: 0.55
+                                minimumScaleFactor: 0.75
                             )
                             Divider().opacity(0.6)
                             HStack(spacing: 16) {
-                                LedgerMetric(title: "总资产", value: LedgerFormat.money(value.totalAssetsCents), tint: palette.incomeTint)
-                                LedgerMetric(title: "总负债", value: LedgerFormat.money(value.totalLiabilitiesCents), tint: palette.expenseTint)
+                                LedgerMetric(title: "总资产", value: LedgerFormat.money(value.totalAssetsCents), tint: palette.readableTint(palette.incomeTint, minimumContrast: 4.5))
+                                LedgerMetric(title: "总负债", value: LedgerFormat.money(value.totalLiabilitiesCents), tint: palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
                             }
                         }
 
-                        LedgerCard {
-                            LedgerSectionHeading(title: "全部账户")
-                            if value.items.isEmpty {
-                                LedgerEmptyView(title: "暂无账户", symbol: "creditcard")
-                            } else {
+                        if value.items.isEmpty {
+                            LedgerEmptyView(title: "暂无账户", symbol: "creditcard")
+                        } else {
+                            LedgerCard {
+                                LedgerSectionHeading(title: "全部账户")
                                 VStack(spacing: 8) {
                                     ForEach(Array(value.items.enumerated()), id: \.element.id) { index, account in
                                         NavigationLink {
@@ -320,6 +337,7 @@ import Combine
                                                 Text(LedgerFormat.money(account.balanceCents))
                                                     .font(.system(.subheadline, design: .rounded).weight(.bold))
                                                     .monospacedDigit()
+                                                    .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
                                                     .foregroundStyle(.primary)
                                                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                                             }
@@ -332,18 +350,18 @@ import Combine
                             }
                         }
                     } else if resource.loading {
-                        HeroOverviewCard { LedgerLoadingView() }
+                        LedgerLoadingView()
                     }
                     if let error = resource.error {
                         LedgerErrorView(message: error, showingPrevious: resource.value != nil) { Task { await load() } }
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("账户")
@@ -388,11 +406,11 @@ import Combine
                             HStack {
                                 Text("查看账户账单")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
+                                    .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
                                 Spacer()
                                 Image(systemName: "arrow.right")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
+                                    .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
                             }
                             .padding(12)
                             .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -408,7 +426,7 @@ import Combine
             .jizhangSoftScrollEdge()
             .navigationTitle(account.name)
             .navigationBarTitleDisplayMode(.inline)
-        }
+        }.background(preset.palette(for: colorScheme).canvas)
     }
 
     private func load() async { await resource.load { try await api.request("/accounts/balances") } }

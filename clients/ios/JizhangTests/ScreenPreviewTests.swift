@@ -29,7 +29,7 @@ final class ScreenPreviewTests: XCTestCase {
             ready.fulfill()
             return (response, try JSONSerialization.data(withJSONObject: ["interaction": object]))
         }
-        try await capture("assistant-account-selection-paged-compact", ready: ready) {
+        try await captureJizhangPreview("assistant-account-selection-paged-compact", ready: ready) {
             ScrollView {
                 AssistantSelectionCard(api: api, conversationID: "selection-preview", value: value, enabled: true,
                                        onGeneration: { _ in XCTFail("A read-only preview must not create a generation") })
@@ -59,7 +59,7 @@ final class ScreenPreviewTests: XCTestCase {
         XCTAssertEqual(store.scheduledKinds, Set([.recording, .review]))
         XCTAssertEqual(center.permissionRequests, 0)
         ready.fulfill()
-        try await capture("daily-reminders-authorized-compact", ready: ready) {
+        try await captureJizhangPreview("daily-reminders-authorized-compact", ready: ready) {
             DailyReminderSettingsView().environmentObject(store)
         }
     }
@@ -85,7 +85,7 @@ final class ScreenPreviewTests: XCTestCase {
         XCTAssertTrue(store.scheduledKinds.isEmpty)
         XCTAssertTrue(center.pending.isEmpty)
         ready.fulfill()
-        try await capture("daily-reminders-denied-large-dark", ready: ready) {
+        try await captureJizhangPreview("daily-reminders-denied-large-dark", ready: ready) {
             DailyReminderSettingsView().environmentObject(store)
                 .environment(\.dynamicTypeSize, .xxxLarge).preferredColorScheme(.dark)
         }
@@ -117,7 +117,7 @@ final class ScreenPreviewTests: XCTestCase {
         XCTAssertNil(store.result)
         XCTAssertEqual(api.ledgerRevision, 0)
         ready.fulfill()
-        try await capture("native-csv-import-review-compact", ready: ready) {
+        try await captureJizhangPreview("native-csv-import-review-compact", ready: ready) {
             NativeCSVImportView(api: api)
         }
     }
@@ -139,7 +139,7 @@ final class ScreenPreviewTests: XCTestCase {
             ready.fulfill()
             return (response, try JSONSerialization.data(withJSONObject: value))
         }
-        try await capture("assistant-background-run-card-compact", ready: ready) {
+        try await captureJizhangPreview("assistant-background-run-card-compact", ready: ready) {
             List {
                 AssistantSpendingRunStatus(api: api, runID: "preview-run", initial: .null, onSuggestion: { _ in })
             }.navigationTitle("历史账单整理")
@@ -159,7 +159,7 @@ final class ScreenPreviewTests: XCTestCase {
             "values": .object(["amountCents": .integer(2800), "accountName": .string("日常账户"), "categoryName": .string("餐饮"), "date": .integer(1793808000000)]),
             "preview": .object(["note": .string("午餐"), "fundPurpose": .string("essentials")]),
             "warnings": .array([])])
-        try await capture("assistant-action-confirm-compact", ready: ready) {
+        try await captureJizhangPreview("assistant-action-confirm-compact", ready: ready) {
             AssistantActionReviewView(store: store, conversationID: "preview", review: AssistantActionReview(card: card))
         }
     }
@@ -192,7 +192,7 @@ final class ScreenPreviewTests: XCTestCase {
             {"id":"preview-account","name":"微信","type":4,"initialBalanceCents":0,"isBuiltin":false}
             """#, as: LedgerAccount.self)
         let metadata = LedgerMetadata(categories: categories, accounts: [account])
-        try await capture("assistant-transaction-receipt-compact", ready: ready) {
+        try await captureJizhangPreview("assistant-transaction-receipt-compact", ready: ready) {
             ScrollView {
                 VStack(spacing: 12) {
                     AssistantTransactionReceipt(transaction: expense, metadata: metadata)
@@ -212,7 +212,7 @@ final class ScreenPreviewTests: XCTestCase {
             "actions": .array([.object(["actionId": .string("preview-category"), "kind": .string("category"),
                 "transactionDateLabel": .string("2026-11-05"), "transactionAmountCents": .integer(2800),
                 "afterCategoryName": .string("餐饮"), "reason": .string("备注为午餐，建议归入餐饮分类。")])]), "templateProposals": .array([])])
-        try await capture("assistant-history-review-large", ready: ready) {
+        try await captureJizhangPreview("assistant-history-review-large", ready: ready) {
             ScrollView { AssistantSpendingReview(card: card, onSuggestion: { _ in }).padding() }
                 .environment(\.dynamicTypeSize, .xxxLarge)
         }
@@ -223,7 +223,7 @@ final class ScreenPreviewTests: XCTestCase {
         let ready = expectation(description: "Registration form ready")
         ready.fulfill()
         let session = AppSession(credentialStore: CoreMemoryCredentialStore())
-        try await capture("invite-registration-compact", ready: ready) {
+        try await captureJizhangPreview("invite-registration-compact", ready: ready) {
             RegistrationView(session: session, serverAddress: "https://example.com")
         }
     }
@@ -244,7 +244,7 @@ final class ScreenPreviewTests: XCTestCase {
             ready.fulfill()
             return (response, Data(json.utf8))
         }
-        try await capture("invitation-management-large", ready: ready) {
+        try await captureJizhangPreview("invitation-management-large", ready: ready) {
             InvitationManagementView(api: api, user: user)
                 .environment(\.dynamicTypeSize, .xxxLarge)
         }
@@ -256,7 +256,7 @@ final class ScreenPreviewTests: XCTestCase {
         ready.expectedFulfillmentCount = 2
         let api = try previewClient { ready.fulfill() }
         defer { api.invalidate(); ScreenPreviewProtocol.setHandler(nil) }
-        try await capture("conversation-list-compact", ready: ready, wrapsInNavigationStack: false) {
+        try await captureJizhangPreview("conversation-list-compact", ready: ready, wrapsInNavigationStack: false) {
             AssistantView(api: api)
         }
     }
@@ -266,7 +266,7 @@ final class ScreenPreviewTests: XCTestCase {
         let ready = expectation(description: "Provider summary loaded")
         let api = try previewClient { ready.fulfill() }
         defer { api.invalidate(); ScreenPreviewProtocol.setHandler(nil) }
-        try await capture("provider-settings-compact", ready: ready) {
+        try await captureJizhangPreview("provider-settings-compact", ready: ready) {
             ProviderSettingsView(api: api)
         }
     }
@@ -276,7 +276,7 @@ final class ScreenPreviewTests: XCTestCase {
         let ready = expectation(description: "Provider summary loaded")
         let api = try previewClient { ready.fulfill() }
         defer { api.invalidate(); ScreenPreviewProtocol.setHandler(nil) }
-        try await capture("provider-settings-large-dark", ready: ready) {
+        try await captureJizhangPreview("provider-settings-large-dark", ready: ready) {
             ProviderSettingsView(api: api)
                 .environment(\.dynamicTypeSize, .xxxLarge)
                 .preferredColorScheme(.dark)
@@ -284,33 +284,96 @@ final class ScreenPreviewTests: XCTestCase {
     }
 
     @MainActor
-    private func capture<Content: View>(_ name: String, ready: XCTestExpectation, wrapsInNavigationStack: Bool = true,
-                                      @ViewBuilder content: () -> Content) async throws {
+    func testNormalizedDraftAt375PointsWithLargeText() async throws {
+        let ready = expectation(description: "Both draft pickers have names")
+        ready.expectedFulfillmentCount = 2
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"), credentialStore: CoreMemoryCredentialStore(),
+                                restoreSession: false, configuration: configuration)
+        defer { CoreMockURLProtocol.setHandler(nil); api.invalidate() }
+        let assistant = AssistantStore(api: api)
+        let card: [String: Any] = ["version": 1, "actionId": "draft", "toolName": "transaction.create", "status": "pending",
+            "writes": true, "fingerprint": "fixture", "summary": "记录午餐支出 28 元", "preview": ["note": "午餐"]]
+        let message: [String: Any] = ["id": "message", "conversationId": "chat", "role": "assistant", "kind": "tool-card",
+            "createdAt": 1, "content": ["version": 1, "card": card]]
+        let fields: [String: Any] = ["type": ["enum": ["expense", "income"]], "amountCents": ["type": "integer"],
+            "categoryId": ["type": "string"], "accountId": ["type": "string"], "date": ["type": ["string", "integer"]]]
+        let action: [String: Any] = ["id": "draft", "conversationId": "chat", "status": "pending", "toolName": "transaction.create",
+            "inputSchema": ["properties": fields], "arguments": ["type": 0, "amountCents": 2800, "categoryId": "food",
+            "accountId": "cash", "date": 1793808000000]]
+        CoreMockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            let url = try XCTUnwrap(request.url)
+            let body: [String: Any]
+            switch url.path {
+            case "/api/v1/assistant/conversations/chat/messages": body = ["items": [message]]
+            case "/api/v1/assistant/conversations/chat/generations": body = ["items": []]
+            case "/api/v1/assistant/conversations/chat/workspace/actions/draft": body = ["action": action]
+            case "/api/v1/accounts":
+                body = ["items": [["id": "cash", "name": "日常账户", "type": 0, "initialBalanceCents": 0, "isBuiltin": true]]]
+                ready.fulfill()
+            case "/api/v1/categories":
+                body = ["items": [["id": "food", "name": "餐饮", "type": 0, "icon": "fork.knife", "color": 0, "isBuiltin": true]]]
+                ready.fulfill()
+            default: throw URLError(.unsupportedURL)
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]))
+            return (response, try JSONSerialization.data(withJSONObject: body))
+        }
+        await assistant.open("chat")
+        let pending = try XCTUnwrap(assistant.thread("chat").messages.first?.content.card)
+        XCTAssertTrue(assistant.canAct(on: pending, in: "chat"))
+        try await captureJizhangPreview("assistant-revise-expense-375-large-dark", ready: ready, appearance: .dark) {
+            AssistantDraftRevisionView(assistant: assistant, conversationID: "chat", card: pending)
+                .environment(\.dynamicTypeSize, .xxxLarge)
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension XCTestCase {
+    /// A child controller keeps the requested viewport even when the simulator resizes its scene window.
+    @MainActor
+    func captureJizhangPreview<Content: View>(_ name: String, ready: XCTestExpectation? = nil,
+                                            wrapsInNavigationStack: Bool = true,
+                                            size: CGSize = CGSize(width: 375, height: 812),
+                                            appearance: UIUserInterfaceStyle = .unspecified,
+                                            @ViewBuilder content: () -> Content) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let container = UIViewController()
+        window.rootViewController = container
+        window.overrideUserInterfaceStyle = appearance
         let controller = UIHostingController(rootView:
             Group {
                 if wrapsInNavigationStack { NavigationStack { content() } }
                 else { content() }
             }
-                .tint(AppTheme.accent)
+                .environment(\.horizontalSizeClass, .compact)
+                .environment(\.verticalSizeClass, size.width > size.height ? .compact : .regular)
+                .tint(Color(uiColor: AppThemePreset.lime.dynamicAccentUIColor))
                 .safeAreaInset(edge: .top, spacing: 0) {
                     Text("界面预览 · 测试数据")
                         .font(.caption2).frame(maxWidth: .infinity)
                         .padding(4).background(Color.yellow.opacity(0.25))
                 }
         )
-        window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; previousWindow?.makeKeyAndVisible() }
-        await fulfillment(of: [ready], timeout: 10)
+        container.addChild(controller)
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        controller.view.autoresizingMask = []
+        container.view.addSubview(controller.view)
+        controller.didMove(toParent: container)
+        if let ready { await fulfillment(of: [ready], timeout: 10) }
         // Give SwiftUI a render cycle after the asynchronous fixture response.
         try await Task.sleep(nanoseconds: 500_000_000)
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
-        XCTAssertGreaterThan(controller.view.bounds.width, 300)
+        XCTAssertEqual(controller.view.bounds.size, size)
         let renderer = UIGraphicsImageRenderer(bounds: controller.view.bounds)
         let screenshot = renderer.image { _ in
             controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
@@ -320,7 +383,9 @@ final class ScreenPreviewTests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+}
 
+extension ScreenPreviewTests {
     @MainActor
     private func previewClient(onResponse: @escaping () -> Void) throws -> APIClient {
         let configuration = URLSessionConfiguration.ephemeral

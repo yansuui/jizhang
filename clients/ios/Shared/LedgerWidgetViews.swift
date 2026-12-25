@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 /// The system widget families this project supports. It is declared here instead of using
 /// WidgetKit's `WidgetFamily` so the app's simulator preview tests can render the very same views
@@ -10,15 +11,40 @@ enum LedgerWidgetSize: Equatable {
 /// Brand background shared by both widgets. The widget target hands it to
 /// `.containerBackground(for: .widget)`; preview tests wrap the views with it directly.
 struct LedgerWidgetBackground: View {
+    var preset: AppThemePreset = AppTheme.sharedWidgetPreset()
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
     var body: some View {
-        let gradient = AppTheme.sharedWidgetPreset().palette(for: .dark).widgetGradient
-        LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing)
+        let colors = LedgerWidgetPalette.backgroundColors(for: renderingMode, preset: preset)
+        if colors.isEmpty {
+            Color.clear
+        } else {
+            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
     }
 }
 
 enum LedgerWidgetPalette {
-    static func color(_ purpose: LedgerPurpose) -> Color {
-        AppTheme.sharedWidgetPreset().palette(for: .dark).purposeColor(purpose)
+    static func backgroundColors(for mode: WidgetRenderingMode, preset: AppThemePreset) -> [Color] {
+        mode == .fullColor ? preset.palette(for: .dark).widgetGradient : []
+    }
+
+    static func foreground(for mode: WidgetRenderingMode, secondary: Bool = false) -> Color {
+        mode == .fullColor ? Color.white.opacity(secondary ? 0.82 : 1) : Color.primary
+    }
+
+    static func color(_ purpose: LedgerPurpose, preset: AppThemePreset = AppTheme.sharedWidgetPreset()) -> Color {
+        let palette = preset.palette(for: .dark)
+        return palette.widgetGradient.reduce(palette.purposeColor(purpose)) { color, stop in
+            palette.readableTint(color, on: stop, minimumContrast: 3.2)
+        }
+    }
+
+    static var warning: Color {
+        let palette = AppTheme.sharedWidgetPreset().palette(for: .dark)
+        return palette.widgetGradient.reduce(palette.warningTint) { color, stop in
+            palette.readableTint(color, on: stop, minimumContrast: 4.5)
+        }
     }
 }
 
@@ -37,14 +63,15 @@ struct LedgerBalanceWidgetView: View {
                                       sharedContainerAvailable: sharedContainerAvailable)
             }
         }
-        .foregroundStyle(.white)
+        .ledgerWidgetInk()
+        .ledgerWidgetDisplayEnvironment()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
     private func content(_ snapshot: LedgerWidgetSnapshot) -> some View {
         if size == .small {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 LedgerWidgetHeader(title: "记账", symbol: "chart.pie.fill")
                 Spacer(minLength: 2)
                 balanceAmount(snapshot, fontSize: 23)
@@ -88,10 +115,10 @@ struct LedgerBalanceWidgetView: View {
     private func balanceAmount(_ snapshot: LedgerWidgetSnapshot, fontSize: CGFloat) -> some View {
         if let total = snapshot.totalBalanceCents {
             VStack(alignment: .leading, spacing: 2) {
-                Text("账户总余额").font(.caption2).foregroundStyle(.white.opacity(0.72))
+                Text("账户总余额").font(.caption2).ledgerWidgetInk(secondary: true)
                 Text(LedgerFormat.money(total))
                     .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("账户总余额 " + LedgerFormat.money(total))
@@ -111,10 +138,11 @@ struct LedgerPurposeWidgetView: View {
                 content(snapshot)
             } else {
                 LedgerWidgetEmptyView(size: size, symbol: "square.grid.2x2.fill",
-                                      sharedContainerAvailable: sharedContainerAvailable)
+                                      sharedContainerAvailable: sharedContainerAvailable, content: .purposes)
             }
         }
-        .foregroundStyle(.white)
+        .ledgerWidgetInk()
+        .ledgerWidgetDisplayEnvironment()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -147,8 +175,13 @@ struct LedgerPurposeWidgetView: View {
                 if let pending = snapshot.coveragePendingCount, pending > 0 {
                     LedgerWidgetCoverageNote(pending: pending)
                 } else if snapshot.coverageComplete == true {
-                    Label("四用途已核对", systemImage: "checkmark.seal.fill")
-                        .font(.system(size: 9)).foregroundStyle(.white.opacity(0.6))
+                    Label {
+                        Text("四用途已核对")
+                    } icon: {
+                        Image(systemName: "checkmark.seal.fill").jizhangWidgetSymbolRendering()
+                    }
+                    .font(.caption2)
+                    .ledgerWidgetInk(secondary: true)
                 }
                 LedgerWidgetUpdatedText(updatedAt: snapshot.updatedAt)
             }
@@ -158,36 +191,52 @@ struct LedgerPurposeWidgetView: View {
 
 /// The shared empty state: the same surface explains whether data merely has not synced yet or the
 /// installed signature cannot share an App Group container at all.
+enum LedgerWidgetContent: Equatable { case balance, purposes }
+
 struct LedgerWidgetEmptyView: View {
     let size: LedgerWidgetSize
     let symbol: String
     var sharedContainerAvailable = true
+    var content: LedgerWidgetContent = .balance
+
+    var heading: String { content == .purposes ? "四用途" : "记账" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LedgerWidgetHeader(title: "记账", symbol: "chart.pie.fill")
+            LedgerWidgetHeader(title: heading, symbol: symbol)
             Spacer(minLength: 2)
-            Image(systemName: symbol).font(.title3).foregroundStyle(.white.opacity(0.9))
-                .accessibilityHidden(true)
+            if size == .large {
+                Image(systemName: symbol)
+                    .jizhangWidgetSymbolRendering()
+                    .font(.title3)
+                    .ledgerWidgetInk(secondary: true)
+                    .accessibilityHidden(true)
+            }
             Text("尚未同步").font(.subheadline.weight(.semibold))
-            Text(message).font(.caption2).foregroundStyle(.white.opacity(0.72))
+            Text(message).font(.caption2).ledgerWidgetInk(secondary: true)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 2)
         }
-        .foregroundStyle(.white)
+        .ledgerWidgetInk()
+        .ledgerWidgetDisplayEnvironment()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .combine)
     }
 
-    private var message: String {
+    var message: String {
         guard sharedContainerAvailable else {
             return size == .small
-                ? "当前安装没有 App Group 权限，小组件读不到汇总数据。"
-                : "当前安装的签名没有 App Group 共享权限，因此小组件读不到 App 写入的汇总数据。"
+                ? "此签名无共享权限，请在 App 内查看金额。"
+                : "当前签名没有 App Group 共享权限。仍可正常使用 App 记账，小组件暂时无法读取汇总数据。"
+        }
+        if content == .purposes {
+            return size == .small
+                ? "打开 App 刷新四用途余额。"
+                : "打开记账 App 刷新一次，即可查看四用途余额与资金核对状态。"
         }
         return size == .small
             ? "打开 App 刷新一次即可显示金额。"
-            : "打开记账 App 刷新一次，这里会显示账户余额、本月收支与四用途余额。"
+            : "打开记账 App 刷新一次，即可查看账户余额与本月收支。"
     }
 }
 
@@ -198,14 +247,21 @@ private struct LedgerWidgetHeader: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: symbol).font(.caption2.weight(.semibold))
+            Image(systemName: symbol)
+                .jizhangWidgetSymbolRendering()
+                .font(.caption2.weight(.semibold))
+                .accessibilityHidden(true)
             Text(title).font(.caption.weight(.semibold))
             Spacer(minLength: 4)
             if let trailing {
-                Text(trailing).font(.system(size: 9)).foregroundStyle(.white.opacity(0.55))
+                Text(LedgerFormat.monthDisplay(trailing))
+                    .font(.caption2)
+                    .ledgerWidgetInk(secondary: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
-        .foregroundStyle(.white.opacity(0.82))
+        .ledgerWidgetInk(secondary: true)
     }
 }
 
@@ -215,8 +271,8 @@ private struct LedgerWidgetUpdatedText: View {
 
     var body: some View {
         (Text("更新于 ") + Text(date, style: .relative))
-            .font(.system(size: compact ? 9 : 10))
-            .foregroundStyle(.white.opacity(0.55))
+            .font(compact ? .caption2 : .caption)
+            .ledgerWidgetInk(secondary: true)
             .lineLimit(1)
     }
 
@@ -231,10 +287,10 @@ private struct LedgerWidgetMetric: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption2).foregroundStyle(.white.opacity(0.72))
+            Text(title).font(.caption2).ledgerWidgetInk(secondary: true)
             Text(LedgerFormat.money(cents))
                 .font(.subheadline.weight(.semibold)).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.6)
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title + " " + LedgerFormat.money(cents))
@@ -248,11 +304,11 @@ private struct LedgerWidgetInlineMetric: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title).font(.caption2).foregroundStyle(.white.opacity(0.72))
+            Text(title).font(.caption2).ledgerWidgetInk(secondary: true)
             Spacer(minLength: 4)
             Text(LedgerFormat.money(cents))
-                .font((compact ? Font.caption2 : Font.caption).weight(.semibold))
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title + " " + LedgerFormat.money(cents))
@@ -265,9 +321,9 @@ private struct LedgerWidgetTinyMetric: View {
 
     var body: some View {
         Text(title + " " + LedgerFormat.money(cents))
-            .font(.system(size: 9)).monospacedDigit()
-            .foregroundStyle(.white.opacity(0.62))
-            .lineLimit(1).minimumScaleFactor(0.6)
+            .font(.caption2).monospacedDigit()
+            .ledgerWidgetInk(secondary: true)
+            .lineLimit(1).minimumScaleFactor(0.85)
     }
 }
 
@@ -278,11 +334,11 @@ private struct LedgerWidgetPurposeRow: View {
     var body: some View {
         HStack(spacing: 5) {
             LedgerWidgetPurposeDot(purpose: purpose)
-            Text(purpose.title).font(.caption2).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+            Text(purpose.title).font(.caption2).ledgerWidgetInk(secondary: true).lineLimit(1)
             Spacer(minLength: 4)
             Text(value.map { LedgerFormat.money($0.balanceCents) } ?? "—")
-                .font(.caption2.weight(.semibold)).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.6)
+                .font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.85)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(purpose.title + " " + (value.map { LedgerFormat.money($0.balanceCents) } ?? "暂无"))
@@ -314,17 +370,17 @@ private struct LedgerWidgetPurposeCell: View {
         VStack(alignment: .leading, spacing: compact ? 2 : 4) {
             HStack(spacing: 5) {
                 LedgerWidgetPurposeDot(purpose: purpose)
-                Text(purpose.title).font(.caption2).foregroundStyle(.white.opacity(0.82)).lineLimit(1)
+                Text(purpose.title).font(.caption2).ledgerWidgetInk(secondary: true).lineLimit(1)
             }
             Text(value.map { LedgerFormat.money($0.balanceCents) } ?? "—")
-                .font(.system(size: compact ? 15 : 19, weight: .semibold, design: .rounded))
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+                .font(.system(size: compact ? 16 : 20, weight: .semibold, design: .rounded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             if !compact, let value {
                 Text("已分配 " + LedgerFormat.money(value.fundedCents))
-                    .font(.system(size: 9)).foregroundStyle(.white.opacity(0.6))
+                    .font(.caption2).ledgerWidgetInk(secondary: true)
                     .lineLimit(1).minimumScaleFactor(0.7)
                 Text("支出 " + LedgerFormat.money(value.spentCents))
-                    .font(.system(size: 9)).foregroundStyle(.white.opacity(0.6))
+                    .font(.caption2).ledgerWidgetInk(secondary: true)
                     .lineLimit(1).minimumScaleFactor(0.7)
             }
         }
@@ -344,7 +400,8 @@ private struct LedgerWidgetPurposeDot: View {
 
     var body: some View {
         Circle().fill(LedgerWidgetPalette.color(purpose))
-            .frame(width: 6, height: 6)
+            .frame(width: 8, height: 8)
+            .widgetAccentable()
             .accessibilityHidden(true)
     }
 }
@@ -353,8 +410,81 @@ private struct LedgerWidgetCoverageNote: View {
     let pending: Int
 
     var body: some View {
-        Label("部分资金待核对 · \(pending) 项", systemImage: "exclamationmark.circle.fill")
-            .font(.system(size: 9)).foregroundStyle(.orange)
-            .lineLimit(1).minimumScaleFactor(0.7)
+        Label {
+            Text("部分资金待核对 · \(pending) 项")
+        } icon: {
+            Image(systemName: "exclamationmark.circle.fill").jizhangWidgetSymbolRendering()
+        }
+        .font(.caption2)
+        .foregroundStyle(LedgerWidgetPalette.warning)
+        .widgetAccentable()
+        .lineLimit(1).minimumScaleFactor(0.85)
+    }
+}
+
+private struct LedgerWidgetInkModifier: ViewModifier {
+    var secondary: Bool
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(LedgerWidgetPalette.foreground(for: renderingMode, secondary: secondary))
+    }
+}
+
+private extension View {
+    func ledgerWidgetInk(secondary: Bool = false) -> some View {
+        modifier(LedgerWidgetInkModifier(secondary: secondary))
+    }
+
+    func ledgerWidgetDisplayEnvironment() -> some View {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return environment(\.locale, Locale(identifier: "zh_CN"))
+            .environment(\.calendar, calendar)
+            .environment(\.timeZone, calendar.timeZone)
+    }
+}
+
+private extension Image {
+    @ViewBuilder
+    func jizhangWidgetSymbolRendering() -> some View {
+        if #available(iOS 18.0, *) {
+            widgetAccentedRenderingMode(.accented).widgetAccentable()
+        } else {
+            widgetAccentable()
+        }
+    }
+}
+
+/// Shared with the Live Activity so the compact right side never disappears outside uploading.
+enum AssistantImageActivityPresentation {
+    static func compactText(for state: AssistantImageActivityAttributes.ContentState) -> String {
+        if let percent = state.percent { return "\(percent)%" }
+        switch state.phase {
+        case .preparing: return "准备"
+        case .uploading: return "上传"
+        case .recognizing: return "识别"
+        case .readyForReview: return "核对"
+        case .failed: return "失败"
+        case .cancelled: return "取消"
+        }
+    }
+
+    static func accessibilityLabel(for state: AssistantImageActivityAttributes.ContentState) -> String {
+        guard let percent = state.percent else { return state.phase.title }
+        return state.phase.title + "，进度 \(percent)%"
+    }
+
+    static func phaseTint(_ phase: AssistantImagePhase, palette: AppThemePalette, on backgrounds: [Color]) -> Color {
+        let tint: Color
+        switch phase {
+        case .failed: tint = palette.destructiveText
+        case .readyForReview: tint = palette.incomeTint
+        case .cancelled: tint = palette.headerInk
+        case .preparing, .uploading, .recognizing: tint = palette.accent
+        }
+        return backgrounds.reduce(tint) { color, background in
+            palette.readableTint(color, on: background, minimumContrast: 4.5)
+        }
     }
 }

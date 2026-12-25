@@ -2,6 +2,14 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+/// Financial direction is semantic, not the currently selected decorative theme accent.
+enum BillImportPresentation {
+    static func amountTint(for candidate: BillImportCandidate, palette: AppThemePalette) -> Color {
+        guard let cents = candidate.amountCents, cents > 0, let type = candidate.type else { return palette.warningTint }
+        return type == .income ? palette.incomeTint : palette.expenseTint
+    }
+}
+
 @MainActor struct BillImageImportView: View {
     let api: APIClient
     var isModal = false
@@ -9,17 +17,38 @@ import UIKit
     @Environment(\.dismiss) private var dismiss
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @StateObject private var store: BillImageImportStore
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var loadingPhotos = false
+    @State private var photoLoadMessage: String?
+    @State private var photoLoadGeneration = 0
+    @State private var photoLoadTask: Task<Void, Never>?
+    @State private var loadedPhotos: [LoadedPhoto] = []
     @State private var editingCandidate: BillImportCandidate?
     @State private var expandedDuplicateIds: Set<String> = []
+
+    private struct LoadedPhoto {
+        let item: PhotosPickerItem
+        let source: BillImportSourceImage
+    }
+
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     init(api: APIClient, isModal: Bool = false) {
         self.api = api
         self.isModal = isModal
         _store = StateObject(wrappedValue: BillImageImportStore(api: api))
     }
+
+    #if DEBUG
+    init(api: APIClient, previewStore: BillImageImportStore) {
+        self.api = api
+        self.isModal = true
+        _store = StateObject(wrappedValue: previewStore)
+    }
+    #endif
 
     var body: some View {
         Group {
@@ -48,10 +77,12 @@ import UIKit
             if isModal {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
+                        guard store.canDismiss, !loadingPhotos else { return }
+                        cancelPhotoLoad()
                         store.clearMemory()
                         dismiss()
                     }
-                    .disabled(store.stage == .submitting)
+                    .disabled(!store.canDismiss || loadingPhotos)
                 }
             }
         }
@@ -59,16 +90,33 @@ import UIKit
             BillCandidateEditSheet(
                 candidate: candidate,
                 metadata: store.metadata,
-                onSave: { updated in
-                    store.updateCandidate(updated)
-                }
+                canSave: { store.canEditCandidates },
+                onSave: { updated in store.updateCandidate(updated) }
             )
         }
-        .interactiveDismissDisabled(store.stage == .submitting || store.isCommitFrozen)
-        .onChange(of: pickerItems) { _, items in
-            guard !items.isEmpty else { return }
-            Task { await loadPickedPhotos(items) }
+        .tint(palette.accent)
+        .navigationBarBackButtonHidden(!store.canDismiss || loadingPhotos)
+        .interactiveDismissDisabled(!store.canDismiss || loadingPhotos)
+        .onAppear {
+            // Native pickers/full-screen children may temporarily make this view disappear.
+            // Resume an interrupted load rather than retaining selected-but-unloaded identities.
+            if store.stage == .idle { beginPhotoLoad(pickerItems) }
         }
+        .onChange(of: pickerItems) { _, items in beginPhotoLoad(items) }
+        .onChange(of: store.stage) { _, stage in
+            if stage == .idle {
+                editingCandidate = nil
+                expandedDuplicateIds = []
+            }
+            if case .committed = stage {
+                cancelPhotoLoad()
+                loadedPhotos = []
+                pickerItems = []
+                editingCandidate = nil
+                expandedDuplicateIds = []
+            }
+        }
+        .onDisappear { cancelPhotoLoad() }
     }
 
     // MARK: - Stage 1: Photo Selection
@@ -84,9 +132,8 @@ import UIKit
                         .foregroundStyle(.secondary)
                 }
 
-                if let error = store.errorMessage {
-                    errorBanner(message: error)
-                }
+                if let error = store.errorMessage { errorBanner(message: error) }
+                if let photoLoadMessage { errorBanner(message: photoLoadMessage) }
 
                 if !store.imageDataList.isEmpty {
                     thumbnailGrid
@@ -103,10 +150,9 @@ import UIKit
                             .fontWeight(.medium)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 }
-                .disabled(loadingPhotos)
+                .buttonStyle(.jizhangSecondary)
+                .disabled(loadingPhotos || !store.canReplaceImages)
 
                 if loadingPhotos {
                     HStack(spacing: 8) {
@@ -115,16 +161,16 @@ import UIKit
                     }
                 }
 
-                if !store.cachedPayloads.isEmpty && store.errorMessage != nil {
+                if !store.cachedPayloads.isEmpty {
                     Button {
                         store.launchRetryParse()
                     } label: {
                         Text("重试解析（无需重新识字）")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.jizhangProminent)
+                    .disabled(loadingPhotos || !store.canReplaceImages)
                 } else if !store.imageDataList.isEmpty {
                     Button {
                         store.launchRecognition()
@@ -132,10 +178,9 @@ import UIKit
                         Text("开始识别（\(store.imageDataList.count) 张）")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.jizhangProminent)
-                    .disabled(loadingPhotos)
+                    .disabled(loadingPhotos || !store.canReplaceImages)
                 }
             }
             .padding(20)
@@ -147,9 +192,9 @@ import UIKit
     private var thumbnailGrid: some View {
         let columns = [GridItem(.adaptive(minimum: 84, maximum: 110), spacing: 10)]
         return LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(Array(store.imageDataList.enumerated()), id: \.offset) { idx, data in
+            ForEach(Array(store.sourceImages.enumerated()), id: \.element.id) { idx, source in
                 ZStack(alignment: .topTrailing) {
-                    if let uiImage = UIImage(data: data) {
+                    if let uiImage = UIImage(data: source.data) {
                         Image(uiImage: uiImage)
                             .resizable()
                             .scaledToFill()
@@ -158,18 +203,21 @@ import UIKit
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     } else {
                         RoundedRectangle(cornerRadius: 12)
-                            .fill(Color(uiColor: .tertiarySystemFill))
+                            .fill(palette.elevatedRow)
                             .frame(height: 108)
                     }
                     Button {
-                        store.removeImage(at: idx)
+                        removePhoto(at: idx)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 20))
                             .symbolRenderingMode(.palette)
                             .foregroundStyle(.white, Color.black.opacity(0.65))
-                            .padding(6)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(loadingPhotos || !store.canReplaceImages)
                     .accessibilityLabel("移除第 \(idx + 1) 张图片")
                 }
             }
@@ -180,7 +228,7 @@ import UIKit
         VStack(alignment: .leading, spacing: 10) {
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(.red)
+                .foregroundStyle(palette.warningTint)
             if store.needsAIConfiguration {
                 NavigationLink {
                     ProviderSettingsView(api: api)
@@ -192,7 +240,7 @@ import UIKit
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.warningTint.opacity(palette.isDark ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 14))
     }
 
     // MARK: - Stage 2: Progress
@@ -201,7 +249,8 @@ import UIKit
         VStack(spacing: 16) {
             Spacer()
             ProgressView()
-                .controlSize(.large)
+                .controlSize(.small)
+                .tint(palette.accent)
             Text(title)
                 .font(.headline)
             Text(subtitle)
@@ -212,6 +261,7 @@ import UIKit
             Button("取消") {
                 store.cancelActive()
             }
+            .buttonStyle(.jizhangSecondary)
             .padding(.top, 8)
             Spacer()
         }
@@ -240,21 +290,19 @@ import UIKit
     }
 
     private var reviewView: some View {
-        VStack(spacing: 0) {
-            reviewHeaderBar
+        // At accessibility sizes or in landscape the two fixed bars can consume the entire
+        // viewport. Keep the rows and the confirmation controls in the same scrollable list.
+        let scrollControls = dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact
+        return VStack(spacing: 0) {
+            if !scrollControls { reviewHeaderBar }
 
             List {
-                if let error = store.errorMessage {
-                    Section {
-                        Text(error)
-                            .font(.subheadline)
-                            .foregroundStyle(.red)
-                    }
+                if scrollControls {
+                    Section { reviewHeaderBar.listRowInsets(EdgeInsets()).jizhangThemedRow() }
                 }
-
                 if !store.skippedImageIndices.isEmpty || !store.failedImageResults.isEmpty {
                     Section {
-                        partialNoticeView
+                        partialNoticeView.jizhangThemedRow()
                     }
                 }
 
@@ -272,6 +320,7 @@ import UIKit
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
+                        .jizhangThemedRow()
                     }
                 } else {
                     ForEach(groupedCandidates, id: \.key) { section in
@@ -282,46 +331,73 @@ import UIKit
                         }
                     }
                 }
+                if scrollControls {
+                    Section { reviewBottomBar.listRowInsets(EdgeInsets()).jizhangThemedRow() }
+                }
             }
             .listStyle(.insetGrouped)
+            .jizhangThemedList()
 
-            reviewBottomBar
+            if !scrollControls { reviewBottomBar }
         }
         .background(preset.palette(for: colorScheme).canvas)
         .jizhangSoftScrollEdge()
     }
 
     private var reviewHeaderBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("已选 \(store.selectedCandidates.count) / 共 \(store.candidates.count) 笔")
-                    .font(.subheadline.weight(.semibold))
-                HStack(spacing: 10) {
-                    if store.selectedExpenseCents > 0 {
-                        Text("支出 \(LedgerFormat.money(store.selectedExpenseCents))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    if store.selectedIncomeCents > 0 {
-                        Text("收入 \(LedgerFormat.money(store.selectedIncomeCents))")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.accent)
-                            .monospacedDigit()
-                    }
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                reviewSelectionSummary.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                selectAllButton.fixedSize(horizontal: true, vertical: false)
             }
-            Spacer()
-            if !store.candidates.isEmpty && !store.isCommitFrozen {
-                Button(store.allCompleteSelected ? "取消全选" : "全选") {
-                    store.toggleSelectAllComplete()
-                }
-                .font(.subheadline.weight(.medium))
+            VStack(alignment: .leading, spacing: 8) {
+                reviewSelectionSummary
+                selectAllButton
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.cardSurface)
+    }
+
+    private var reviewSelectionSummary: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("已选 \(store.selectedCandidates.count) / 共 \(store.candidates.count) 笔")
+                .font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 3) {
+                if store.selectedExpenseCents > 0 {
+                    Text("支出 \(LedgerFormat.wrappingMoney(store.selectedExpenseCents))")
+                        .accessibilityLabel("支出 " + LedgerFormat.money(store.selectedExpenseCents))
+                        .foregroundStyle(palette.expenseTint)
+                }
+                if store.selectedIncomeCents > 0 {
+                    Text("收入 \(LedgerFormat.wrappingMoney(store.selectedIncomeCents))")
+                        .accessibilityLabel("收入 " + LedgerFormat.money(store.selectedIncomeCents))
+                        .foregroundStyle(palette.incomeTint)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .monospacedDigit()
+            .lineLimit(nil)
+            .minimumScaleFactor(0.75)
+            .layoutPriority(1)
+            .fixedSize(horizontal: false, vertical: true)
+            .privacySensitive()
+        }
+    }
+
+    @ViewBuilder private var selectAllButton: some View {
+        if store.canEditCandidates && store.candidates.contains(where: \.isBulkSelectable) {
+            let hasWarnings = store.candidates.contains { !$0.isBulkSelectable }
+            let selectTitle = hasWarnings ? "全选普通记录" : "全选"
+            let clearTitle = hasWarnings ? "取消选择普通记录" : "取消全选"
+            Button(store.isBulkSelectionActive ? clearTitle : selectTitle) { store.toggleBulkSelection() }
+                .font(.subheadline.weight(.medium))
+                .buttonStyle(.jizhangSecondaryCompact)
+                .accessibilityHint(hasWarnings ? "疑似重复和退款记录需逐笔勾选" : "")
+        }
     }
 
     private var partialNoticeView: some View {
@@ -335,7 +411,7 @@ import UIKit
             ForEach(store.failedImageResults, id: \.imageIndex) { item in
                 Text("第 \(item.imageIndex + 1) 张解析失败：\(item.errorMessage ?? "请重试")")
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(palette.warningTint)
             }
         }
     }
@@ -343,53 +419,89 @@ import UIKit
     /// Minimalist native bill card without system clutter.
     private func candidateRow(_ candidate: BillImportCandidate) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                Button {
-                    store.toggleSelection(id: candidate.id)
-                } label: {
+            HStack(alignment: .top, spacing: 12) {
+                // Separate borderless controls keep List from making both actions whole-row taps.
+                Button { store.toggleSelection(id: candidate.id) } label: {
                     Image(systemName: selectionIcon(for: candidate))
                         .font(.system(size: 21))
                         .foregroundStyle(selectionColor(for: candidate))
-                        .frame(width: 28, height: 28)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(!candidate.isComplete || store.isCommitFrozen || store.stage == .submitting)
-                .accessibilityLabel(candidate.selected ? "取消勾选" : "勾选此记录")
+                .buttonStyle(.borderless)
+                .disabled(!candidate.isComplete || !store.canEditCandidates)
+                .accessibilityLabel((candidate.selected ? "取消勾选，" : "勾选，") + displayTitle(for: candidate) + "，" + displayAmount(for: candidate))
+                .accessibilityAddTraits(candidate.selected ? .isSelected : [])
+                .accessibilityIdentifier("bill-import-select-" + candidate.id)
 
                 Button {
-                    if !store.isCommitFrozen && store.stage != .submitting {
-                        editingCandidate = candidate
-                    }
+                    guard store.canEditCandidates else { return }
+                    editingCandidate = candidate
                 } label: {
-                    HStack(alignment: .center, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(displayTitle(for: candidate))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-
-                            Text(displaySubtitle(for: candidate))
-                                .font(.caption)
-                                .foregroundStyle(candidate.isComplete ? Color.secondary : Color.orange)
-                                .lineLimit(1)
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            stackedCandidateContent(candidate)
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .center, spacing: 10) {
+                                    candidateTitle(candidate).frame(minWidth: 100, alignment: .leading)
+                                    Spacer(minLength: 0)
+                                    candidateAmount(candidate, intrinsicWidth: true)
+                                }
+                                stackedCandidateContent(candidate)
+                            }
                         }
-                        Spacer(minLength: 6)
-                        Text(displayAmount(for: candidate))
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(amountColor(for: candidate))
                     }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .disabled(!store.canEditCandidates)
+                .accessibilityLabel("编辑账单，" + displayTitle(for: candidate) + "，" + displayAmount(for: candidate))
+                .accessibilityIdentifier("bill-import-edit-" + candidate.id)
             }
 
-            if let notice = statusNotice(for: candidate) {
+            ForEach(candidate.warnings) { notice in
                 statusNoticeRow(candidate: candidate, notice: notice)
             }
         }
         .padding(.vertical, 4)
+        .jizhangThemedRow()
+    }
+
+    private func stackedCandidateContent(_ candidate: BillImportCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            candidateTitle(candidate)
+            candidateAmount(candidate)
+        }
+    }
+
+    private func candidateTitle(_ candidate: BillImportCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(displayTitle(for: candidate))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Text(displaySubtitle(for: candidate))
+                .font(.caption)
+                .foregroundStyle(candidate.isComplete ? Color.secondary : palette.warningTint)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .multilineTextAlignment(.leading)
+        }
+    }
+
+    private func candidateAmount(_ candidate: BillImportCandidate, intrinsicWidth: Bool = false) -> some View {
+        Text(displayAmount(for: candidate, wrapping: !intrinsicWidth))
+            .accessibilityLabel(displayAmount(for: candidate))
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(BillImportPresentation.amountTint(for: candidate, palette: palette))
+            .lineLimit(intrinsicWidth ? 1 : nil)
+            .minimumScaleFactor(0.75)
+            .layoutPriority(1)
+            .fixedSize(horizontal: intrinsicWidth, vertical: true)
+            .privacySensitive()
     }
 
     private func selectionIcon(for candidate: BillImportCandidate) -> String {
@@ -399,7 +511,7 @@ import UIKit
 
     private func selectionColor(for candidate: BillImportCandidate) -> Color {
         if !candidate.isComplete { return Color.secondary.opacity(0.35) }
-        return candidate.selected ? AppTheme.accent : Color.secondary
+        return candidate.selected ? palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5) : Color.secondary
     }
 
     private func displayTitle(for candidate: BillImportCandidate) -> String {
@@ -414,7 +526,7 @@ import UIKit
         let acc = candidate.accountId.map { store.metadata.accountName($0) } ?? "未选账户"
         var parts = [cat, acc]
         if let date = candidate.date {
-            parts.append(shortClockTime(date))
+            parts.append(LedgerFormat.timeOnly(date))
         } else {
             parts.append("未选时间")
         }
@@ -424,50 +536,22 @@ import UIKit
         return parts.joined(separator: " · ")
     }
 
-    private func displayAmount(for candidate: BillImportCandidate) -> String {
+    private func displayAmount(for candidate: BillImportCandidate, wrapping: Bool = false) -> String {
         guard let cents = candidate.amountCents, cents > 0 else { return "待补全" }
-        let sign = candidate.type == .income ? "+" : "-"
-        return sign + LedgerFormat.money(cents)
-    }
-
-    private func amountColor(for candidate: BillImportCandidate) -> Color {
-        guard let cents = candidate.amountCents, cents > 0 else { return .red }
-        return candidate.type == .income ? AppTheme.accent : .primary
-    }
-
-    private enum StatusNotice {
-        case missing(String)
-        case ledgerDuplicate
-        case batchDuplicate(Int)
-        case refund
-    }
-
-    private func statusNotice(for candidate: BillImportCandidate) -> StatusNotice? {
-        if !candidate.isComplete {
-            return .missing("请补充" + candidate.missingLabels.joined(separator: "、"))
-        }
-        if !candidate.ledgerDuplicates.isEmpty {
-            return .ledgerDuplicate
-        }
-        if let dup = candidate.duplicateInBatch {
-            return .batchDuplicate(dup.matchedImageIndex + 1)
-        }
-        if candidate.isRefundCandidate {
-            return .refund
-        }
-        return nil
+        let sign = candidate.type.map { $0 == .income ? "+" : "−" } ?? ""
+        return sign + (wrapping ? LedgerFormat.wrappingMoney(cents) : LedgerFormat.money(cents))
     }
 
     @ViewBuilder
-    private func statusNoticeRow(candidate: BillImportCandidate, notice: StatusNotice) -> some View {
+    private func statusNoticeRow(candidate: BillImportCandidate, notice: BillImportWarning) -> some View {
         switch notice {
-        case .missing(let text):
+        case .missing(let labels):
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.circle.fill").font(.caption)
-                Text(text).font(.caption)
+                Text("请补充" + labels.joined(separator: "、")).font(.caption)
             }
-            .foregroundStyle(.red)
-            .padding(.leading, 40)
+            .foregroundStyle(palette.warningTint)
+            .padding(.leading, 56)
 
         case .ledgerDuplicate:
             let expanded = expandedDuplicateIds.contains(candidate.id)
@@ -483,74 +567,104 @@ import UIKit
                         Text(expanded ? "收起" : "查看")
                             .font(.caption.weight(.medium))
                     }
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(palette.warningTint)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
 
                 if expanded {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(candidate.ledgerDuplicates) { dup in
                             let label = dup.note.isEmpty ? dup.categoryName : dup.note
-                            Text("已有：\(label) · \(dup.categoryName) · \(dup.accountName) · \(LedgerFormat.money(dup.amountCents))")
+                            Text("已有：\(label) · \(dup.categoryName) · \(dup.accountName) · \(LedgerFormat.money(dup.amountCents)) · \(LedgerFormat.date(dup.date, time: true))")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .background(palette.warningTint.opacity(palette.isDark ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
-            .padding(.leading, 40)
+            .padding(.leading, 56)
 
-        case .batchDuplicate(let matchedImageNumber):
+        case .batchDuplicate(let imageIndex):
             HStack(spacing: 6) {
                 Image(systemName: "square.on.square").font(.caption)
-                Text("与第 \(matchedImageNumber) 张截图记录重叠").font(.caption)
+                Text("与第 \(imageIndex + 1) 张截图记录重叠").font(.caption)
             }
-            .foregroundStyle(.orange)
-            .padding(.leading, 40)
+            .foregroundStyle(palette.warningTint)
+            .padding(.leading, 56)
 
         case .refund:
             HStack(spacing: 6) {
                 Image(systemName: "arrow.uturn.backward.circle").font(.caption)
-                Text("疑似退款，建议到原支出详情页记录退款").font(.caption)
+                Text("疑似退款。勾选后将按普通账单入账。如需关联退款，请到原支出详情页操作。").font(.caption)
             }
-            .foregroundStyle(.orange)
-            .padding(.leading, 40)
+            .foregroundStyle(palette.warningTint)
+            .padding(.leading, 56)
         }
     }
 
     private var reviewBottomBar: some View {
         VStack(spacing: 8) {
             Divider()
-            HStack(spacing: 12) {
-                if !store.isCommitFrozen && store.stage != .submitting {
-                    Button("重选") {
-                        store.setImages(store.imageDataList)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                Button {
-                    store.launchCommit()
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.stage == .submitting {
-                            ProgressView()
-                        }
-                        Text(commitButtonTitle)
-                            .fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 2)
-                }
-                .buttonStyle(.jizhangProminent)
-                .disabled(store.stage == .submitting || (!store.isCommitFrozen && store.selectedCandidates.isEmpty))
+            if let error = store.errorMessage {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(palette.warningTint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("bill-import-confirm-error")
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) { reselectButton; commitButton(intrinsicWidth: false) }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        reselectButton.fixedSize(horizontal: true, vertical: false)
+                        commitButton(intrinsicWidth: true)
+                    }
+                    VStack(spacing: 8) { reselectButton; commitButton(intrinsicWidth: false) }
+                }
+            }
         }
-        .background(.bar)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .background(palette.cardSurface)
+    }
+
+    @ViewBuilder private var reselectButton: some View {
+        if store.canReplaceImages {
+            Button {
+                guard store.canReplaceImages else { return }
+                editingCandidate = nil
+                expandedDuplicateIds = []
+                photoLoadMessage = nil
+                store.returnToSelection()
+            } label: {
+                Text("重选").frame(maxWidth: .infinity)
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.jizhangSecondary)
+        }
+    }
+
+    private func commitButton(intrinsicWidth: Bool) -> some View {
+        Button { store.launchCommit() } label: {
+            HStack(spacing: 8) {
+                if store.stage == .submitting {
+                    ProgressView().controlSize(.small).tint(palette.busyIndicatorTint)
+                }
+                Text(commitButtonTitle)
+            }
+            .font(.subheadline.weight(.semibold))
+            .fixedSize(horizontal: intrinsicWidth, vertical: true)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.jizhangProminent)
+        .disabled(store.stage == .submitting || (!store.isCommitFrozen && store.selectedCandidates.isEmpty))
+        .accessibilityIdentifier("bill-import-confirm")
     }
 
     private var commitButtonTitle: String {
@@ -566,7 +680,7 @@ import UIKit
             Spacer()
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 56))
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(palette.incomeTint)
             Text("已成功记入 \(count) 笔账单")
                 .font(.title3.weight(.semibold))
             Text("账单列表与账户余额已同步更新。")
@@ -578,7 +692,6 @@ import UIKit
                 Text("完成")
                     .fontWeight(.semibold)
                     .frame(maxWidth: 220)
-                    .padding(.vertical, 2)
             }
             .buttonStyle(.jizhangProminent)
             .padding(.top, 6)
@@ -591,25 +704,71 @@ import UIKit
 
     // MARK: - Helpers
 
-    private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
-        loadingPhotos = true
-        defer { loadingPhotos = false }
-        var loaded: [Data] = []
-        for item in items.prefix(BillImageImportStore.maxImages) {
-            if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                loaded.append(data)
-            }
+    private func beginPhotoLoad(_ items: [PhotosPickerItem]) {
+        guard store.stage == .idle, store.canReplaceImages else {
+            // A delayed picker update must not mutate a pending financial confirmation.
+            if pickerItems != loadedPhotos.map(\.item) { pickerItems = loadedPhotos.map(\.item) }
+            return
         }
-        store.setImages(loaded)
+        if items == loadedPhotos.map(\.item) {
+            // Returning to the previous set while an extra photo is loading must invalidate that
+            // task too, or its late result would re-add the photo that was just deselected.
+            if loadingPhotos { cancelPhotoLoad() }
+            return
+        }
+        cancelPhotoLoad()
+        photoLoadMessage = nil
+        if items.isEmpty {
+            loadedPhotos = []
+            store.setSourceImages([])
+            return
+        }
+        let ticket = photoLoadGeneration
+        let previous = loadedPhotos
+        loadingPhotos = true
+        photoLoadTask = Task {
+            var loaded: [LoadedPhoto] = []
+            var failed = 0
+            for item in items.prefix(BillImageImportStore.maxImages) {
+                guard ticket == photoLoadGeneration, !Task.isCancelled, store.canReplaceImages else { return }
+                if let existing = previous.first(where: { $0.item == item }) {
+                    loaded.append(existing)
+                    continue
+                }
+                if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
+                    let id = item.itemIdentifier.map { "photo:" + $0 } ?? UUID().uuidString.lowercased()
+                    loaded.append(LoadedPhoto(item: item, source: BillImportSourceImage(id: id, data: data)))
+                } else { failed += 1 }
+            }
+            guard ticket == photoLoadGeneration, !Task.isCancelled, store.stage == .idle, store.canReplaceImages else { return }
+            store.setSourceImages(loaded.map(\.source))
+            loadedPhotos = store.sourceImages.compactMap { source in
+                loaded.first { $0.source.id == source.id }
+            }
+            // Only successfully loaded photos stay selected. A removed picker identity cannot
+            // later attach OCR index 1 to the old second photograph.
+            pickerItems = loadedPhotos.map(\.item)
+            loadingPhotos = false
+            photoLoadTask = nil
+            if failed > 0 { photoLoadMessage = "有 \(failed) 张照片读取失败，已取消选择，请重新选择或换一张截图。" }
+        }
     }
 
-    private func shortClockTime(_ milliseconds: Int64) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.calendar = LedgerBillDates.calendar
-        formatter.timeZone = LedgerBillDates.calendar.timeZone
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
+    private func removePhoto(at index: Int) {
+        guard !loadingPhotos, store.stage == .idle, store.canReplaceImages,
+              store.sourceImages.indices.contains(index) else { return }
+        let id = store.sourceImages[index].id
+        store.removeImage(at: index)
+        loadedPhotos.removeAll { $0.source.id == id }
+        pickerItems = loadedPhotos.map(\.item)
+        photoLoadMessage = nil
+    }
+
+    private func cancelPhotoLoad() {
+        photoLoadGeneration &+= 1
+        photoLoadTask?.cancel()
+        photoLoadTask = nil
+        loadingPhotos = false
     }
 }
 
@@ -618,9 +777,12 @@ import UIKit
 @MainActor private struct BillCandidateEditSheet: View {
     let original: BillImportCandidate
     let metadata: LedgerMetadata
-    let onSave: (BillImportCandidate) -> Void
+    let canSave: () -> Bool
+    let onSave: (BillImportCandidate) -> Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     @State private var billType: LedgerBillKind
     @State private var amountText: String
     @State private var date: Date
@@ -629,10 +791,13 @@ import UIKit
     @State private var note: String
     @State private var fundPurpose: LedgerPurpose?
     @State private var validationError: String?
+    @State private var saving = false
 
-    init(candidate: BillImportCandidate, metadata: LedgerMetadata, onSave: @escaping (BillImportCandidate) -> Void) {
+    init(candidate: BillImportCandidate, metadata: LedgerMetadata, canSave: @escaping () -> Bool,
+         onSave: @escaping (BillImportCandidate) -> Bool) {
         self.original = candidate
         self.metadata = metadata
+        self.canSave = canSave
         self.onSave = onSave
         let initialType = candidate.type ?? .expense
         _billType = State(initialValue: initialType)
@@ -650,11 +815,13 @@ import UIKit
     }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         NavigationStack {
             Form {
                 if let validationError {
                     Section {
-                        Text(validationError).font(.subheadline).foregroundStyle(.red)
+                        Text(validationError).font(.subheadline).foregroundStyle(palette.warningTint)
+                            .jizhangThemedRow()
                     }
                 }
 
@@ -672,6 +839,7 @@ import UIKit
                             fundPurpose = nil
                         }
                     }
+                    .jizhangThemedRow()
 
                     HStack(alignment: .firstTextBaseline) {
                         Text("¥").font(.title3)
@@ -679,7 +847,12 @@ import UIKit
                             .keyboardType(.decimalPad)
                             .monospacedDigit()
                             .font(.title3.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .layoutPriority(1)
                     }
+                    .foregroundStyle(billType == .income ? palette.incomeTint : palette.expenseTint)
+                    .jizhangThemedRow()
                 }
 
                 Section {
@@ -691,6 +864,7 @@ import UIKit
                             Text(category.name).tag(category.id)
                         }
                     }
+                    .jizhangThemedRow()
 
                     Picker("账户", selection: $accountId) {
                         if accountId.isEmpty || !metadata.accounts.contains(where: { $0.id == accountId }) {
@@ -700,10 +874,12 @@ import UIKit
                             Text(account.name).tag(account.id)
                         }
                     }
+                    .jizhangThemedRow()
 
                     DatePicker("时间", selection: $date, displayedComponents: [.date, .hourAndMinute])
                         .environment(\.calendar, LedgerBillDates.calendar)
                         .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
+                        .jizhangThemedRow()
                 }
 
                 if billType == .expense {
@@ -714,30 +890,45 @@ import UIKit
                                 Text(purpose.title).tag(Optional(purpose))
                             }
                         }
+                        .jizhangThemedRow()
                     }
                 }
 
                 Section {
                     TextField("商户名或备注", text: $note)
+                        .jizhangThemedRow()
                 } footer: {
                     Text("来自第 \(original.imageIndex + 1) 张截图")
                 }
             }
+            .disabled(saving || !canSave())
+            .jizhangThemedList()
+            .jizhangDecimalKeyboardToolbar()
+            .environment(\.calendar, LedgerBillDates.calendar)
+            .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
             .navigationTitle("编辑账单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save() }
                         .fontWeight(.semibold)
+                        .disabled(saving || !canSave())
                 }
             }
         }
+        .tint(palette.accent)
+        .presentationBackground(palette.canvas)
+        .interactiveDismissDisabled(saving)
     }
 
     private func save() {
+        guard !saving, canSave() else { return }
+        saving = true
+        defer { saving = false }
         guard let cents = try? LedgerAmountExpression.cents(amountText), cents > 0 else {
             validationError = "请输入大于 0 的有效金额。"
             return
@@ -753,15 +944,15 @@ import UIKit
         var updated = original
         updated.type = billType
         updated.amountCents = cents
-        updated.date = LedgerBillDates.milliseconds(date)
+        updated.date = LedgerBillDates.editedMilliseconds(date, original: original.date)
         updated.categoryId = categoryId
         updated.accountId = accountId
         updated.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.fundPurpose = billType == .expense ? fundPurpose : nil
-        if !original.isComplete && updated.isComplete && !original.isRefundCandidate && original.duplicateInBatch == nil && original.ledgerDuplicates.isEmpty {
-            updated.selected = true
+        guard onSave(updated) else {
+            validationError = "当前审核状态已变化，请返回后重新编辑。"
+            return
         }
-        onSave(updated)
         dismiss()
     }
 }

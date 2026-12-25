@@ -112,5 +112,10 @@ final class ProviderSettingsStore: ObservableObject {
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 
-    func chooseModel(_ model: String) { draft.model = model; showModels = false }
+    @discardableResult func chooseModel(_ model: String) -> Bool {
+        guard !busy, modelsLoaded, models.contains(where: { $0.id == model }) else { return false }
+        draft.model = model
+        showModels = false
+        return true
+    }
 }

@@ -635,7 +635,7 @@ final class LedgerBillEditingTests: XCTestCase {
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let controller = UIHostingController(rootView: content().tint(AppTheme.accent))
+        let controller = UIHostingController(rootView: content().tint(Color(uiColor: AppThemePreset.lime.dynamicAccentUIColor)))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; previous?.makeKeyAndVisible() }

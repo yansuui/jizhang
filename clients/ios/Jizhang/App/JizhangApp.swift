@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 @MainActor
@@ -26,9 +27,7 @@ struct JizhangApp: App {
                         .disabled(session.isBusy)
                         .overlay {
                             if session.isBusy {
-                                ProgressView("正在退出…")
-                                    .padding(24)
-                                    .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false)
+                                SessionEndingProgressView()
                             }
                         }
                 } else if session.isShowingRestoreSplash {
@@ -40,8 +39,16 @@ struct JizhangApp: App {
             .environmentObject(reminders)
             .environmentObject(themeStore)
             .environment(\.jizhangThemePreset, themeStore.preset)
+            .modifier(AppLedgerDisplayEnvironment())
             .preferredColorScheme(themeStore.appearance.colorScheme)
             .tint(themeStore.activeAccent)
+            .background {
+                // A window-level cover also protects presented sheets; a SwiftUI root overlay cannot.
+                AppPrivacyCoverInstaller(preset: themeStore.preset, appearance: themeStore.appearance)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .task {
                 await session.restore()
                 reminders.updateSession(api: session.api, user: session.user)
@@ -147,7 +154,7 @@ struct SessionRestoreSplashView: View {
                     VStack(spacing: 14) {
                         Label(error, systemImage: "wifi.exclamationmark")
                             .font(.subheadline)
-                            .foregroundStyle(palette.warningTint)
+                            .foregroundStyle(AuthenticationAppearance(palette: palette).errorTint)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
 
@@ -166,8 +173,8 @@ struct SessionRestoreSplashView: View {
                             session.cancelRestore()
                         }
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.accent)
-                        .frame(minHeight: 40)
+                        .frame(minHeight: 44)
+                        .buttonStyle(.jizhangSecondary)
                     }
                     .padding(20)
                     .frame(maxWidth: 340)
@@ -178,18 +185,41 @@ struct SessionRestoreSplashView: View {
                 } else {
                     HStack(spacing: 10) {
                         ProgressView()
-                            .tint(palette.accent)
+                            .tint(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+                            .accessibilityHidden(true)
                         Text("正在恢复账本…")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
-                    .jizhangGlassSurface(in: Capsule(), interactive: false)
+                    .background(palette.cardSurface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.cardBorder))
                     .padding(.top, 6)
                 }
             }
             .padding(.horizontal, 24)
+        }
+    }
+}
+
+/// Display-only policy: native date controls use Chinese labels and the Beijing time zone.
+/// Raw API dates and integer cents never pass through this modifier.
+struct AppLedgerDisplayEnvironment: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .environment(\.locale, Locale(identifier: "zh_CN"))
+            .environment(\.calendar, LedgerBillDates.calendar)
+            .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
+    }
+}
+
+/// Root sheets preserve navigation; only a daily review intentionally selects another tab.
+enum AppPresentationSelection {
+    static func selectedTab(for target: NativePresentationTarget, current: JizhangTab) -> JizhangTab {
+        switch target {
+        case .review: return .assistant
+        case .recording, .workspace: return current
         }
     }
 }
@@ -201,6 +231,8 @@ struct MainTabView: View {
     @Binding var selectedTab: JizhangTab
     let onLogout: () -> Void
     @EnvironmentObject private var reminders: DailyReminderStore
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     // Each presented sheet carries the queue request it must acknowledge, so the acknowledgement
     // never depends on a second state read inside the sheet content.
     @State private var recording: NativeRecordingSheet?
@@ -228,32 +260,61 @@ struct MainTabView: View {
     }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         tabShell
+        .background(palette.canvas.ignoresSafeArea())
         // Keeps the home-screen widgets current without making any tab own the snapshot: one
         // coalesced read after startup and after every successful ledger write.
         .ledgerWidgetSnapshot(api: api, userID: user.id ?? "")
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let notice = reminders.notice {
-                HStack(alignment: .top, spacing: 12) {
-                    Label(notice, systemImage: "bell.badge").font(.footnote)
-                    Spacer(minLength: 0)
-                    Button { reminders.clearNotice() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("关闭提醒提示")
+            if reminders.notice != nil || presentation.notice != nil {
+                VStack(spacing: 6) {
+                    if let notice = reminders.notice {
+                        HStack(alignment: .top, spacing: 12) {
+                            Label(notice, systemImage: "bell.badge")
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button { reminders.clearNotice() } label: {
+                                Image(systemName: "xmark")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+                            .accessibilityLabel("关闭提醒提示")
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        // Controls own their button surfaces; the banner itself is not noninteractive glass.
+                        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.cardBorder))
+                    }
+                    if let notice = presentation.notice {
+                        HStack(alignment: .top, spacing: 12) {
+                            Label(notice, systemImage: "clock")
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button("继续打开") { presentation.retry() }
+                                .font(.footnote.weight(.semibold))
+                                .buttonStyle(.jizhangSecondaryCompact)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(1)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        // Controls own their button surfaces; the banner itself is not noninteractive glass.
+                        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.cardBorder))
+                    }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
-                .padding(.horizontal, 12).padding(.top, 4)
-            }
-            if let notice = presentation.notice {
-                HStack(alignment: .top, spacing: 12) {
-                    Label(notice, systemImage: "clock")
-                        .font(.footnote)
-                    Spacer(minLength: 0)
-                    Button("继续打开") { presentation.retry() }.font(.footnote.weight(.semibold))
-                }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
-                .padding(.horizontal, 12).padding(.top, 4)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(palette.canvas.ignoresSafeArea(edges: .top))
             }
         }
         .environment(\.openJizhangWorkspace, { route in
@@ -294,7 +355,9 @@ struct MainTabView: View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
                 Tab("首页", systemImage: "house", value: JizhangTab.home) {
-                    NavigationStack { HomeView(api: api, onRecord: triggerRecording) }
+                    NavigationStack {
+                        HomeView(api: api, onRecord: triggerRecording, onSelectTab: { selectedTab = $0 })
+                    }
                 }
                 Tab("账单", systemImage: "list.bullet.rectangle", value: JizhangTab.bills) {
                     NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
@@ -314,7 +377,9 @@ struct MainTabView: View {
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             TabView(selection: $selectedTab) {
-                NavigationStack { HomeView(api: api, onRecord: triggerRecording) }
+                NavigationStack {
+                    HomeView(api: api, onRecord: triggerRecording, onSelectTab: { selectedTab = $0 })
+                }
                     .tabItem { Label("首页", systemImage: "house") }
                     .tag(JizhangTab.home)
                 NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
@@ -387,16 +452,16 @@ struct MainTabView: View {
             return
         }
         guard let current = presentation.first, presentation.beginPresentation(current.id) else { return }
+        selectedTab = AppPresentationSelection.selectedTab(for: current.target, current: selectedTab)
         switch current.target {
         case .workspace(let route):
             workspace = NativeWorkspaceSheet(requestID: current.id, route: route)
         case .recording:
+            // The recording sheet presents at the root, so the user keeps the tab they were on.
             recording = NativeRecordingSheet(requestID: current.id)
-            selectedTab = .home
         case .review(let intent):
             activeReviewID = intent.id
             presentedReview = nil
-            selectedTab = .assistant
             let visible = await NativePresentationGate(available: {
                 assistantVisible && selectedTab == .assistant && recording == nil && workspace == nil
                     && UIKitPresentationStatus.isFree()
@@ -462,5 +527,173 @@ struct MainTabView: View {
                   presentation.first?.id == id else { return }
             presentation.retry()
         }
+    }
+}
+
+
+@MainActor
+private struct SessionEndingProgressView: View {
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        HStack(spacing: 10) {
+            ProgressView()
+                .tint(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+                .accessibilityHidden(true)
+            Text("正在退出…").foregroundStyle(.primary)
+        }
+        .padding(24)
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.cardBorder))
+    }
+}
+
+/// A layout-neutral anchor in the app root. Its cover is installed above all presentations in the
+/// same window, rather than rebuilding the tab shell or covering only the presenting SwiftUI view.
+private struct AppPrivacyCoverInstaller: UIViewRepresentable {
+    let preset: AppThemePreset
+    let appearance: AppAppearanceMode
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeUIView(context: Context) -> AppPrivacyCoverAnchor {
+        AppPrivacyCoverAnchor(frame: .zero)
+    }
+
+    func updateUIView(_ uiView: AppPrivacyCoverAnchor, context: Context) {
+        uiView.update(phase: phase, preset: preset, colorScheme: appearance.colorScheme ?? colorScheme)
+    }
+
+    static func dismantleUIView(_ uiView: AppPrivacyCoverAnchor, coordinator: ()) {
+        uiView.removePrivacyCover()
+    }
+}
+
+@MainActor
+final class AppPrivacyCoverAnchor: UIView {
+    private var phase: ScenePhase = .active
+    private var preset: AppThemePreset = .lime
+    private var colorScheme: ColorScheme = .light
+    private weak var coveredWindow: UIWindow?
+    private var controller: UIHostingController<AppPrivacyCoverSurface>?
+    private(set) var coverView: UIView?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        // UIKit's per-scene notification is synchronous, closing the snapshot gap before SwiftUI
+        // propagates scenePhase. Never protect another window scene merely because this one left.
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneWillDeactivate(_:)),
+                                               name: UIScene.willDeactivateNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDidEnterBackground(_:)),
+                                               name: UIScene.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDidActivate(_:)),
+                                               name: UIScene.didActivateNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if coveredWindow !== window { removePrivacyCover() }
+        applyPrivacyCover()
+    }
+
+    func update(phase: ScenePhase, preset: AppThemePreset, colorScheme: ColorScheme) {
+        self.phase = phase
+        self.preset = preset
+        self.colorScheme = colorScheme
+        applyPrivacyCover()
+    }
+
+    func removePrivacyCover() {
+        coverView?.removeFromSuperview()
+        coverView = nil
+        controller = nil
+        coveredWindow = nil
+    }
+
+    private func applyPrivacyCover() {
+        guard let window else { removePrivacyCover(); return }
+        // A stale theme/body update carrying .active must not undo UIKit's inactive-scene cover.
+        let sceneIsInactive = window.windowScene.map { $0.activationState != .foregroundActive } ?? false
+        guard phase != .active || sceneIsInactive else { removePrivacyCover(); return }
+        let surface = AppPrivacyCoverSurface(preset: preset, colorScheme: colorScheme)
+        if let controller {
+            controller.rootView = surface
+        } else {
+            controller = UIHostingController(rootView: surface)
+        }
+        guard let view = controller?.view else { return }
+        let palette = preset.palette(for: colorScheme)
+        view.backgroundColor = UIColor(palette.canvas)
+        view.isOpaque = true
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // UIKit can attach a sheet after the anchor's update; zPosition keeps it under this cover.
+        view.layer.zPosition = 10_000
+        UIView.performWithoutAnimation {
+            view.frame = window.bounds
+            if view.superview !== window { window.addSubview(view) }
+            window.bringSubviewToFront(view)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        }
+        coveredWindow = window
+        coverView = view
+    }
+
+    private func belongsToCurrentScene(_ notification: Notification) -> Bool {
+        guard let scene = notification.object as? UIWindowScene, let current = window?.windowScene else { return false }
+        return scene === current
+    }
+
+    @objc private func sceneWillDeactivate(_ notification: Notification) {
+        guard belongsToCurrentScene(notification) else { return }
+        phase = .inactive
+        applyPrivacyCover()
+    }
+
+    @objc private func sceneDidEnterBackground(_ notification: Notification) {
+        guard belongsToCurrentScene(notification) else { return }
+        phase = .background
+        applyPrivacyCover()
+    }
+
+    @objc private func sceneDidActivate(_ notification: Notification) {
+        guard belongsToCurrentScene(notification) else { return }
+        phase = .active
+        removePrivacyCover()
+    }
+}
+
+private struct AppPrivacyCoverSurface: View {
+    let preset: AppThemePreset
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        ZStack {
+            palette.canvas
+            LinearGradient(colors: palette.headerGradient, startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 14) {
+                Image(systemName: "leaf.fill")
+                    .font(.system(size: 36, weight: .bold))
+                    .foregroundStyle(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+                    .frame(width: 80, height: 80)
+                    .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                Text("记账").font(.largeTitle.bold()).foregroundStyle(palette.headerInk)
+                Text("账本内容已暂时隐藏").font(.subheadline).foregroundStyle(palette.headerInk)
+            }
+            .padding(24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

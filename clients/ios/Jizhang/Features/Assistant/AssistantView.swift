@@ -84,6 +84,7 @@ struct AssistantView: View {
     @State private var navigation: AssistantReviewNavigation
     @State private var archiveTarget: AssistantConversation?
     @State private var showingCapabilities = false
+    @State private var showingProviderSettings = false
     let launch: AssistantLaunchIntent?
     let onLaunchCheckpoint: ((AssistantLaunchIntent, DailyReviewCheckpoint) -> Bool)?
 
@@ -256,18 +257,19 @@ struct AssistantView: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -10)
+                .padding(.top, 8)
                 .padding(.bottom, 32)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("AI 助手")
         .searchable(text: $query, prompt: "搜索对话标题")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink { ProviderSettingsView(api: store.api) } label: { Image(systemName: "slider.horizontal.3") }
+                Button { showingProviderSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                     .accessibilityLabel("AI 配置")
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -277,8 +279,9 @@ struct AssistantView: View {
             }
         }
         .navigationDestination(for: AssistantConversation.self) { conversation in
-            AssistantChatView(store: store, conversation: conversation)
+            AssistantChatView(store: store, conversation: conversation).id(conversation.id)
         }
+        .navigationDestination(isPresented: $showingProviderSettings) { ProviderSettingsView(api: store.api) }
         .sheet(isPresented: $showingCapabilities) {
             NavigationStack { AssistantCapabilityView(assistant: store) { item in
                 let revision = navigation.beginManualNavigation()
@@ -319,17 +322,20 @@ private struct AssistantConversationRow: View {
     let conversation: AssistantConversation
     let selected: Bool
     let archiving: Bool
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "bubble.left")
-                .font(.system(size: 19, weight: .medium)).foregroundStyle(AppTheme.accent)
-                .frame(width: 38, height: 38).background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .font(.system(size: 19, weight: .medium)).foregroundStyle(palette.accent)
+                .frame(width: 38, height: 38).background(palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 7) {
                 Text(conversation.displayTitle).font(.body.weight(.medium)).foregroundStyle(.primary)
                     .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 7) {
                     Text(conversation.updatedDate, format: .dateTime.month(.abbreviated).day().hour().minute())
-                    if selected { Text("最近打开").foregroundStyle(AppTheme.accent) }
+                    if selected { Text("最近打开").foregroundStyle(palette.accent) }
                 }.font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if archiving { ProgressView().controlSize(.small) }
@@ -340,9 +346,44 @@ private struct AssistantConversationRow: View {
     }
 }
 
+private struct AssistantScrollPosition: Equatable {
+    var bottom: CGFloat?
+    var contentOffset: CGFloat?
+}
+
 private struct AssistantBottomPosition: PreferenceKey {
-    static var defaultValue: CGFloat = .zero
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    // A missing/unmounted lazy sentinel is unavailable, never a zero bottom coordinate.
+    static var defaultValue = AssistantScrollPosition()
+    static func reduce(value: inout AssistantScrollPosition, nextValue: () -> AssistantScrollPosition) {
+        let next = nextValue()
+        if let bottom = next.bottom { value.bottom = bottom }
+        if let offset = next.contentOffset { value.contentOffset = offset }
+    }
+}
+
+/// Use a single source of scroll activity on each OS. GestureState resets on iOS 17
+/// even when the system cancels the drag without delivering onEnded.
+private struct AssistantScrollActivityModifier: ViewModifier {
+    let onUserScrolling: (Bool) -> Void
+    @GestureState private var dragActive = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                switch phase {
+                case .tracking, .interacting, .decelerating: onUserScrolling(true)
+                case .idle, .animating: onUserScrolling(false)
+                @unknown default: break
+                }
+            }
+        } else {
+            content
+                .simultaneousGesture(DragGesture(minimumDistance: 4).updating($dragActive) { _, active, _ in
+                    active = true
+                })
+                .onChange(of: dragActive) { _, active in onUserScrolling(active) }
+        }
+    }
 }
 
 private struct AssistantChatView: View {
@@ -351,14 +392,18 @@ private struct AssistantChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var composerFocused: Bool
-    @State private var followTail = true
-    @State private var atBottom = true
-    @State private var dragging = false
-    @State private var hasNewContent = false
+    @State private var scrollFollow = AssistantScrollFollowState()
+    @State private var scrollPosition = AssistantScrollPosition()
+    @State private var visibleMessageID: String?
+    @State private var scrollSettleTask: Task<Void, Never>?
+    @State private var timelineVisible = false
     @State private var actionReview: AssistantActionReview?
     @State private var draftRevision: AssistantActionReview?
     @State private var showingCapabilities = false
+    @State private var showingProviderSettings = false
+    @State private var showingPhotoPicker = false
     @State private var pickingFile = false
     @State private var importingImage = false
     @State private var selectedPhoto: PhotosPickerItem?
@@ -381,6 +426,7 @@ private struct AssistantChatView: View {
     }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(spacing: 0) {
             if let status = state.statusLabel {
                 HStack(spacing: 7) {
@@ -394,9 +440,9 @@ private struct AssistantChatView: View {
                         Button("取消传输", role: .destructive) { store.cancelImage(in: conversation.id) }
                             .font(.caption)
                     }
-                }.padding(.horizontal, 20).padding(.vertical, 8).background(Color(uiColor: .secondarySystemGroupedBackground))
+                }.padding(.horizontal, 20).padding(.vertical, 8).background(palette.elevatedRow)
             }
-            if let notice = state.notice {
+            if let notice = state.notice, state.loadError == nil || !state.messages.isEmpty {
                 AssistantNotice(message: notice, buttonTitle: noticeButtonTitle) {
                     Task {
                         if (state.retryableImageSubmission != nil || state.pendingImageSubmission != nil) && !state.isGenerating { await store.retryImage(in: conversation.id) }
@@ -435,11 +481,12 @@ private struct AssistantChatView: View {
                         store.setDraft("请先询问我要整理的日期范围，再预览历史账单的分类和标签建议；先不要修改，等我选择并确认。", for: conversation.id)
                         composerFocused = true
                     }.disabled(state.composerLocked)
-                    NavigationLink { ProviderSettingsView(api: store.api) } label: { Label("AI 配置", systemImage: "slider.horizontal.3") }
+                    Button("AI 配置", systemImage: "slider.horizontal.3") { showingProviderSettings = true }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("对话操作")
             }
         }
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -448,8 +495,13 @@ private struct AssistantChatView: View {
         }
         .task(id: conversation.id) { await store.open(conversation.id) }
         .task { await store.loadLedgerMetadataIfNeeded() }
+        .onChange(of: store.api.ledgerRevision) { _, _ in Task { await store.loadLedgerMetadataIfNeeded(refresh: true) } }
+        .navigationDestination(isPresented: $showingProviderSettings) {
+            ProviderSettingsView(api: store.api)
+        }
         .environment(\.assistantLedgerMetadata, store.ledgerMetadata)
         .onDisappear {
+            scrollSettleTask?.cancel(); scrollSettleTask = nil
             photoLoadTask?.cancel(); photoLoadTask = nil; loadingPhoto = false
             selectedPhoto = nil
             store.leave(conversation.id)
@@ -468,6 +520,7 @@ private struct AssistantChatView: View {
                 }
             } }
         }
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhoto, matching: .images)
         .onChange(of: selectedPhoto) { _, item in
             if let item { loadPhoto(item) }
         }
@@ -492,14 +545,19 @@ private struct AssistantChatView: View {
     }
 
     private var timeline: some View {
-        ScrollViewReader { proxy in
+        let palette = preset.palette(for: colorScheme)
+        return ScrollViewReader { proxy in
             GeometryReader { viewport in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        if state.loading && !state.loaded {
-                            HStack { Spacer(); ProgressView("正在读取消息…"); Spacer() }.padding(.vertical, 80)
-                        } else if state.messages.isEmpty && !state.loading {
-                            welcome
+                        switch state.timelinePresentation {
+                        case .loading:
+                            HStack { Spacer(); ProgressView("正在读取消息…"); Spacer() }.padding(.vertical, 60)
+                        case .loadError(let error):
+                            LedgerErrorView(message: error, showingPrevious: false) { Task { await store.open(conversation.id) } }
+                                .padding(.vertical, 24)
+                        case .welcome: welcome
+                        case .messages: EmptyView()
                         }
                         ForEach(state.messages) { message in
                             AssistantMessageBubble(api: store.api, assistant: store, message: message,
@@ -520,50 +578,86 @@ private struct AssistantChatView: View {
                                     contentType: submission.file.contentType, sizeBytes: Int64(submission.file.data.count)))
                                 Text(state.sending ? "正在上传图片…" : "图片上传结果待核对，可刷新对话或重试同一次上传。")
                                     .font(.caption).foregroundStyle(.secondary)
-                            }.padding(16).background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 20))
+                            }.padding(16).background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 20))
                         }
                         if state.isGenerating && state.generation?.partials.isEmpty != false {
                             HStack(spacing: 10) {
-                                ProgressView().tint(AppTheme.accent)
+                                ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
                                 Text(state.generation?.delivery == .buffered ? "正在准备回复…" : "正在思考…")
                                     .font(.subheadline).foregroundStyle(.secondary)
-                            }.padding(16).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                            }.padding(16).background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 20))
                         }
                         if let error = state.generation?.error, !state.messages.contains(where: { $0.content.error != nil && $0.content.generationId == state.generation?.id }) {
                             Label(error.displayMessage, systemImage: "exclamationmark.circle")
-                                .font(.subheadline).foregroundStyle(.secondary).padding(16)
+                                .font(.subheadline).foregroundStyle(palette.warningTint).padding(16)
                         }
                         Color.clear.frame(height: 1).id("assistant-bottom")
                             .background(GeometryReader { geometry in
-                                Color.clear.preference(key: AssistantBottomPosition.self, value: geometry.frame(in: .named("assistant-scroll")).maxY)
+                                Color.clear.preference(key: AssistantBottomPosition.self,
+                                    value: AssistantScrollPosition(bottom: geometry.frame(in: .named("assistant-scroll")).maxY))
                             })
-                    }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 12)
+                            .accessibilityHidden(true)
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 12)
+                    .background(GeometryReader { geometry in
+                        Color.clear.preference(key: AssistantBottomPosition.self,
+                            value: AssistantScrollPosition(contentOffset: -geometry.frame(in: .named("assistant-scroll")).minY))
+                    })
                 }
                 .coordinateSpace(name: "assistant-scroll")
+                .scrollPosition(id: $visibleMessageID, anchor: .bottom)
                 .scrollDismissesKeyboard(.immediately)
-                .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in
-                    dragging = true; followTail = false
-                }.onEnded { _ in
-                    dragging = false
-                    if atBottom { followTail = true; hasNewContent = false }
+                .modifier(AssistantScrollActivityModifier { active in
+                    scrollFollow.setScrollActive(active)
+                    scheduleScrollSettle()
                 })
-                .onPreferenceChange(AssistantBottomPosition.self) { bottom in
-                    atBottom = bottom <= viewport.size.height + 24 && bottom >= 0
-                    if atBottom && !dragging { followTail = true; hasNewContent = false }
+                .onPreferenceChange(AssistantBottomPosition.self) { position in
+                    scrollPosition = position
+                    let revision = scrollFollow.motionRevision
+                    scrollFollow.observe(bottom: position.bottom.map(Double.init), viewportHeight: Double(viewport.size.height),
+                        contentOffset: position.contentOffset.map(Double.init))
+                    if scrollFollow.userScrollInProgress && revision != scrollFollow.motionRevision { scheduleScrollSettle() }
+                }
+                .onChange(of: visibleMessageID) { _, id in
+                    if id == nil && scrollPosition.bottom == nil {
+                        scrollFollow.observe(bottom: nil, viewportHeight: Double(viewport.size.height), contentOffset: scrollPosition.contentOffset.map(Double.init))
+                    }
                 }
                 .onChange(of: state.messages.count) { _, _ in followChange(proxy) }
                 .onChange(of: state.pendingImageSubmission?.requestID) { _, _ in followChange(proxy) }
                 .onChange(of: state.generation?.lastSeq) { _, _ in followChange(proxy) }
-                .onChange(of: state.loading) { _, loading in if !loading { followChange(proxy) } }
-                .onChange(of: composerFocused) { _, focused in if focused && followTail { scrollBottom(proxy) } }
+                .onChange(of: state.loading) { _, loading in if !loading { positionInitialHistory(proxy) } }
+                .onChange(of: composerFocused) { _, focused in if focused && scrollFollow.canPerformScroll { scrollBottom(proxy) } }
+                .onChange(of: viewport.size.height) { _, height in
+                    scrollFollow.observe(bottom: scrollPosition.bottom.map(Double.init), viewportHeight: Double(height),
+                        contentOffset: scrollPosition.contentOffset.map(Double.init))
+                    if scrollFollow.canPerformScroll { scrollBottom(proxy) }
+                }
+                .onAppear {
+                    timelineVisible = true
+                    scheduleScrollSettle()
+                    positionInitialHistory(proxy)
+                }
+                .onDisappear {
+                    timelineVisible = false
+                    scrollSettleTask?.cancel()
+                    scrollFollow.setScrollActive(false)
+                }
                 .overlay(alignment: .bottom) {
-                    if hasNewContent && !atBottom {
+                    if !state.messages.isEmpty && !scrollFollow.nearBottom && (scrollFollow.hasNewContent || !scrollFollow.following) {
                         Button {
-                            followTail = true; hasNewContent = false
-                            if reduceMotion { proxy.scrollTo("assistant-bottom", anchor: .bottom) }
-                            else { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("assistant-bottom", anchor: .bottom) } }
-                        } label: { Label("有新回复", systemImage: "arrow.down").font(.subheadline.weight(.medium)) }
-                            .buttonStyle(.jizhangProminentCapsule).padding(.bottom, 10)
+                            scrollSettleTask?.cancel()
+                            scrollFollow.returnToBottom()
+                            withAnimation(AppMotion.resolve(.easeOut(duration: 0.2), reduceMotion: reduceMotion)) {
+                                proxy.scrollTo("assistant-bottom", anchor: .bottom)
+                            }
+                        } label: {
+                            Label(scrollFollow.hasNewContent ? "有新回复 · 回到底部" : "回到最新消息", systemImage: "arrow.down")
+                                .font(.subheadline.weight(.medium)).lineLimit(1)
+                        }
+                        .buttonStyle(.jizhangProminentCapsule).padding(.bottom, 10)
+                        .accessibilityLabel(scrollFollow.hasNewContent ? "有新消息，返回对话底部" : "返回最新消息")
                     }
                 }
             }
@@ -571,9 +665,10 @@ private struct AssistantChatView: View {
     }
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(AppTheme.accent)
-                .frame(width: 72, height: 72).background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
+        let palette = preset.palette(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 22) {
+            Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(palette.accent)
+                .frame(width: 72, height: 72).background(palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
             VStack(alignment: .leading, spacing: 8) {
                 Text("今天，想聊点什么？").font(.title2.bold())
                 Text("从你的账本出发，一起看看收支和计划。")
@@ -588,7 +683,7 @@ private struct AssistantChatView: View {
                         Spacer(minLength: 4)
                         Image(systemName: "arrow.up.left").font(.caption)
                     }.foregroundStyle(.primary).padding(16)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16))
                 }.buttonStyle(.plain).disabled(state.composerLocked)
             }
         }.padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading)
@@ -597,50 +692,19 @@ private struct AssistantChatView: View {
     private var composer: some View {
         let palette = preset.palette(for: colorScheme)
         return VStack(spacing: 6) {
-            HStack(alignment: .bottom, spacing: 10) {
-                PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    Image(systemName: "photo").font(.system(size: 19, weight: .medium)).frame(width: 34, height: 42)
-                }.disabled(composerLocked).accessibilityLabel("从照片上传账单图片")
-                Menu {
-                    Button("选择账单图片", systemImage: "photo") { importingImage = true; pickingFile = true }
-                    Button("选择微信 XLSX / 支付宝 CSV", systemImage: "doc.text") { importingImage = false; pickingFile = true }
-                } label: {
-                    Image(systemName: "paperclip").font(.system(size: 19, weight: .medium)).frame(width: 34, height: 42)
-                }.disabled(composerLocked).accessibilityLabel("选择图片或账单文件")
-                TextField("说说你的问题…", text: Binding(get: { state.draft }, set: { store.setDraft($0, for: conversation.id) }), axis: .vertical)
-                    .font(.body).lineLimit(1...5).padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .focused($composerFocused).disabled(composerLocked)
-                    .accessibilityLabel("消息输入")
-                if state.isGenerating {
-                    Button { Task { await store.stop(in: conversation.id) } } label: {
-                        Group {
-                            if state.stopping { ProgressView().tint(palette.pillActiveForeground) }
-                            else { Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(palette.pillActiveForeground) }
-                        }
-                        .frame(width: 42, height: 42)
-                        .background(palette.pillActiveBackground, in: Circle())
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(SpringCardButtonStyle(scale: 0.92))
-                    .disabled(state.stopping).accessibilityLabel("停止生成")
-                } else {
-                    let empty = state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Button {
-                        followTail = true
-                        Task { await store.sendText(in: conversation.id) }
-                    } label: {
-                        Group {
-                            if state.sending { ProgressView().tint(palette.pillActiveForeground) }
-                            else { Image(systemName: "arrow.up").font(.system(size: 18, weight: .bold)).foregroundStyle(empty || composerLocked ? Color.secondary : palette.pillActiveForeground) }
-                        }
-                        .frame(width: 42, height: 42)
-                        .background(empty || composerLocked ? palette.elevatedRow : palette.pillActiveBackground, in: Circle())
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(SpringCardButtonStyle(scale: 0.92))
-                    .disabled(composerLocked || empty)
-                    .accessibilityLabel("发送消息")
+            if dynamicTypeSize.isAccessibilitySize {
+                messageInput(palette: palette)
+                HStack {
+                    attachmentMenu(palette: palette)
+                    Spacer(minLength: 8)
+                    sendControl(palette: palette)
+                }
+            } else {
+                // One attachment menu and one fixed send control leave the editor flexible at 375pt.
+                HStack(alignment: .bottom, spacing: 8) {
+                    attachmentMenu(palette: palette)
+                    messageInput(palette: palette).layoutPriority(1)
+                    sendControl(palette: palette)
                 }
             }
             if loadingPhoto {
@@ -649,13 +713,69 @@ private struct AssistantChatView: View {
             }
             if state.draft.utf16.count > 1_800 {
                 Text("\(state.draft.utf16.count) / 2,000").font(.caption2)
-                    .foregroundStyle(state.draft.utf16.count > 2_000 ? Color.red : Color.secondary)
+                    .foregroundStyle(state.draft.utf16.count > AssistantComposerPolicy.maximumLength ? palette.expenseTint : Color.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityLabel("消息长度 \(state.draft.utf16.count)，最多两千文本单位")
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, 10).padding(.vertical, 10)
         .jizhangGlassSurface(in: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
         .padding(.horizontal, 12).padding(.bottom, 8)
+    }
+
+    private func messageInput(palette: AppThemePalette) -> some View {
+        TextField("说说你的问题…", text: Binding(get: { state.draft }, set: { store.setDraft($0, for: conversation.id) }), axis: .vertical)
+            .font(.body).lineLimit(1...5).padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .focused($composerFocused).disabled(composerLocked)
+            .accessibilityLabel("消息输入")
+    }
+
+    private func attachmentMenu(palette: AppThemePalette) -> some View {
+        Menu {
+            Button("从照片图库选择", systemImage: "photo") { showingPhotoPicker = true }
+            Button("从文件选择账单图片", systemImage: "photo.on.rectangle") { importingImage = true; pickingFile = true }
+            Button("选择微信 XLSX / 支付宝 CSV", systemImage: "doc.text") { importingImage = false; pickingFile = true }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 19, weight: .medium))
+                .foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
+                .frame(width: 44, height: 44).background(palette.elevatedRow, in: Circle())
+        }
+        .disabled(composerLocked || state.draft.utf16.count > AssistantComposerPolicy.maximumLength)
+        .accessibilityLabel("添加照片或账单文件")
+    }
+
+    @ViewBuilder private func sendControl(palette: AppThemePalette) -> some View {
+        if state.isGenerating {
+            let surface = state.stopping ? palette.elevatedRow : palette.pillActiveBackground
+            let ink = state.stopping ? palette.readableTint(palette.accent, on: surface, minimumContrast: 4.5) : palette.pillActiveForeground
+            Button { Task { await store.stop(in: conversation.id) } } label: {
+                Group {
+                    if state.stopping { ProgressView().tint(ink) }
+                    else { Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(ink) }
+                }
+                .frame(width: 44, height: 44).background(surface, in: Circle()).contentShape(Circle())
+            }
+            .buttonStyle(SpringCardButtonStyle(scale: 0.92))
+            .disabled(state.stopping).accessibilityLabel("停止生成")
+        } else {
+            let enabled = AssistantComposerPolicy.canSend(state.draft, locked: composerLocked)
+            let surface = enabled ? palette.pillActiveBackground : palette.elevatedRow
+            let ink = enabled ? palette.pillActiveForeground : palette.readableTint(palette.accent, on: surface, minimumContrast: 4.5)
+            Button {
+                // A send never silently revokes the reader's historical scroll position.
+                Task { await store.sendText(in: conversation.id) }
+            } label: {
+                Group {
+                    if state.sending { ProgressView().tint(ink) }
+                    else { Image(systemName: "arrow.up").font(.system(size: 18, weight: .bold)).foregroundStyle(ink) }
+                }
+                .frame(width: 44, height: 44).background(surface, in: Circle()).contentShape(Circle())
+            }
+            .buttonStyle(SpringCardButtonStyle(scale: 0.92))
+            .disabled(!enabled).accessibilityLabel(state.sending ? "正在发送消息" : "发送消息")
+        }
     }
 
     private func loadPhoto(_ item: PhotosPickerItem) {
@@ -680,12 +800,31 @@ private struct AssistantChatView: View {
     }
 
     private func followChange(_ proxy: ScrollViewProxy) {
-        if followTail && !dragging { scrollBottom(proxy) }
-        else { hasNewContent = true }
+        guard state.loaded && !state.loading else { return }
+        if scrollFollow.contentChanged() { scrollBottom(proxy) }
+    }
+
+    private func positionInitialHistory(_ proxy: ScrollViewProxy) {
+        guard state.loaded, !state.loading, state.loadError == nil, scrollFollow.positionInitialHistory() else { return }
+        scrollBottom(proxy)
+    }
+
+    private func scheduleScrollSettle() {
+        scrollSettleTask?.cancel()
+        guard timelineVisible, let revision = scrollFollow.settleRevision else { return }
+        scrollSettleTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            guard !Task.isCancelled, timelineVisible else { return }
+            scrollFollow.settleUserScroll(ifUnchangedSince: revision)
+        }
     }
 
     private func scrollBottom(_ proxy: ScrollViewProxy) {
-        DispatchQueue.main.async { if followTail && !dragging { proxy.scrollTo("assistant-bottom", anchor: .bottom) } }
+        DispatchQueue.main.async {
+            // A touch/VoiceOver scroll between the delta and layout invalidates this request.
+            guard timelineVisible, scrollFollow.canPerformScroll else { return }
+            proxy.scrollTo("assistant-bottom", anchor: .bottom)
+        }
     }
 }
 
@@ -693,13 +832,58 @@ struct AssistantNotice: View {
     let message: String
     let buttonTitle: String
     let action: () -> Void
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(alignment: .leading, spacing: 8) {
             Label(message, systemImage: "exclamationmark.circle")
-                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button(buttonTitle, action: action).font(.subheadline.weight(.semibold)).tint(AppTheme.accent)
-                .frame(minHeight: 36)
+                .font(.subheadline).foregroundStyle(palette.warningTint).fixedSize(horizontal: false, vertical: true)
+            Button(buttonTitle, action: action).buttonStyle(.jizhangSecondaryCompact)
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AssistantMarkdownText: View {
+    let text: String
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(AssistantMarkdown.blocks(text)) { block in
+                switch block.kind {
+                case .paragraph:
+                    Text(AssistantMarkdown.inline(block.text))
+                        .fixedSize(horizontal: false, vertical: true)
+                case .heading(let level):
+                    Text(AssistantMarkdown.inline(block.text))
+                        .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                case .listItem(let marker):
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(marker).foregroundStyle(.secondary).accessibilityHidden(true)
+                        Text(AssistantMarkdown.inline(block.text))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityElement(children: .combine)
+                case .code(let language):
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !language.isEmpty { Text(language).font(.caption2).foregroundStyle(.secondary) }
+                        ScrollView(.horizontal) {
+                            Text(block.text).font(.system(.footnote, design: .monospaced))
+                                .fixedSize(horizontal: true, vertical: true)
+                        }
+                    }
+                    .padding(10).background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+        })
     }
 }
 
@@ -727,6 +911,7 @@ private struct AssistantMessageBubble: View {
     let onSuggestion: (String) -> Void
     let onOption: (AssistantClarification.Option) -> Void
     private var user: Bool { message.role == "user" }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openJizhangWorkspace) private var openWorkspace
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
@@ -737,13 +922,15 @@ private struct AssistantMessageBubble: View {
     }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         HStack(alignment: .top, spacing: 0) {
             if user { Spacer(minLength: 34) }
             VStack(alignment: .leading, spacing: 12) {
                 if let error = message.content.error {
-                    Label(error.displayMessage, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+                    Label(error.displayMessage, systemImage: "exclamationmark.circle").foregroundStyle(palette.warningTint)
                 } else if let text = message.content.text, !text.isEmpty {
-                    Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    if user { Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                    else { AssistantMarkdownText(text: text) }
                 }
                 if let card = message.content.card { actionCard(card) }
                 if let result = message.content.result, let summary = result["summary"].stringValue, !summary.isEmpty {
@@ -767,7 +954,7 @@ private struct AssistantMessageBubble: View {
                     Text("打开导入工作区，核对文件、冲突和所选记录后再确认。")
                         .font(.caption).foregroundStyle(.secondary)
                     if let route = importRoute {
-                        Button("打开导入工作区") { openWorkspace?(route) }.buttonStyle(.bordered).disabled(openWorkspace == nil)
+                        Button("打开导入工作区") { openWorkspace?(route) }.buttonStyle(.jizhangSecondaryCompact).disabled(openWorkspace == nil)
                     }
                     DisclosureGroup("查看导入记录") { AssistantPreviewValues(value: message.content.importBatch ?? .null) }
                 }
@@ -786,7 +973,7 @@ private struct AssistantMessageBubble: View {
                             HStack { Text(option.label).multilineTextAlignment(.leading); Spacer(minLength: 8); Image(systemName: "arrow.up.right") }
                                 .font(.subheadline.weight(.medium)).padding(.horizontal, 13).frame(minHeight: 46)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.bordered).tint(AppTheme.accent).disabled(!mayAnswer)
+                        }.buttonStyle(.jizhangSecondary).disabled(!mayAnswer)
                     }
                     Text(mayAnswer ? "也可以在下方输入补充说明。" : "历史问题，可继续发送新的消息。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -816,36 +1003,49 @@ private struct AssistantMessageBubble: View {
 
     @ViewBuilder
     private func actionCard(_ card: JSONValue) -> some View {
+        let palette = preset.palette(for: colorScheme)
         let pending = card["status"].stringValue == "pending"
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(pending ? "待确认草案" : statusName(card["status"].stringValue), systemImage: pending ? "doc.text" : "checkmark.circle")
-                    .font(.caption.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                    .font(.caption.weight(.semibold)).foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
                 Spacer(minLength: 0)
             }
             Text(card["summary"].stringValue ?? "账本操作记录").font(.headline).textSelection(.enabled)
             if let count = card["affected"]["count"].intValue { Text("涉及 \(count) 项").font(.caption).foregroundStyle(.secondary) }
             if let cents = card["values"]["amountCents"].intValue {
-                let amount = NSDecimalNumber(value: cents).dividing(by: NSDecimalNumber(value: 100))
-                Text("¥\(amount.stringValue)").font(.title3.weight(.semibold)).monospacedDigit()
+                AssistantMoneyText(text: LedgerFormat.money(cents), font: .title3.weight(.semibold))
             }
             ForEach(Array((card["warnings"].arrayValue ?? []).compactMap(\.stringValue).enumerated()), id: \.offset) { _, warning in
-                Label(warning, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                Label(warning, systemImage: "info.circle").font(.caption).foregroundStyle(palette.warningTint)
             }
             if pending {
-                Text("尚未修改账本，请核对后确认。").font(.caption).foregroundStyle(.secondary)
+                let incomplete = AssistantDraftEditing.requiresCompletion(card)
+                let key = "revise:" + (card["actionId"].stringValue ?? "")
+                let frozen = assistant.workspacePendingBodies[key] != nil
+                let uncertain = assistant.thread(message.conversationId).uncertainActionID == card["actionId"].stringValue
+                Text(uncertain ? "操作结果待核对，请刷新或重试原操作。" : frozen ? "调整结果待核对，请刷新或重试原调整。" :
+                    incomplete ? "请先调整草案，补齐图片中缺失的信息。" : "尚未修改账本，请核对后确认。")
+                    .font(.caption).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 10) {
-                    Button("查看并确认") { onReview(card) }.buttonStyle(.jizhangProminentCompact).disabled(!mayConfirm)
-                    HStack(spacing: 12) {
-                        Button("调整草案") { onRevise(card) }.buttonStyle(.bordered).disabled(!mayConfirm)
-                        Button("取消草案", role: .cancel) { onCancel(card) }.buttonStyle(.bordered).disabled(!mayCancel)
+                    if !incomplete && !frozen {
+                        Button("查看并确认") { onReview(card) }.buttonStyle(.jizhangProminentCompact).disabled(!mayConfirm)
+                    }
+                    let layout = dynamicTypeSize >= .xxxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+                    layout {
+                        if card["toolName"].stringValue != "platform-import.prepare" {
+                            Button(frozen ? "核对调整请求" : "调整草案") { onRevise(card) }
+                                .buttonStyle(.jizhangSecondaryCompact)
+                                .disabled(!assistant.canRevise(on: card, in: message.conversationId))
+                        }
+                        Button("取消草案", role: .cancel) { onCancel(card) }.buttonStyle(.jizhangSecondaryCompact).disabled(!mayCancel)
                     }
                 }.font(.subheadline)
             } else if card["status"].stringValue == "confirmed", assistant.workspaceCapabilities != nil {
                 Button("继续原任务") { Task { await assistant.continueConfirmed(card, in: message.conversationId) } }
-                    .font(.subheadline).disabled(assistant.thread(message.conversationId).composerLocked)
+                    .font(.subheadline).buttonStyle(.jizhangSecondaryCompact).disabled(assistant.thread(message.conversationId).composerLocked)
             }
-        }.padding(13).background(AppTheme.accent.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+        }.padding(13).background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func statusName(_ value: String?) -> String {

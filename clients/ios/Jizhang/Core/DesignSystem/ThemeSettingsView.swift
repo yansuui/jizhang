@@ -6,8 +6,8 @@ import SwiftUI
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(theme: ThemeStore = .shared) {
-        self.theme = theme
+    init(theme: ThemeStore? = nil) {
+        self.theme = theme ?? .shared
     }
 
     private var effectiveScheme: ColorScheme {
@@ -36,11 +36,12 @@ import SwiftUI
                         .padding(.horizontal, 4)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -10)
+                .padding(.top, 8)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("主题与外观")
@@ -86,7 +87,8 @@ import SwiftUI
                         RatioSegment(id: "preview-\(idx)", label: "", value: Double(5 - idx), detail: "", color: color)
                     },
                     barHeight: 8,
-                    showLegend: false
+                    showLegend: false,
+                    showPercentBadge: false
                 )
             }
             .padding(16)
@@ -96,7 +98,7 @@ import SwiftUI
                     .strokeBorder(palette.cardBorder, lineWidth: 0.75)
             )
             .padding(.horizontal, 14)
-            .padding(.top, -22)
+            .padding(.top, 12)
             .padding(.bottom, 14)
             .zIndex(1)
         }
@@ -108,6 +110,8 @@ import SwiftUI
         )
         .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.06), radius: 16, y: 8)
         .animation(AppMotion.resolve(AppMotion.smooth, reduceMotion: reduceMotion), value: theme.preset)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("当前主题预览，\(theme.preset.displayName)，\(theme.appearance.title)")
     }
 
     private func appearanceSection(palette: AppThemePalette) -> some View {
@@ -158,7 +162,8 @@ import SwiftUI
                             .foregroundStyle(tilePalette.pillActiveBackground)
                             .background(Circle().fill(tilePalette.pillActiveForeground).padding(2))
                             .padding(10)
-                            .transition(.scale.combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+                            .accessibilityHidden(true)
                     }
                 }
 
@@ -178,6 +183,7 @@ import SwiftUI
                         }
                     }
                     .padding(.top, 2)
+                    .accessibilityHidden(true)
                 }
                 .padding(14)
             }
@@ -190,7 +196,12 @@ import SwiftUI
             )
             .shadow(color: Color.black.opacity(currentPalette.isDark ? 0.22 : 0.045), radius: 12, y: 5)
         }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.96))
+        .buttonStyle(SpringCardButtonStyle(scale: 0.96, haptic: false))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(option.displayName)
+        .accessibilityValue(option.tagline)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint("切换全局主题色彩")
         .sensoryFeedback(.selection, trigger: selected) { _, isSelected in isSelected }
     }
 }

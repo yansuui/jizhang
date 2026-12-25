@@ -19,10 +19,18 @@ extension View {
         content.fullScreenCover(item: $selection) { bill in
             LedgerBillDetailOverlay(api: api, transactionID: bill.id, metadata: metadata,
                                     onDismiss: { selection = nil })
-                .presentationBackground(.clear)
+                // The dimming belongs to the native presentation, not a black view which slides
+                // upwards with the card. Keep the originating screen mounted underneath it.
+                .presentationBackground(Color.black.opacity(0.35))
                 .presentationBackgroundInteraction(.disabled)
                 .interactiveDismissDisabled()
                 .accessibilityAction(.escape) { selection = nil }
+        }
+        .transaction(value: selection?.id) { transaction in
+            // UIKit's default fullScreenCover slide also animates a transparent/black host layer.
+            // Suppress just visibility transitions, not later card updates or source scroll motion.
+            transaction.animation = nil
+            transaction.disablesAnimations = true
         }
     }
 }

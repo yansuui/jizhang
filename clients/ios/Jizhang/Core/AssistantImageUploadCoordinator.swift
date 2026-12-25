@@ -55,7 +55,7 @@ final class AssistantImageBackgroundCompletion {
 /// The transport outlives Assistant views. Reattachment enumerates tasks; it never creates a POST.
 @MainActor
 final class AssistantImageUploadCoordinator: ObservableObject {
-    static let identifier = "com.yansuu1.jizhang.ios.assistant-image-upload.v1"
+    nonisolated static let identifier = "com.yansuu1.jizhang.ios.assistant-image-upload.v1"
     static let shared = AssistantImageUploadCoordinator()
     @Published private(set) var revision = 0
     private(set) var records: [UUID: AssistantImageUploadRecord] = [:]
@@ -316,7 +316,7 @@ final class AssistantImageUploadCoordinator: ObservableObject {
             guard records[record.id] != nil else { return }
             let mapped = APIError.transport(error)
             let failure = mapped as? APIError ?? APIError.invalidResponse
-            record.state = (400..<500).contains(failure.status) && failure.status != 408 ? .rejected : .uncertain
+            record.state = failure.isDefinitiveWriteRejection ? .rejected : .uncertain
             record.failureStatus = failure.status; record.failureCode = failure.code; record.percent = nil
             try? storage.save(record); records[record.id] = record
             if record.state == .rejected { try? storage.removeBody(record.id) }

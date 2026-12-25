@@ -59,6 +59,23 @@ struct AssistantTraceEntry: Decodable, Identifiable, Equatable {
 
 struct AssistantTraceItems: Decodable { let items: [AssistantTraceEntry] }
 
+struct AssistantTraceDisclosureState: Equatable {
+    private(set) var isExpanded = false
+    private var autoExpandPending: Bool
+
+    init(autoExpand: Bool = false) { autoExpandPending = autoExpand }
+
+    mutating func receive(hasEntries: Bool, hasFailure: Bool) {
+        guard hasEntries else { isExpanded = false; return }
+        if autoExpandPending || hasFailure { isExpanded = true }
+        autoExpandPending = false
+    }
+
+    mutating func toggle(hasEntries: Bool) {
+        isExpanded = hasEntries ? !isExpanded : false
+    }
+}
+
 /// Reads the diagnostic trace for one generation.
 ///
 /// The trace is *diagnostic*: a failed request must never disturb the conversation, so this
@@ -119,20 +136,30 @@ struct AssistantTraceItems: Decodable { let items: [AssistantTraceEntry] }
 /// step failed, which is exactly the moment the user needs to know where the reply stopped.
 struct AssistantTraceView: View {
     @StateObject private var store: AssistantTraceStore
-    @State private var expanded: Bool
+    @State private var disclosure: AssistantTraceDisclosureState
     private let active: Bool
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var expanded: Bool { disclosure.isExpanded && !store.isEmpty }
 
     init(api: APIClient, conversationID: String, generationID: String, autoExpand: Bool, active: Bool = false) {
         _store = StateObject(wrappedValue: AssistantTraceStore(
             api: api, conversationID: conversationID, generationID: generationID))
-        _expanded = State(initialValue: autoExpand)
+        _disclosure = State(initialValue: AssistantTraceDisclosureState(autoExpand: autoExpand))
         self.active = active
     }
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(alignment: .leading, spacing: 8) {
+          if store.isEmpty {
+            Text(summary).font(.caption).foregroundStyle(.secondary)
+          } else {
             Button {
-                withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() }
+                withAnimation(AppMotion.resolve(AppMotion.snappy, reduceMotion: reduceMotion)) {
+                    disclosure.toggle(hasEntries: !store.isEmpty)
+                }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -141,10 +168,13 @@ struct AssistantTraceView: View {
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(.secondary)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(expanded ? "收起执行步骤" : "展开执行步骤")
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+          }
 
             if expanded {
                 VStack(alignment: .leading, spacing: 7) {
@@ -152,13 +182,13 @@ struct AssistantTraceView: View {
                         HStack(alignment: .top, spacing: 7) {
                             Image(systemName: entry.systemImage)
                                 .font(.caption2)
-                                .foregroundStyle(entry.isFailed ? Color.orange : Color.secondary)
+                                .foregroundStyle(entry.isFailed ? palette.warningTint : Color.secondary)
                                 .frame(width: 14, alignment: .center)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
                                     Text(entry.kind == "tool" ? entry.toolName.map(AssistantToolPresentation.title) ?? "工具调用" : entry.title).font(.caption.weight(.medium))
                                     Text(entry.statusLabel).font(.caption2)
-                                        .foregroundStyle(entry.isFailed ? Color.orange : Color.secondary)
+                                        .foregroundStyle(entry.isFailed ? palette.warningTint : Color.secondary)
                                 }
                                 // Older servers stored arbitrary argument prefixes. Never
                                 // publish those legacy values in the activity surface.
@@ -172,7 +202,9 @@ struct AssistantTraceView: View {
             }
         }
         .task(id: active) { await store.observe(active: active) }
-        .onChange(of: store.hasFailure) { _, failed in if failed { expanded = true } }
+        .onChange(of: store.entries, initial: true) { _, entries in
+            disclosure.receive(hasEntries: !entries.isEmpty, hasFailure: entries.contains(where: \.isFailed))
+        }
     }
 
     private var summary: String {

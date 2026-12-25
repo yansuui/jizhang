@@ -27,6 +27,20 @@ enum PlanInput {
     }
 }
 
+/// Display-only validation uses the same exact parser as the write request, with no rounding.
+struct PlanRatioValidation {
+    let totalBps: Int64?
+    let allInRange: Bool
+    var differenceBps: Int64? { totalBps.map { 10_000 - $0 } }
+    var isValid: Bool { allInRange && totalBps == 10_000 }
+
+    init(_ values: [LedgerPurpose: String]) {
+        let parsed = LedgerPurpose.allCases.compactMap { PlanInput.hundredths(values[$0] ?? "") }
+        totalBps = parsed.count == LedgerPurpose.allCases.count ? parsed.reduce(0, +) : nil
+        allInRange = parsed.count == LedgerPurpose.allCases.count && parsed.allSatisfy { (0...10_000).contains($0) }
+    }
+}
+
 extension LedgerPurposeAmounts {
     var planJSON: JSONValue {
         .object(Dictionary(uniqueKeysWithValues: LedgerPurpose.allCases.map { ($0.rawValue, .integer(self[$0])) }))

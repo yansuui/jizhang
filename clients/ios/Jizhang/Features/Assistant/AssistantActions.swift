@@ -112,6 +112,10 @@ enum AssistantPreviewFormat {
     }
 
     static func scalar(_ value: JSONValue, key: String, context: String = "", metadata: LedgerMetadata? = nil) -> String? {
+        if key == "type", ["transaction", "category", "spending", "platform-import", "recurring"].contains(where: context.hasPrefix),
+           let type = AssistantDraftEditing.transactionType(original: value, edits: [:]) {
+            return type == 0 ? "支出" : "收入"
+        }
         switch value {
         case .string(let value):
             if ["fundPurpose", "purpose", "financialPurpose"].contains(key) {
@@ -131,14 +135,9 @@ enum AssistantPreviewFormat {
             if key.hasSuffix("Cents") { return LedgerFormat.money(value) }
             if dateFields.contains(key) {
                 if value == 0 { return "未设置" }
-                if value > 1_000_000_000_000 { return LedgerFormat.date(value) }
+                if value > 0 { return LedgerFormat.date(value) }
             }
-            if key == "type" {
-                if context.hasPrefix("account") { return LedgerFormat.accountType(Int(value)) }
-                if ["transaction", "category", "spending", "platform-import"].contains(where: context.hasPrefix) {
-                    return value == 0 ? "支出" : value == 1 ? "收入" : String(value)
-                }
-            }
+            if key == "type", context.hasPrefix("account") { return LedgerFormat.accountType(Int(value)) }
             return String(value)
         case .number(let value): return String(value)
         case .bool(let value): return value ? "是" : "否"
@@ -211,6 +210,12 @@ struct AssistantActionReviewView: View {
     @State private var file: AssistantBillFile?
     @State private var pickingFile = false
     @State private var fileError: String?
+    @State private var submitting = false
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
+    private var busy: Bool { submitting || store.thread(conversationID).actingID != nil }
+    private var editingLocked: Bool { busy || store.confirmationBodies[review.id] != nil }
     private var isImport: Bool { current["toolName"].stringValue == "platform-import.prepare" }
     private var confirmationBody: JSONValue? {
         if let frozen = store.confirmationBodies[review.id] { return frozen }
@@ -224,58 +229,63 @@ struct AssistantActionReviewView: View {
     var body: some View {
         List {
             Section {
-                Text(current["summary"].stringValue ?? "账本操作").font(.headline)
-                if let count = current["affected"]["count"].intValue { Text("将处理 \(count) 项") }
-                Text("核对下方内容后确认，才会修改账本。").font(.subheadline).foregroundStyle(.secondary)
+                Text(current["summary"].stringValue ?? "账本操作").font(.headline).jizhangThemedRow()
+                if let count = current["affected"]["count"].intValue { Text("将处理 \(count) 项").jizhangThemedRow() }
+                Text("核对下方内容后确认，才会修改账本。").font(.subheadline).foregroundStyle(.secondary).jizhangThemedRow()
             }
-            Section("操作内容") { AssistantPreviewValues(value: current["values"], context: current["toolName"].stringValue ?? "") }
+            Section("操作内容") { AssistantPreviewValues(value: current["values"], context: current["toolName"].stringValue ?? "").jizhangThemedRow() }
             if isImport {
                 Section("原始账单文件") {
-                    if let file { Label(file.name, systemImage: "doc.text") }
-                    else { Text("请重新选择原文件，以核对文件是否与预览一致。").font(.subheadline) }
-                    Button("选择原文件") { pickingFile = true }
-                    if let fileError { Text(fileError).foregroundStyle(.red).font(.caption) }
+                    if let file { Label(file.name, systemImage: "doc.text").jizhangThemedRow() }
+                    else { Text("请重新选择原文件，以核对文件是否与预览一致。").font(.subheadline).jizhangThemedRow() }
+                    Button("选择原文件") { pickingFile = true }.buttonStyle(.jizhangSecondary)
+                        .disabled(editingLocked).jizhangThemedRow()
+                    if let fileError { Text(fileError).foregroundStyle(palette.warningTint).font(.caption).jizhangThemedRow() }
                 }
                 AssistantImportRows(card: current, selection: $importSelection)
-                    .disabled(store.confirmationBodies[review.id] != nil)
+                    .disabled(editingLocked)
             } else {
-                Section("完整预览") { AssistantPreviewValues(value: current["preview"], context: current["toolName"].stringValue ?? "") }
+                Section("完整预览") { AssistantPreviewValues(value: current["preview"], context: current["toolName"].stringValue ?? "").jizhangThemedRow() }
             }
             if let warnings = current["warnings"].arrayValue, !warnings.isEmpty {
                 Section("请留意") {
                     ForEach(Array(warnings.enumerated()), id: \.offset) { _, warning in
-                        Text(warning.stringValue ?? "").font(.subheadline)
+                        Text(warning.stringValue ?? "").font(.subheadline).foregroundStyle(palette.warningTint).jizhangThemedRow()
                     }
                 }
             }
             if let notice = store.thread(conversationID).actionNotice {
-                Section { Text(notice).font(.subheadline).foregroundStyle(.secondary) }
+                Section { Text(notice).font(.subheadline).foregroundStyle(palette.warningTint).jizhangThemedRow() }
             }
             Section {
                 Button {
+                    guard !busy, let body = confirmationBody else { return }
+                    submitting = true
                     Task {
-                        guard let body = confirmationBody else { return }
+                        defer { submitting = false }
                         await store.performAction(current, in: conversationID, confirm: true, body: body)
                         if current["status"].stringValue != "pending" { dismiss() }
                     }
                 } label: {
                     HStack {
                         Spacer()
-                        if store.thread(conversationID).actingID == review.id { ProgressView() }
+                        if busy { ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5)) }
                         Text(isImport ? "确认导入所选 \(importSelection.selected.count) 条" : "确认执行").fontWeight(.semibold)
                         Spacer()
                     }.frame(minHeight: 36)
-                }.disabled(!store.canAct(on: current, in: conversationID) || confirmationBody == nil)
+                }.buttonStyle(.jizhangProminent).disabled(busy || !store.canAct(on: current, in: conversationID) || confirmationBody == nil)
+                    .jizhangThemedRow()
             }
         }
-        .navigationTitle("确认账本操作").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-        .interactiveDismissDisabled(store.thread(conversationID).actingID != nil)
+        .jizhangThemedList().navigationTitle("确认账本操作").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) } }
+        .interactiveDismissDisabled(busy)
         .onAppear {
             file = store.cachedFile(for: current)
             importSelection = AssistantImportSelection(body: store.confirmationBodies[review.id])
         }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.commaSeparatedText, UTType(filenameExtension: "xlsx") ?? .data]) { result in
+            guard !editingLocked else { return }
             do {
                 let selected = try AssistantBillFile.read(result.get())
                 try store.retainFile(selected, for: current)

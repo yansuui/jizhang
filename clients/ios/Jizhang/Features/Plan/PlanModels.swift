@@ -65,6 +65,21 @@ struct LedgerFundSummary: Decodable {
     }
 }
 
+extension LedgerFundSummary {
+    /// Both are authoritative lifetime aggregates: funded already includes ordinary income
+    /// ratio allocations; income is income assigned to a single purpose. Never reconstruct
+    /// either aggregate from a salary/bill page or use this to recalculate a balance.
+    func fundingCents(for purpose: LedgerPurpose) -> Int64 {
+        totals.funded[purpose] + totals.income[purpose]
+    }
+
+    func remainingFundingRatio(for purpose: LedgerPurpose) -> Double {
+        let funding = fundingCents(for: purpose)
+        guard funding > 0 else { return 0 }
+        return max(0, min(1, Double(balances[purpose]) / Double(funding)))
+    }
+}
+
 struct LedgerFundConfiguration: Decodable {
     struct Configuration: Decodable {
         let revision: Int

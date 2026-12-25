@@ -10,6 +10,28 @@ enum LedgerBillDates {
 
     static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
 
+    /// A note/category edit must not round-trip an untouched transaction timestamp through a
+    /// date picker. Deliberate date/time changes still retain their millisecond precision.
+    static func editedMilliseconds(_ date: Date, original: Int64?) -> Int64 {
+        if let original, date == Date(timeIntervalSince1970: Double(original) / 1_000) { return original }
+        return milliseconds(date)
+    }
+
+    /// Relative labels and clocks use Beijing, including yesterday across a year boundary.
+    /// Older-year dates keep HH:mm instead of silently losing the screenshot's trading time.
+    static func detailDate(_ milliseconds: Int64, now: Date = Date()) -> String {
+        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
+        let clock = LedgerFormat.timeOnly(milliseconds)
+        if calendar.isDate(date, inSameDayAs: now) { return "今天 " + clock }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "昨天 " + clock }
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        if parts.year == calendar.component(.year, from: now) {
+            return "\(parts.month ?? 0)月\(parts.day ?? 0)日 " + clock
+        }
+        return LedgerFormat.date(milliseconds, time: true)
+    }
+
     static func month(containing date: Date) -> (from: Int64, to: Int64) {
         let interval = calendar.dateInterval(of: .month, for: date)!
         return (milliseconds(interval.start), milliseconds(interval.end))

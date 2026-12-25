@@ -35,7 +35,12 @@
   - **6 套精选多彩主题 + 外观模式 + 高对比度按钮系统（`Shared/AppTheme.swift` + `ThemeSettingsView` + `ThemeButtons.swift`）**：青柠有数（默认）、晴空冰川、暖阳琥珀、暮光薰衣、莓果珊瑚、极简石墨，支持浅/深色与跟随系统，主存储于 `UserDefaults.standard`（免付费开发者账号依赖），App Group 可用时自动镜像同步给桌面小组件；内置 `onAccent` / `destructiveFill` / `onDestructive` 语义对比色、`JizhangGlassActionButton` 与 `JizhangProminentButtonStyle`（全 6 主题 × 浅/深色 WCAG 对比度 ≥ 4.5:1 单元测试覆盖）；
   - **共享动效与数据可视化底座（`Jizhang/Core/DesignSystem/`）**：弹性氛围渐变顶栏（`AtmosphericHeaderBackdrop`）、跨层悬浮总览卡（`HeroOverviewCard`）、数字滚动（`RollingMoneyText`）、黑底胶囊/主题下划线弹簧筛选条（`SlidingFilterBar`）、带游标进度条（`CursorProgressBar`）、多色横向分段占比条（`SegmentedRatioBar`）、按压回弹与交错入场（`SpringCardButtonStyle` / `StaggeredAppearModifier`），全套尊重 `accessibilityReduceMotion`；
   - **iOS 26 原生可收缩液态玻璃（`LiquidGlass.swift` + `MainTabView`）**：基于 `#available(iOS 26.0, *)` 启用原生声明式 `Tab` + `.tabBarMinimizeBehavior(.onScrollDown)`（下滑自动向左收缩为原生液态玻璃胶囊并自带系统防透底模糊）、`.glassEffect`、`GlassEffectContainer` 与上下双端 `.scrollEdgeEffectStyle(.soft, for: [.top, .bottom])`，在 iOS 17–18 自动降级为原生材质与高光描边；
+  - **全量 UI 审计共享底座（2026-12-24）**：补强石墨深色图表主色、浅色高亮/警示/收支色，`readableTint(_:on:minimumContrast:)` 按实际背景亮度调节任意分类/图表色，WCAG 计算包含前景透明度；状态胶囊联合解析文字与 tint 底色，避免叠色后对比度再次下降。氛围副标题正常参与纵向布局并使用命名滚动坐标空间；新增二级原生列表/表单画布与行底色修饰器、数字键盘「完成」工具栏、与主按钮等高的次按钮样式；Reduce Motion 禁用位移动画，脱敏数字不参与数字滚动。新增不依赖 Apple SDK 的色板校验脚本并接入 iOS CI；Swift 布局/状态回归测试仍需 macOS/Xcode 执行。
   - **冷启动无感会话恢复与首页全局隐私持久化（`AppSession.swift` + `SessionRestoreSplashView` + `HomePrivacyStore`）**：冷启动若 Keychain 存在未过期会话与本地缓存身份则零等待直进主界面并后台静默校验 `/auth/me`（401 自动清理退回登录，离线/弱网不误踢；升级过渡无缓存身份时展示主题恢复页而非闪烁登录页），同时以服务端 `AuthenticatedUser.expiresAt` 兜底 Cookie 过期时间；首页资产总览「隐藏余额」开关持久化至 `UserDefaults`（`HomePrivacyStore`）并联动脱敏资产总览、本月收支与最近账单金额。
+- **iOS UI 审计进度（2026-12-25）**：登录、注册与底层导航保留焦点和当前标签，应用失活时使用同窗口遮罩。首页脱敏同时隐藏金额和图表比例。共享按钮在忙碌时按禁用底色选择加载指示色，自定义分类等中间亮度的背景可切换至纯黑或纯白以达到 4.5:1 的文字对比度。计划页区分工资份额缺失、读取失败与真实零值。小组件区分全彩和系统着色模式。
+- **审核与重试**：图片识账的批量选择只影响信息完整且无重复、退款提示的记录，逐笔选择独立保留。疑似退款按普通账单入账，关联退款需从原支出操作。横屏或辅助功能大字号下，审核摘要和操作区随列表滚动。文件导入重开时先读取批次状态再决定是否轮询，批次版本变化后清除过时选择，未知写入结果保留原确认内容。AI 草案编辑兼容服务端收支枚举和数字，日期保留毫秒整数或日历日期字符串，提交仍只生成待确认预览。超时或重试限流不会自动解除 AI 选择和提交冻结。
+- **计划和导入列表**在翻页时刷新会丢弃旧页，未归类账单和待分配退款可以继续加载。按批次链接重开时匹配当前会话、对话和实际批次编号。同版本和分析状态下保留已加载页及勾选，分析完成后即使版本不变也会更新建议。默认分类与 AI 建议分开标注，建议须手动采用。确认回执的版本和写入条数须与原预览一致。计划、识账及文件导入的大额数字可在千分位换行。
+- **AI 草案**的调整、确认和取消互斥，结果未明时只允许重试原操作。图片草案缺失日期需用户明确选择北京日历日期后再生成预览。账单分类按收支方向和末级分类筛选，新建分类的上级限一级支出分类。切换收支或退款身份不会自动清除已有退款关联。
 - **双模式记账与快捷退款关联（`LedgerTransactionEditor` + `BookkeepingStyle.swift` + `RefundSourcePinStore.swift`）**：
   - 顶层「支出 | 收入 | 退款」三段切换，支持在「我的 → 记账界面风格」与记账页右上角自由切换**速记键盘模式**（4 列彩色图标分类网格 + 底部 4×4 内置计算器数字键盘 + 「再记一笔」连续记账）与**卡片表单模式**（有数圆角卡片 + 系统数字键盘 + 键盘附件栏轻量加减）；两种模式共享 `LedgerTransactionEditorStore` 校验、乐观锁冲突对照与 `operationId` 幂等恢复；
   - 退款工作流支持按账号作用域隔离的**置顶原支出 / 最近常退原单**（详情卡、账单列表长按菜单与原单选择器均可一键置顶，解决充值回款类原单沉底问题）、内联一键关联、按 `全部 / 近30天 / 同金额` 与金额搜索筛选，以及基于服务端实时 `refundSummary`/`refundDetails` 计算的整数分快捷金额胶囊（`上次` / `剩余` / `全额` / `1/2` / `1/3` / `1/4`）。
@@ -73,14 +78,23 @@ pnpm --filter @jizhang/server typecheck
 pnpm --filter @jizhang/server test
 pnpm --filter @jizhang/server build
 
+# iOS 色板数值检查（Windows/macOS 均可，无第三方 Python 依赖）
+python clients/ios/scripts/verify_palette.py
+
 # iOS 工程文件同步（增删 .swift 后必跑）
 python3 clients/ios/scripts/generate_project.py
+
+# macOS / Xcode 26：XCTest、模拟器预览、arm64 App + Widget 和未签名 IPA
+bash clients/ios/scripts/ci-build.sh
 ```
 
 ---
 
 ## 5. 变更记录（倒序维护）
 
+- **2026-12-25（iOS UI 审计复核）** 在无业务代码的 Linux FoundationNetworking 模拟请求中复现了并发取消挂起。跨账号测试改为两项读取成功后模拟写回执丢失，校验只有原账号能按相同请求重试。修复计划翻页中刷新后无法续载、旧导入链接串批次、后续页勾选不可见、分析完成后建议不更新、回执数量不符及 AI 草案操作冲突。修正主题初始化的主线程隔离错误。新增 375pt 深色大字号、横屏识账、草案和批次重开截图用例。Linux 临时适配测试包每轮 225 项，在 UTC、上海和洛杉矶各 30 轮通过，无挂起。145 份 Swift 源码两种编译条件下语法通过，色板 5 项、工程源文件列表、scheme 和 plist 校验通过。尚待 Xcode 26 原生 XCTest、模拟器截图及 App 和 Widget 构建验收。
+- **2026-12-25（iOS UI 审计续修，待原生验证）**：核对 5 个业务模块与共享设计系统的在途改动。修复图片识账误选和审核区拥挤、AI 草案枚举与日期编码、导入结果待核对提示和过期勾选、提交中指示色与中灰背景对比度。补足超时后限流、异常回执、分类筛选与批量选择回归用例；工程生成脚本统一跨平台文件顺序。Linux 上色板 5 项、145 份 Swift 源码语法及工程与 plist 校验通过。临时 SwiftPM 适配环境中的 191 个用例曾在 UTC、上海、洛杉矶时区分别全通过，重复整套运行时也有两次挂起，其中一次最后停在计划模块跨账号隔离用例，单独 12 次通过，原因未定。尚未执行 Xcode 26 构建、原生 XCTest、模拟器或真机验收。
+- **2026-12-24（UI 审计修复进行中）**：已接续中断前的客户端改动并补齐共享底座：修复低对比色值、按实际背景/透明度计算可读色、状态胶囊叠色对比度、氛围副标题固定高度与全局坐标问题、玻璃 tint 前景覆盖和双重缩放、紧凑按钮 44pt 热区、Reduce Motion 与隐私数字过渡；新增主题化原生列表/行底色及数字键盘收起工具栏，缓存北京时区日期格式器并补齐极端数据可视化归一化；新增 `DesignSystemAuditTests` / 扩充 `AppThemeTests`、跨平台色板校验并接入 iOS CI。5 路业务模块修复正在并行推进；本地色板检查通过，但 Windows 无法执行 XCTest、Xcode 构建和真机验收，尚不代表原生构建通过。
 - **2026-12-24**：iOS 客户端视觉规范、信息密度与底部导航精修：（1）回归 iOS 26 原生可向左滑动收缩的液态玻璃 `TabView`（`.tabBarMinimizeBehavior(.onScrollDown)`）并将 `jizhangSoftScrollEdge()` 升级为 `.scrollEdgeEffectStyle(.soft, for: [.top, .bottom])`，彻底消除自定义底栏导致的透底穿模、横向拥挤与账单页底部搜索框发脏；（2）收紧 `AtmosphericHeaderBackdrop` 副标题贴顶布局与首页/账单/计划/AI 助手/我的/物品/统计页顶部留白，并压缩账单页筛选卡片高度，大幅提升首屏信息密度；（3）首页闭眼隐私开关打通全局脱敏（同步遮蔽资产总览、本月收支金额/占比与最近账单金额）、对齐大标题为「首页」、顶部新增对称的左上角「识图」入口、将「洞悉」黑底按钮改为轻量「统计 >」胶囊；（4）统一账单行收支色彩语义（支出橙红、收入与退款绿色 + 折返图标区分）、消除退款/无备注账单行内重复文案（`LedgerTransactionRowDisplay`）、引入支付渠道品牌语义色（`AccountBrandColor`：支付宝蓝/微信绿/银行靛紫/信用卡暖红/现金暖金），并统一全应用月份显示为 `YYYY年M月`（`LedgerFormat.monthDisplay`）；更新 `AppShellAndPersistenceTests` 并同步 Xcode 工程。
 - **2026-12-24**：iOS 客户端三项日常体验修复：（1）修复冷启动必现登录界面的问题：`AppSession` 新增本地身份缓存与同步 Keychain 会话预检，冷启动零等待直进主界面并后台静默校验 `/auth/me`（弱网/离线不误踢、401 即时清理退出），无缓存身份时展示主题化 `SessionRestoreSplashView` 替代登录页闪烁，并在 `APIClient.captureCookie` 用服务端 `AuthenticatedUser.expiresAt` 兜底防止无 `Max-Age` 时静默删 Cookie；（2）修复首页「隐藏余额」大退后复位，新增 `HomePrivacyStore` 持久化至 `UserDefaults`；补充 `AppShellAndPersistenceTests` 单元测试并同步 Xcode 工程。
 - **2026-12-24**：iOS 客户端体验专项修复与记账重构：（1）修复 iOS 26 液态玻璃按钮字底同色融合（账单详情卡删除/退款/拆四份）及深色模式 `.borderedProminent` 对比度不足问题，在 `AppThemePalette` 新增 `onAccent`/`destructiveFill`/`onDestructive` 语义对比色、`ThemeButtons.swift` 统一高对比度按钮组件与 WCAG 4.5:1 单元测试；（2）重构退款关联流程：记账页顶层独立「退款」栏目、新增按账号隔离的「置顶原支出 / 最近常退」存储与实时明细加载（详情卡/账单长按菜单/原单选择器一键置顶）、增强原单选择器（置顶分组 + 近30天/同金额筛选 + 金额搜索），并新增精确整数分快捷金额胶囊（`上次`/`剩余`/`全额`/`1/2`/`1/3`/`1/4`）；（3）重构记账页 UI 为可在「我的 → 记账界面风格」及记账页右上角自由切换的双模式界面——**速记键盘模式**（图标分类网格 + 底部 4×4 计算器键盘 + 再记一笔）与**卡片表单模式**（有数圆角卡片 + 系统数字键盘 + 键盘附件栏加减），新增 `RefundWorkflowAndStyleTests` 单元测试并同步 Xcode 工程。

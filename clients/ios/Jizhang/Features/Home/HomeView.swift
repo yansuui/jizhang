@@ -26,13 +26,42 @@ final class HomePrivacyStore: ObservableObject {
     }
 
     func toggleBalanceHidden() {
-        isBalanceHidden.toggle()
+        // Mask/unmask atomically. Numeric transitions and chart springs must not expose the
+        // previous amount or interpolate its proportions while privacy is being enabled.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { isBalanceHidden.toggle() }
+    }
+}
+
+/// Display-only privacy projection of authoritative server values, never an accounting total.
+/// Hidden charts have fixed, neutral geometry even when the underlying amounts are zero or skewed.
+enum HomePrivacyPresentation {
+    static func money(_ cents: Int64, hidden: Bool) -> String {
+        hidden ? "••••" : LedgerFormat.money(cents)
+    }
+
+    static func chartValue(_ cents: Int64, hidden: Bool) -> Double {
+        hidden ? 1 : Double(max(0, cents))
+    }
+
+    static func assetRatios(assets: Int64, liabilities: Int64, hidden: Bool) -> (assets: Double, liabilities: Double) {
+        guard !hidden else { return (0.5, 0.5) }
+        // Convert each operand before adding so two large Int64 totals cannot overflow.
+        let assetMagnitude = Double(max(0, assets))
+        let liabilityMagnitude = Double(max(0, liabilities))
+        let total = assetMagnitude + liabilityMagnitude
+        guard total > 0 else { return (0, 0) }
+        return (assetMagnitude / total, liabilityMagnitude / total)
     }
 }
 
 @MainActor struct HomeView: View {
     @ObservedObject var api: APIClient
     var onRecord: (() -> Void)? = nil
+    /// Lets sibling one-level entries（全部账单 / 四用途）switch the root tab instead of
+    /// pushing a second copy of the tab page inside Home's navigation stack.
+    var onSelectTab: ((JizhangTab) -> Void)? = nil
     @StateObject private var balances = LedgerResource<LedgerBalances>()
     @StateObject private var month = LedgerResource<LedgerTrend>()
     @StateObject private var recent = LedgerResource<LedgerRecentData>()
@@ -42,6 +71,7 @@ final class HomePrivacyStore: ObservableObject {
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var balanceHidden: Bool { privacy.isBalanceHidden }
 
@@ -50,6 +80,7 @@ final class HomePrivacyStore: ObservableObject {
             .navigationTitle("首页")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
+                    // One Home image-import entry; the quick grid instead routes to the bills root.
                     Button { showingBillOCR = true } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "doc.text.viewfinder")
@@ -97,22 +128,23 @@ final class HomePrivacyStore: ObservableObject {
                         .staggeredAppear(index: 3)
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -10)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .refreshable {
-            await loadBalances()
-            await loadMonth()
-            await loadRecent()
+            async let balancesRefresh: Void = loadBalances()
+            async let monthRefresh: Void = loadMonth()
+            async let recentRefresh: Void = loadRecent()
+            _ = await (balancesRefresh, monthRefresh, recentRefresh)
         }
     }
 
     private func selectBill(_ id: String) {
-        withAnimation(AppMotion.snappy) {
+        withAnimation(AppMotion.resolveMotion(AppMotion.snappy, reduceMotion: reduceMotion)) {
             selectedBill = LedgerBillSelection(id: id)
         }
     }
@@ -120,9 +152,9 @@ final class HomePrivacyStore: ObservableObject {
     @ViewBuilder
     private func balanceSection(palette: AppThemePalette) -> some View {
         if let value = balances.value {
-            let totalMagnitude = Double(max(0, value.totalAssetsCents) + max(0, value.totalLiabilitiesCents))
-            let assetRatio = totalMagnitude > 0 ? Double(max(0, value.totalAssetsCents)) / totalMagnitude : 0
-            let liabilityRatio = totalMagnitude > 0 ? Double(max(0, value.totalLiabilitiesCents)) / totalMagnitude : 0
+            let ratios = HomePrivacyPresentation.assetRatios(
+                assets: value.totalAssetsCents, liabilities: value.totalLiabilitiesCents, hidden: balanceHidden
+            )
 
             HeroOverviewCard {
                 HStack(alignment: .center) {
@@ -133,18 +165,18 @@ final class HomePrivacyStore: ObservableObject {
                     }
                     Spacer()
                     Button {
-                        withAnimation(AppMotion.snappy) {
-                            privacy.toggleBalanceHidden()
-                        }
+                        privacy.toggleBalanceHidden()
                     } label: {
                         Image(systemName: balanceHidden ? "eye.slash.fill" : "eye.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 36, height: 32)
+                            .frame(width: 44, height: 44)
                             .background(palette.elevatedRow, in: Capsule())
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(SpringCardButtonStyle(scale: 0.92))
                     .accessibilityLabel(balanceHidden ? "显示余额" : "隐藏余额")
+                    .accessibilityIdentifier("home-balance-privacy")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -152,12 +184,16 @@ final class HomePrivacyStore: ObservableObject {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     RollingMoneyText(
-                        text: balanceHidden ? "••••••" : LedgerFormat.money(value.totalBalanceCents),
+                        text: HomePrivacyPresentation.money(value.totalBalanceCents, hidden: balanceHidden),
                         font: .system(size: 34, weight: .bold, design: .rounded),
                         color: .primary,
-                        minimumScaleFactor: 0.55
+                        minimumScaleFactor: 0.75
                     )
+                    .lineLimit(1)
+                    .layoutPriority(1)
                     .privacySensitive()
+                    .accessibilityLabel("账户总余额")
+                    .accessibilityValue(balanceHidden ? "金额已隐藏" : LedgerFormat.money(value.totalBalanceCents))
                 }
 
                 Divider().opacity(0.6)
@@ -165,15 +201,15 @@ final class HomePrivacyStore: ObservableObject {
                 HStack(spacing: 16) {
                     assetSubColumn(
                         title: "总资产",
-                        value: balanceHidden ? "••••" : LedgerFormat.money(value.totalAssetsCents),
-                        progress: assetRatio,
-                        tint: palette.chartPalette[0]
+                        value: HomePrivacyPresentation.money(value.totalAssetsCents, hidden: balanceHidden),
+                        progress: ratios.assets,
+                        tint: balanceHidden ? Color.secondary : palette.chartPalette[0]
                     )
                     assetSubColumn(
                         title: "总负债",
-                        value: balanceHidden ? "••••" : LedgerFormat.money(value.totalLiabilitiesCents),
-                        progress: liabilityRatio,
-                        tint: palette.chartPalette[1]
+                        value: HomePrivacyPresentation.money(value.totalLiabilitiesCents, hidden: balanceHidden),
+                        progress: ratios.liabilities,
+                        tint: balanceHidden ? Color.secondary : palette.chartPalette[1]
                     )
                 }
 
@@ -188,9 +224,15 @@ final class HomePrivacyStore: ObservableObject {
                                     .font(.subheadline.weight(.medium))
                                     .lineLimit(1)
                                 Spacer()
-                                Text(balanceHidden ? "••••" : LedgerFormat.money(account.balanceCents))
+                                Text(HomePrivacyPresentation.money(account.balanceCents, hidden: balanceHidden))
                                     .font(.system(.subheadline, design: .rounded).weight(.semibold))
                                     .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .layoutPriority(1)
+                                    .privacySensitive()
+                                    .accessibilityLabel("账户余额")
+                                    .accessibilityValue(balanceHidden ? "金额已隐藏" : LedgerFormat.money(account.balanceCents))
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
@@ -209,10 +251,16 @@ final class HomePrivacyStore: ObservableObject {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accent)
                     }
-                    .padding(.top, 2)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            }
+            .transaction { transaction in
+                if balanceHidden {
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
             }
         } else if balances.loading {
             HeroOverviewCard { LedgerLoadingView(title: "正在读取账户余额…") }
@@ -231,9 +279,14 @@ final class HomePrivacyStore: ObservableObject {
                 text: value,
                 font: .system(.subheadline, design: .rounded).weight(.bold),
                 color: .primary,
-                minimumScaleFactor: 0.7
+                minimumScaleFactor: 0.75
             )
+            .lineLimit(1)
+            .layoutPriority(1)
+            .privacySensitive()
             CursorProgressBar(progress: progress, tint: tint, height: 5, showCursor: false)
+                .privacySensitive()
+                .accessibilityHidden(balanceHidden)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -256,19 +309,21 @@ final class HomePrivacyStore: ObservableObject {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(palette.accentSoft, in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(SpringCardButtonStyle(scale: 0.94))
                 }
                 HStack(spacing: 18) {
                     LedgerMetric(
                         title: "本月收入",
-                        value: balanceHidden ? "••••" : LedgerFormat.money(point.incomeCents),
+                        value: HomePrivacyPresentation.money(point.incomeCents, hidden: balanceHidden),
                         tint: balanceHidden ? Color.secondary : palette.incomeTint
                     )
                     .privacySensitive()
                     LedgerMetric(
                         title: "本月支出",
-                        value: balanceHidden ? "••••" : LedgerFormat.money(point.netExpenseCents),
+                        value: HomePrivacyPresentation.money(point.netExpenseCents, hidden: balanceHidden),
                         tint: balanceHidden ? Color.secondary : palette.expenseTint
                     )
                     .privacySensitive()
@@ -276,18 +331,26 @@ final class HomePrivacyStore: ObservableObject {
                 SegmentedRatioBar(
                     segments: [
                         RatioSegment(id: "income", label: "收入",
-                                     value: balanceHidden ? 1 : Double(max(0, point.incomeCents)),
-                                     detail: balanceHidden ? "••••" : LedgerFormat.money(point.incomeCents),
-                                     color: palette.incomeTint),
+                                     value: HomePrivacyPresentation.chartValue(point.incomeCents, hidden: balanceHidden),
+                                     detail: HomePrivacyPresentation.money(point.incomeCents, hidden: balanceHidden),
+                                     color: balanceHidden ? Color.secondary : palette.incomeTint),
                         RatioSegment(id: "expense", label: "支出",
-                                     value: balanceHidden ? 1 : Double(max(0, point.netExpenseCents)),
-                                     detail: balanceHidden ? "••••" : LedgerFormat.money(point.netExpenseCents),
-                                     color: palette.expenseTint)
+                                     value: HomePrivacyPresentation.chartValue(point.netExpenseCents, hidden: balanceHidden),
+                                     detail: HomePrivacyPresentation.money(point.netExpenseCents, hidden: balanceHidden),
+                                     color: balanceHidden ? Color.secondary : palette.expenseTint)
                     ],
                     barHeight: 10,
-                    showLegend: false
+                    showLegend: false,
+                    showPercentBadge: !balanceHidden
                 )
                 .opacity(balanceHidden ? 0.28 : 1)
+                .privacySensitive()
+            }
+            .transaction { transaction in
+                if balanceHidden {
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
             }
         } else if month.loading {
             LedgerCard { LedgerLoadingView(title: "正在读取本月收支…") }
@@ -302,18 +365,18 @@ final class HomePrivacyStore: ObservableObject {
     private func quickGrid(palette: AppThemePalette) -> some View {
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
         return LazyVGrid(columns: columns, spacing: 12) {
-            NavigationLink { BillImageImportView(api: api) } label: {
+            billsEntry {
                 quickTile(
-                    title: "图片识账",
-                    subtitle: "多图批量识别入账",
-                    symbol: "doc.text.viewfinder",
+                    title: "全部账单",
+                    subtitle: "按日查看每笔收支",
+                    symbol: "list.bullet.rectangle",
                     color: palette.chartPalette[0],
                     palette: palette
                 )
             }
             .buttonStyle(SpringCardButtonStyle())
 
-            NavigationLink { PlanView(api: api) } label: {
+            planEntry {
                 quickTile(
                     title: "四用途资金",
                     subtitle: "结转余额与比例分配",
@@ -345,6 +408,23 @@ final class HomePrivacyStore: ObservableObject {
                 )
             }
             .buttonStyle(SpringCardButtonStyle())
+        }
+    }
+
+    /// Standalone previews retain a usable destination; the app always switches the existing root.
+    @ViewBuilder private func billsEntry<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if let onSelectTab {
+            Button { onSelectTab(.bills) } label: { label() }
+        } else {
+            NavigationLink { BillsView(api: api) } label: { label() }
+        }
+    }
+
+    @ViewBuilder private func planEntry<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if let onSelectTab {
+            Button { onSelectTab(.plan) } label: { label() }
+        } else {
+            NavigationLink { PlanView(api: api) } label: { label() }
         }
     }
 
@@ -387,7 +467,7 @@ final class HomePrivacyStore: ObservableObject {
         LedgerCard {
             HStack(alignment: .center) {
                 LedgerSectionHeading(title: "最近账单")
-                NavigationLink { BillsView(api: api) } label: {
+                billsEntry {
                     HStack(spacing: 4) {
                         Text("全部").font(.caption.weight(.semibold))
                         Image(systemName: "chevron.right").font(.caption2.weight(.bold))
@@ -396,8 +476,11 @@ final class HomePrivacyStore: ObservableObject {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(palette.accentSoft, in: Capsule())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(SpringCardButtonStyle(scale: 0.94))
+                .accessibilityLabel("全部账单")
             }
             if let value = recent.value {
                 if value.items.isEmpty {
@@ -407,6 +490,13 @@ final class HomePrivacyStore: ObservableObject {
                         ForEach(value.items) { transaction in
                             Button { selectBill(transaction.id) } label: {
                                 LedgerTransactionRow(transaction: transaction, metadata: value.metadata, hideAmount: balanceHidden)
+                                    .privacySensitive()
+                                    .transaction { transaction in
+                                        if balanceHidden {
+                                            transaction.animation = nil
+                                            transaction.disablesAnimations = true
+                                        }
+                                    }
                             }
                             .buttonStyle(SpringCardButtonStyle(scale: 0.985))
                             if transaction.id != value.items.last?.id {
@@ -432,9 +522,10 @@ final class HomePrivacyStore: ObservableObject {
     }
     private func loadRecent() async {
         await recent.load {
-            let page: LedgerPage<LedgerTransaction> = try await api.request("/transactions?limit=8&offset=0")
-            let metadata = try await LedgerMetadata.load(api: api)
-            return LedgerRecentData(items: page.items, metadata: metadata)
+            async let page: LedgerPage<LedgerTransaction> = api.request("/transactions?limit=8&offset=0")
+            async let metadata = LedgerMetadata.load(api: api)
+            let (loadedPage, loadedMetadata) = try await (page, metadata)
+            return LedgerRecentData(items: loadedPage.items, metadata: loadedMetadata)
         }
     }
 }

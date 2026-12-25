@@ -26,9 +26,11 @@ struct LedgerKeypadTransactionEditor: View {
     let onSave: (_ continueRecording: Bool) -> Void
     let onDismiss: () -> Void
     let onFinishReconciliation: () -> Void
+    let onReviewConflict: () -> Void
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var noteFocused: Bool
     @State private var keypadTapCount = 0
 
@@ -41,16 +43,15 @@ struct LedgerKeypadTransactionEditor: View {
 
     private var amountAccentColor: Color {
         let palette = preset.palette(for: colorScheme)
-        switch store.editorMode {
-        case .expense: return palette.expenseTint
-        case .income, .refund: return palette.incomeTint
-        }
+        let tint = store.editorMode == .expense ? palette.expenseTint : palette.incomeTint
+        return palette.readableTint(tint, on: palette.cardSurface, minimumContrast: 4.5)
     }
 
     private var selectedAccountTitle: String {
         if let account = store.metadata.accounts.first(where: { $0.id == store.draft.accountId }) {
             return account.name
         }
+        if !store.ready && store.conflictSource == nil { return "账户读取中…" }
         if store.draft.accountId.isEmpty { return "选择账户" }
         return editing ? "原账户(停用)" : "重选账户"
     }
@@ -59,21 +60,12 @@ struct LedgerKeypadTransactionEditor: View {
         if let category = categories.first(where: { $0.id == store.draft.categoryId }) {
             return category.name
         }
+        if !store.ready && store.conflictSource == nil { return "分类读取中…" }
         return store.draft.categoryId.isEmpty ? "选择分类" : "原分类(停用)"
     }
 
     private var shortDateLabel: String {
-        let calendar = LedgerBillDates.calendar
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "HH:mm"
-        let clock = formatter.string(from: store.draft.date)
-        if calendar.isDateInToday(store.draft.date) { return "今天 " + clock }
-        if calendar.isDateInYesterday(store.draft.date) { return "昨天 " + clock }
-        formatter.dateFormat = "M月d日 HH:mm"
-        return formatter.string(from: store.draft.date)
+        LedgerBillDates.detailDate(LedgerBillDates.milliseconds(store.draft.date))
     }
 
     private var tagCount: Int {
@@ -87,23 +79,6 @@ struct LedgerKeypadTransactionEditor: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    LedgerEditorStatusBanners(store: store, api: api, onFinish: onFinishReconciliation)
-
-                    if let toast = savedToastMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(palette.incomeTint)
-                            Text(toast)
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(palette.incomeTint.opacity(palette.isDark ? 0.16 : 0.10), in: Capsule())
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
                     if store.editorMode == .refund {
                         LedgerRefundInlineSection(
                             metadata: store.metadata,
@@ -128,7 +103,8 @@ struct LedgerKeypadTransactionEditor: View {
                                 categories: categories,
                                 billKind: store.draft.type,
                                 isRefund: false,
-                                selectedId: $store.draft.categoryId
+                                selectedId: $store.draft.categoryId,
+                                metadataReady: store.ready || store.conflictSource != nil
                             )
                         }
                         .padding(14)
@@ -138,9 +114,7 @@ struct LedgerKeypadTransactionEditor: View {
                                 .strokeBorder(palette.cardBorder, lineWidth: 0.75)
                         )
 
-                        Text(store.draft.type == .income
-                             ? "收入不选单一用途：保存后可在「计划 → 未归类账单」按当前比例拆四份；工资请用「计划 → 新增收入分配」。"
-                             : "不指定资金用途时，可在「计划 → 未归类账单」中补选；工资请用「计划 → 新增收入分配」。")
+                        Text("资金用途为选填；不指定时，可在「计划 → 未归类账单」中补选或按比例拆四份。工资请用「计划 → 新增收入分配」。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 4)
@@ -153,16 +127,17 @@ struct LedgerKeypadTransactionEditor: View {
             .scrollDismissesKeyboard(.interactively)
             .disabled(blocked)
 
-            dockedKeypadDeck(palette: palette)
         }
-        .background(palette.canvas.ignoresSafeArea())
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") { noteFocused = false }
-                    .font(.subheadline.weight(.semibold))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                LedgerEditorStatusBanners(store: store, api: api, onFinish: onFinishReconciliation,
+                                          onReviewConflict: onReviewConflict, savedToastMessage: savedToastMessage)
+                dockedKeypadDeck(palette: palette)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
+        .tint(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+        .animation(AppMotion.resolveMotion(AppMotion.snappy, reduceMotion: reduceMotion), value: noteFocused)
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: keypadTapCount)
     }
 
@@ -174,7 +149,7 @@ struct LedgerKeypadTransactionEditor: View {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(.secondary)
             .disabled(store.saving)
-            .frame(minWidth: 48, minHeight: 40, alignment: .leading)
+            .frame(minWidth: 48, minHeight: 44, alignment: .leading)
 
             Spacer(minLength: 4)
 
@@ -192,12 +167,13 @@ struct LedgerKeypadTransactionEditor: View {
             Button(action: onToggleStyle) {
                 Image(systemName: "rectangle.grid.1x2")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 36, height: 36)
+                    .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
+                    .frame(width: 44, height: 44)
                     .background(palette.accentSoft, in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换为卡片表单模式")
+            .disabled(store.saving)
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -212,87 +188,100 @@ struct LedgerKeypadTransactionEditor: View {
             topTrailingRadius: 24,
             style: .continuous
         )
-        return VStack(spacing: 10) {
-            // Compact note field + large monospaced amount display
-            HStack(alignment: .center, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "pencil.line")
-                        .font(.caption.weight(.semibold))
+        return VStack(spacing: 8) {
+            // An independent full-width expression row keeps the newest typed digits visible.
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("¥")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(amountAccentColor)
+                Text(store.draft.amount.isEmpty ? "0.00" : store.draft.amount)
+                    .font(.system(size: noteFocused ? 24 : 28, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(store.draft.amount.isEmpty ? Color.secondary : amountAccentColor)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityLabel("当前金额 \(store.draft.amount.isEmpty ? "0" : store.draft.amount) 元")
+                Button { applyKey(.clear) } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
                         .foregroundStyle(.secondary)
-                    TextField("写点备注…", text: $store.draft.note)
-                        .font(.subheadline)
-                        .focused($noteFocused)
-                        .submitLabel(.done)
-                        .onSubmit { noteFocused = false }
-                    if noteFocused {
-                        Button("完成") { noteFocused = false }
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(palette.onAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(palette.accent, in: Capsule())
-                            .buttonStyle(.plain)
-                    }
+                        .frame(width: 44, height: 44)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
-                .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .frame(maxWidth: .infinity)
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text("¥")
-                            .font(.headline.weight(.bold))
-                            .foregroundStyle(amountAccentColor)
-                        Text(store.draft.amount.isEmpty ? "0.00" : store.draft.amount)
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(store.draft.amount.isEmpty ? Color.secondary.opacity(0.45) : amountAccentColor)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.45)
-                    }
-                    if let total = LedgerAmountExpression.totalText(store.draft.amount) {
-                        Text("= " + total)
-                            .font(.caption2.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(minWidth: 112, alignment: .trailing)
-                .contentShape(Rectangle())
-                .onTapGesture { noteFocused = false }
-                .accessibilityLabel("当前金额 \(store.draft.amount.isEmpty ? "0" : store.draft.amount) 元")
+                .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
+                .disabled(store.draft.amount.isEmpty)
+                .accessibilityLabel("清空金额")
+                .accessibilityIdentifier("ledger.editor.clearAmount")
+            }
+            if !noteFocused, store.error == nil, let total = LedgerAmountExpression.totalText(store.draft.amount) {
+                Text("= " + total)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
-            // Refund quick amount pills (上次 / 剩余 / 全额 / 1/2 / 1/3 / 1/4)
-            if store.editorMode == .refund && !quickAmountOptions.isEmpty {
-                LedgerRefundQuickAmountBar(
-                    options: quickAmountOptions,
-                    currentAmountText: store.draft.amount
-                ) { option in
-                    noteFocused = false
-                    store.draft.amount = LedgerTransactionDraft.amountText(option.cents)
-                }
+            HStack(spacing: 6) {
+                Image(systemName: "pencil.line")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("写点备注…", text: $store.draft.note)
+                    .font(.subheadline)
+                    .focused($noteFocused)
+                    .submitLabel(.done)
+                    .onSubmit { noteFocused = false }
             }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            // Horizontal metadata pills
-            metadataPillStrip(palette: palette)
-
-            // 4×4 built-in calculator keypad (steps aside cleanly when typing a note)
-            if !noteFocused {
-                calculatorGrid(palette: palette)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            if noteFocused {
+                // Keep save/next-entry above the system keyboard, not hidden with the keypad.
+                // This is the single visible Done affordance; no duplicate keyboard toolbar.
+                HStack(spacing: 8) {
+                    Button("完成") { noteFocused = false }
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .buttonStyle(.jizhangSecondaryCompact)
+                        .accessibilityLabel("完成备注，收起键盘")
+                    if !editing {
+                        secondaryActionKey("再记一笔", palette: palette) {
+                            noteFocused = false
+                            onSave(true)
+                        }
+                    }
+                    saveKey(palette: palette)
+                }
+                .transition(.opacity)
+            } else {
+                if store.editorMode == .refund && !quickAmountOptions.isEmpty && store.error == nil {
+                    LedgerRefundQuickAmountBar(options: quickAmountOptions, currentAmountText: store.draft.amount) { option in
+                        store.setAmount(cents: option.cents)
+                    }
+                }
+                if store.ready && !store.awaitingReconciliation {
+                    metadataPillStrip(palette: palette)
+                    calculatorGrid(palette: palette)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
-        .background(palette.cardSurface, in: deckShape)
-        .overlay(
-            deckShape.strokeBorder(palette.cardBorder, lineWidth: 0.75)
-        )
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .background {
+            // Extend only the background into the home-indicator region, not the controls.
+            // No all-edge outline: a bottom stroke made the safe-area gap more conspicuous.
+            palette.cardSurface
+                .clipShape(deckShape)
+                .ignoresSafeArea(.container, edges: .bottom)
+        }
         .shadow(color: .black.opacity(palette.isDark ? 0.34 : 0.08), radius: 18, y: -4)
         .disabled(blocked)
+        .accessibilityIdentifier("ledger.editor.keypadDock")
     }
 
     private func metadataPillStrip(palette: AppThemePalette) -> some View {
@@ -301,7 +290,7 @@ struct LedgerKeypadTransactionEditor: View {
                 Menu {
                     ForEach(store.metadata.accounts) { account in
                         Button {
-                            store.draft.accountId = account.id
+                            store.selectAccount(account.id)
                         } label: {
                             if store.draft.accountId == account.id {
                                 Label(account.name, systemImage: "checkmark")
@@ -324,7 +313,7 @@ struct LedgerKeypadTransactionEditor: View {
                 }
                 .buttonStyle(.plain)
 
-                if !store.draft.isRefund && (store.draft.type == .expense || store.draft.purpose != nil) {
+                if !store.draft.isRefund {
                     Menu {
                         Button("不指定") { store.draft.purpose = nil }
                         ForEach(LedgerPurpose.allCases) { purpose in
@@ -382,6 +371,7 @@ struct LedgerKeypadTransactionEditor: View {
                 }
             }
         }
+        .frame(height: 44)
     }
 
     private func metadataPill(
@@ -397,9 +387,9 @@ struct LedgerKeypadTransactionEditor: View {
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
         }
-        .foregroundStyle(highlighted ? palette.accent : .primary)
+        .foregroundStyle(highlighted ? palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5) : .primary)
         .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .frame(minHeight: 44)
         .background(
             highlighted ? palette.accentSoft : palette.elevatedRow,
             in: Capsule()
@@ -429,23 +419,16 @@ struct LedgerKeypadTransactionEditor: View {
             }
             HStack(spacing: 8) {
                 textKey(".", label: "小数点", palette: palette) {
-                    keypadTapCount &+= 1
-                    store.applyKeypad(.decimal)
+                    applyKey(.decimal)
                 }
                 digitKey(0, palette: palette)
                 if editing {
                     secondaryActionKey("清空", palette: palette) {
-                        keypadTapCount &+= 1
-                        store.applyKeypad(.clear)
+                        applyKey(.clear)
                     }
                 } else {
                     secondaryActionKey("再记一笔", palette: palette) {
-                        keypadTapCount &+= 1
-                        if needsEval {
-                            store.commitAmountExpression()
-                        } else {
-                            onSave(true)
-                        }
+                        onSave(true)
                     }
                 }
                 primaryCommitKey(needsEval: needsEval, palette: palette)
@@ -455,8 +438,7 @@ struct LedgerKeypadTransactionEditor: View {
 
     private func digitKey(_ number: Int, palette: AppThemePalette) -> some View {
         textKey(String(number), label: String(number), palette: palette) {
-            keypadTapCount &+= 1
-            store.applyKeypad(.digit(number))
+            applyKey(.digit(number))
         }
     }
 
@@ -470,10 +452,10 @@ struct LedgerKeypadTransactionEditor: View {
             Text(title)
                 .font(.system(.title3, design: .rounded).weight(.semibold))
                 .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.95))
+        .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
         .accessibilityLabel(label)
     }
 
@@ -484,39 +466,30 @@ struct LedgerKeypadTransactionEditor: View {
         palette: AppThemePalette
     ) -> some View {
         Button {
-            keypadTapCount &+= 1
-            store.applyKeypad(key)
+            applyKey(key)
         } label: {
             Text(title)
                 .font(.system(.title3, design: .rounded).weight(.bold))
-                .foregroundStyle(palette.accent)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.95))
+        .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
         .accessibilityLabel(label)
     }
 
     private func backspaceKey(palette: AppThemePalette) -> some View {
         Button {
-            keypadTapCount &+= 1
-            store.applyKeypad(.backspace)
+            applyKey(.backspace)
         } label: {
             Image(systemName: "delete.left.fill")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.95))
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                keypadTapCount &+= 1
-                store.applyKeypad(.clear)
-            }
-        )
+        .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
         .accessibilityLabel("退格")
-        .accessibilityHint("长按清空金额")
     }
 
     private func secondaryActionKey(
@@ -530,17 +503,16 @@ struct LedgerKeypadTransactionEditor: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.95))
+        .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
     }
 
     private func primaryCommitKey(needsEval: Bool, palette: AppThemePalette) -> some View {
         Button {
-            keypadTapCount &+= 1
             if needsEval {
-                store.commitAmountExpression()
+                if store.commitAmountExpression() { keypadTapCount &+= 1 }
             } else {
                 onSave(false)
             }
@@ -556,10 +528,36 @@ struct LedgerKeypadTransactionEditor: View {
                         .minimumScaleFactor(0.8)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 48)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .background(palette.pillActiveBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.95))
+        .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
         .disabled(blocked)
     }
+
+    private func saveKey(palette: AppThemePalette) -> some View {
+        Button {
+            noteFocused = false
+            onSave(false)
+        } label: {
+            HStack(spacing: 6) {
+                if store.saving { ProgressView().tint(palette.pillActiveForeground) }
+                Text(editing ? "保存修改" : "保存")
+                    .font(.subheadline.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(palette.pillActiveForeground)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(palette.pillActiveBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
+        .disabled(blocked)
+        .accessibilityIdentifier("ledger.editor.save")
+    }
+
+    private func applyKey(_ key: LedgerKeypadKey) {
+        if store.applyKeypad(key) { keypadTapCount &+= 1 }
+    }
+
 }

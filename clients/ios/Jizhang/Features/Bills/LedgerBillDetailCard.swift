@@ -6,7 +6,7 @@ import SwiftUI
     @ObservedObject var api: APIClient
     let transactionID: String
     let metadata: LedgerMetadata
-    /// 关闭回调。为 `nil` 时不显示 ✕ 并禁用下滑关闭（由宿主容器自行关闭）。
+    /// 关闭回调。为 `nil` 时不显示 ✕；原生宿主容器独占关闭/下滑手势。
     var onClose: (() -> Void)? = nil
     /// AI 复核等只读场景复用同一张卡片，但不暴露任何账本写操作。
     var readOnly = false
@@ -26,7 +26,6 @@ import SwiftUI
     @State private var allocating = false
     @State private var deleting = false
     @State private var deleteError: String?
-    @State private var dragOffset: CGFloat = 0
 
     private var currentID: String { trail.last ?? transactionID }
 
@@ -65,7 +64,6 @@ import SwiftUI
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
             .strokeBorder(palette.cardBorder, lineWidth: 0.75))
         .shadow(color: .black.opacity(palette.isDark ? 0.38 : 0.16), radius: 26, y: 12)
-        .offset(y: dragOffset)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityIdentifier("bill-detail-card")
@@ -149,24 +147,6 @@ import SwiftUI
         .padding(.top, 6)
         .padding(.bottom, 6)
         .contentShape(Rectangle())
-        .gesture(dismissDrag)
-    }
-
-    /// 下滑关闭只挂在标题栏上，避免与卡片内滚动内容抢手势。
-    ///
-    /// 手势总是存在、由闭包内部判断是否响应：SwiftUI 没有 `@GestureBuilder`，条件手势
-    /// 只能靠 `some Gesture` 的 `@ViewBuilder` 写，那会直接编译失败。宿主 sheet 场景
-    /// `onClose == nil`，此时拖动不产生位移也不触发关闭。
-    private var dismissDrag: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard onClose != nil else { return }
-                dragOffset = max(0, value.translation.height)
-            }
-            .onEnded { value in
-                if onClose != nil, value.translation.height > 90 { onClose?() }
-                withAnimation(.easeOut(duration: 0.18)) { dragOffset = 0 }
-            }
     }
 
     // MARK: - Hero
@@ -194,8 +174,11 @@ import SwiftUI
                 text: value.sign + LedgerFormat.money(value.amountCents),
                 font: .system(.largeTitle, design: .rounded).weight(.bold),
                 color: tint,
-                minimumScaleFactor: 0.5
+                minimumScaleFactor: 0.75
             )
+            .lineLimit(1)
+            .layoutPriority(1)
+            .privacySensitive()
             .accessibilityLabel((income ? "收入 " : "支出 ") + LedgerFormat.money(value.amountCents))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -214,7 +197,7 @@ import SwiftUI
 
     private func attributes(_ value: LedgerTransaction) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            LedgerBillDetailRow(label: "时间", value: Self.detailDate(value.date))
+            LedgerBillDetailRow(label: "时间", value: LedgerBillDates.detailDate(value.date))
             LedgerBillDetailRow(label: "账户", value: metadata.accountName(value.accountId))
             if !value.note.isEmpty {
                 LedgerBillDetailRow(label: "备注", value: value.note)
@@ -234,7 +217,8 @@ import SwiftUI
             } else if value.type == .expense {
                 LedgerBillDetailRow(label: "资金用途", value: "跟随分类规则")
             }
-            LedgerBillDetailRow(label: "状态", value: Self.statusTitle(value), valueColor: Self.amountColor(value))
+            LedgerBillDetailRow(label: "状态", value: Self.statusTitle(value),
+                                valueColor: value.type == .income ? preset.palette(for: colorScheme).incomeTint : preset.palette(for: colorScheme).expenseTint)
             if !value.tags.isEmpty {
                 LedgerBillDetailRow(label: "标签", value: value.tags.map { "#" + $0 }.joined(separator: " · "))
             }
@@ -248,7 +232,7 @@ import SwiftUI
             if let details = value.refundDetails, !details.isEmpty {
                 linkedGroup(title: "退款明细", items: details.map {
                     LedgerBillLinkedItem(id: $0.id,
-                                         label: LedgerFormat.date($0.date),
+                                         label: LedgerFormat.date($0.date, time: true),
                                          detail: "+" + LedgerFormat.money($0.amountCents))
                 })
             }
@@ -272,7 +256,7 @@ import SwiftUI
                         Spacer(minLength: 8)
                         if let detail = item.detail {
                             Text(detail).font(.subheadline.weight(.medium)).monospacedDigit()
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(preset.palette(for: colorScheme).incomeTint)
                         }
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                     }
@@ -290,15 +274,13 @@ import SwiftUI
     private func actionArea(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
         VStack(spacing: 6) {
             JizhangGlassGroup(spacing: 8) {
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(spacing: 8) { actionButtons(value, palette: palette) }
-                } else {
-                    HStack(spacing: 8) { actionButtons(value, palette: palette) }
+                LedgerBillActionLayout(forceVertical: dynamicTypeSize.isAccessibilitySize) {
+                    actionButtons(value, palette: palette)
                 }
             }
             if let deleteError {
                 Text(deleteError)
-                    .font(.footnote).foregroundStyle(Self.deleteTint)
+                    .font(.footnote).foregroundStyle(palette.warningTint)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 2)
@@ -355,7 +337,7 @@ import SwiftUI
     private func errorState(_ message: String) -> some View {
         VStack(spacing: 10) {
             Text(message)
-                .font(.footnote).foregroundStyle(Self.deleteTint)
+                .font(.footnote).foregroundStyle(preset.palette(for: colorScheme).warningTint)
                 .multilineTextAlignment(.center)
             Button("重试") { Task { await load() } }
                 .font(.subheadline.weight(.semibold))
@@ -410,37 +392,85 @@ import SwiftUI
     }
 
     // MARK: - 展示规则
-    private static let expenseTint = Color(red: 0.87, green: 0.29, blue: 0.22)
-    private static let deleteTint = Color(red: 0.87, green: 0.29, blue: 0.22)
-
-    private static func amountColor(_ value: LedgerTransaction) -> Color {
-        value.type == .income ? AppTheme.accent : Self.expenseTint
-    }
-
     private static func statusTitle(_ value: LedgerTransaction) -> String {
         if value.isRefund { return "已退款" }
         return value.type == .income ? "已收入" : "已支出"
     }
 
-    /// 「今天 HH:mm」「昨天 HH:mm」「M月d日 HH:mm」「yyyy年M月d日」，与安卓详情一致。
-    private static func detailDate(_ milliseconds: Int64) -> String {
-        let calendar = LedgerBillDates.calendar
-        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "HH:mm"
-        let clock = formatter.string(from: date)
-        if calendar.isDateInToday(date) { return "今天 " + clock }
-        if calendar.isDateInYesterday(date) { return "昨天 " + clock }
-        let now = calendar.dateComponents([.year], from: Date()).year
-        if calendar.dateComponents([.year], from: date).year == now {
-            formatter.dateFormat = "M月d日 HH:mm"
-            return formatter.string(from: date)
+}
+
+/// Fits action labels at their natural font size before assigning button widths. Three equal
+/// columns at 375pt are too narrow for "按比例拆四份"; wrap whole actions instead of shrinking text.
+struct LedgerBillActionLayout: Layout {
+    var forceVertical = false
+    var spacing: CGFloat = 8
+
+    typealias Cache = Void
+
+    func makeCache(subviews: Subviews) {}
+
+    static func rowIndices(idealWidths: [CGFloat], availableWidth: CGFloat, spacing: CGFloat = 8,
+                           forceVertical: Bool = false) -> [[Int]] {
+        guard !idealWidths.isEmpty else { return [] }
+        if forceVertical { return idealWidths.indices.map { [$0] } }
+        let width = availableWidth.isFinite ? max(0, availableWidth) : 0
+        var rows: [[Int]] = []
+        var row: [Int] = []
+        var used: CGFloat = 0
+        for index in idealWidths.indices {
+            let ideal = Self.finiteIdealWidth(idealWidths[index])
+            let next = used + (row.isEmpty ? 0 : spacing) + ideal
+            if !row.isEmpty, next > width {
+                rows.append(row)
+                row = []
+                used = 0
+            }
+            used += (row.isEmpty ? 0 : spacing) + ideal
+            row.append(index)
         }
-        formatter.dateFormat = "yyyy年M月d日"
-        return formatter.string(from: date)
+        if !row.isEmpty { rows.append(row) }
+        return rows
+    }
+
+    private static func finiteIdealWidth(_ width: CGFloat) -> CGFloat {
+        width.isFinite ? max(44, width) : 44
+    }
+
+    private func measuredRows(width: CGFloat, subviews: Subviews) -> [(indices: [Int], widths: [CGFloat], height: CGFloat)] {
+        let idealWidths = subviews.map { Self.finiteIdealWidth($0.sizeThatFits(.unspecified).width) }
+        return Self.rowIndices(idealWidths: idealWidths, availableWidth: width, spacing: spacing,
+                               forceVertical: forceVertical).map { indices in
+            let usable = max(0, width - spacing * CGFloat(max(0, indices.count - 1)))
+            let idealTotal = indices.reduce(CGFloat.zero) { $0 + idealWidths[$1] }
+            let extra = max(0, usable - idealTotal) / CGFloat(indices.count)
+            let widths = indices.map { min(usable, idealWidths[$0] + extra) }
+            let height = zip(indices, widths).map { index, proposedWidth in
+                subviews[index].sizeThatFits(ProposedViewSize(width: proposedWidth, height: nil)).height
+            }.max() ?? 44
+            return (indices, widths, max(44, height))
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        let ideal = subviews.reduce(CGFloat.zero) { $0 + Self.finiteIdealWidth($1.sizeThatFits(.unspecified).width) }
+            + spacing * CGFloat(max(0, subviews.count - 1))
+        let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal
+        let rows = measuredRows(width: width, subviews: subviews)
+        return CGSize(width: width, height: rows.reduce(0) { $0 + $1.height }
+            + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        var y = bounds.minY
+        for row in measuredRows(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for (index, width) in zip(row.indices, row.widths) {
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                                      proposal: ProposedViewSize(width: width, height: row.height))
+                x += width + spacing
+            }
+            y += row.height + spacing
+        }
     }
 }
 
@@ -493,7 +523,7 @@ private struct LedgerBillCardEdit: Identifiable {
     var id: String { transaction.id + (refund ? ":refund" : ":edit") }
 }
 
-/// Full-screen dimming layer inside the native modal; only the centred card is scrollable.
+/// Centred content and transparent tap target. The native cover owns the stationary dimming layer.
 @MainActor struct LedgerBillDetailOverlay: View {
     let api: APIClient
     let transactionID: String
@@ -504,7 +534,7 @@ private struct LedgerBillCardEdit: Identifiable {
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                Color.black.opacity(0.35)
+                Color.clear
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { onDismiss() }

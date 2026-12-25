@@ -11,6 +11,10 @@ struct AssistantSubmission: Equatable {
         "input": input, "clientCapabilities": .array([.string("workspace-v1")])]) }
 }
 
+enum AssistantTimelinePresentation: Equatable {
+    case loading, loadError(String), welcome, messages
+}
+
 struct AssistantThread {
     var history: [AssistantMessage] = []
     var generation: AssistantGenerationState?
@@ -21,6 +25,7 @@ struct AssistantThread {
     var stopping = false
     var loading = false
     var loaded = false
+    var loadError: String?
     var reconnectNeeded = false
     var notice: String?
     var readTicket = UUID()
@@ -39,7 +44,14 @@ struct AssistantThread {
 
     var messages: [AssistantMessage] { generation?.merged(with: history) ?? history.filter(\.isVisible) }
     var isGenerating: Bool { generation.map { !$0.status.isTerminal } ?? false }
-    var composerLocked: Bool { loading || sending || stopping || isGenerating || pendingSubmission != nil || pendingFileSubmission != nil || pendingImageSubmission != nil || backgroundImageID != nil || actingID != nil }
+    var composerLocked: Bool { (loadError != nil && messages.isEmpty) || loading || sending || stopping || isGenerating || pendingSubmission != nil || pendingFileSubmission != nil || pendingImageSubmission != nil || backgroundImageID != nil || actingID != nil }
+    var timelinePresentation: AssistantTimelinePresentation {
+        if loading && !loaded { return .loading }
+        if messages.isEmpty, let loadError { return .loadError(loadError) }
+        if messages.isEmpty && loaded && !loading && notice == nil && !isGenerating { return .welcome }
+        if !loaded && messages.isEmpty { return .loading }
+        return .messages
+    }
     var statusLabel: String? {
         if sending { return pendingImageSubmission != nil ? (imagePhase?.title ?? "正在上传图片") : "正在发送" }
         if pendingImageSubmission != nil || backgroundImageID != nil { return "图片上传结果待核对" }
@@ -86,6 +98,7 @@ final class AssistantStore: ObservableObject {
     /// cards then fall back to generic labels rather than inventing a name.
     @Published private(set) var ledgerMetadata: LedgerMetadata?
     private var ledgerMetadataLoading = false
+    private var ledgerMetadataRefreshPending = false
     private var billFiles: [String: AssistantBillFile] = [:]
     private var listTicket = UUID()
     private var selectionTicket = UUID()
@@ -154,17 +167,25 @@ final class AssistantStore: ObservableObject {
 
     /// Names for tool-result cards. Fetched once per assistant store; a failure
     /// leaves cards usable with generic labels and never blocks the conversation.
-    func loadLedgerMetadataIfNeeded() async {
-        guard ledgerMetadata == nil, !ledgerMetadataLoading else { return }
+    func loadLedgerMetadataIfNeeded(refresh: Bool = false) async {
+        if ledgerMetadataLoading {
+            // A ledgerRevision during a read still needs a subsequent authoritative name read.
+            if refresh { ledgerMetadataRefreshPending = true }
+            return
+        }
+        guard refresh || ledgerMetadataRefreshPending || ledgerMetadata == nil else { return }
         ledgerMetadataLoading = true
         defer { ledgerMetadataLoading = false }
-        do {
-            let value = try await LedgerMetadata.load(api: api)
-            guard !Task.isCancelled else { return }
-            ledgerMetadata = value
-        } catch {
-            // A later card appearance retries; no error banner for read-only naming.
-        }
+        repeat {
+            ledgerMetadataRefreshPending = false
+            do {
+                let value = try await LedgerMetadata.load(api: api)
+                guard !Task.isCancelled else { return }
+                if !ledgerMetadataRefreshPending { ledgerMetadata = value }
+            } catch {
+                // A later card appearance retries; no error banner for read-only naming.
+            }
+        } while ledgerMetadataRefreshPending && !Task.isCancelled
     }
 
     func createConversation() async -> AssistantConversation? {
@@ -226,7 +247,7 @@ final class AssistantStore: ObservableObject {
         selectionTicket = selection
         let read = UUID()
         update(id) {
-            $0.loading = true
+            $0.loading = true; $0.loadError = nil
             if $0.pendingSubmission == nil && $0.pendingFileSubmission == nil && $0.pendingImageSubmission == nil && $0.retryableImageSubmission == nil { $0.notice = nil }
             $0.readTicket = read; $0.reconnectNeeded = false
         }
@@ -249,7 +270,7 @@ final class AssistantStore: ObservableObject {
             await refreshWorkspaceState(in: id)
         } catch {
             guard !Task.isCancelled, accepts(id, selection), threads[id]?.readTicket == read else { return }
-            update(id) { $0.notice = error.localizedDescription; $0.reconnectNeeded = $0.isGenerating }
+            update(id) { $0.loadError = error.localizedDescription; $0.notice = error.localizedDescription; $0.reconnectNeeded = $0.isGenerating }
         }
     }
 
@@ -266,7 +287,7 @@ final class AssistantStore: ObservableObject {
         let current = thread(id)
         let text = current.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !current.composerLocked, !text.isEmpty else { return }
-        guard text.utf16.count <= 2_000 else { update(id) { $0.notice = "每条消息最多 2,000 字，请分段发送。" }; return }
+        guard current.draft.utf16.count <= AssistantComposerPolicy.maximumLength else { update(id) { $0.notice = "每条消息最多 2,000 字，请分段发送。" }; return }
         let input: JSONValue = .object(["type": .string("text"), "text": .string(text)])
         await submit(AssistantSubmission(requestID: current.draftRequestID, input: input, draftText: current.draft), in: id)
     }
@@ -346,7 +367,7 @@ final class AssistantStore: ObservableObject {
             }
         } catch {
             guard threads[id]?.pendingSubmission?.requestID == submission.requestID else { return }
-            if let apiError = error as? APIError, (400..<500).contains(apiError.status), apiError.status != 408 {
+            if let apiError = error as? APIError, apiError.isDefinitiveWriteRejection {
                 // A rejected choice/request did not create a turn. Keeping it as an uncertain
                 // submission would lock the composer into retrying the same stale choice forever.
                 update(id) { $0.pendingSubmission = nil; $0.sending = false }
@@ -518,17 +539,18 @@ final class AssistantStore: ObservableObject {
     }
 
     func reviseDraft(_ card: JSONValue, in id: String, arguments: JSONValue) async -> Bool {
-        guard let actionID = card["actionId"].stringValue, canAct(on: card, in: id) else { return false }
+        guard let actionID = card["actionId"].stringValue, canRevise(on: card, in: id) else { return false }
         let key = "revise:" + actionID
         return await workspaceMutation(key: key, in: id, path: "/actions/" + AssistantPath.segment(actionID) + "/revise",
             fields: ["arguments": arguments])
     }
 
     func prepareOrganization(in id: String, messageID: String, runID: String?, selected: Set<String>, onPrepared: (() -> Void)? = nil) async -> Bool {
-        guard visibleConversationID == id, !thread(id).composerLocked, !selected.isEmpty, selected.count <= 100 else { return false }
         let key = "organization:" + messageID
+        let chosen = workspacePendingBodies[key]?["actionIds"].arrayValue.map { Set($0.compactMap(\.stringValue)) } ?? selected
+        guard visibleConversationID == id, !thread(id).composerLocked, !chosen.isEmpty, chosen.count <= 100 else { return false }
         var fields: [String: JSONValue] = ["kind": .string(runID == nil ? "structural" : "spending"),
-            "actionIds": .array(selected.sorted().map(JSONValue.string))]
+            "actionIds": .array(chosen.sorted().map(JSONValue.string))]
         if let runID { fields["runId"] = .string(runID) } else { fields["previewMessageId"] = .string(messageID) }
         let prepared = await workspaceMutation(key: key, in: id, path: "/organization/prepare", fields: fields)
         if prepared { onPrepared?() }
@@ -552,7 +574,7 @@ final class AssistantStore: ObservableObject {
             update(id) { $0.actionNotice = "新草案已准备好。请核对修改内容，再确认执行。" }
             return true
         } catch {
-            if let failure = error as? APIError, (400..<500).contains(failure.status), failure.status != 408 { workspacePendingBodies.removeValue(forKey: key) }
+            if let failure = error as? APIError, failure.isDefinitiveWriteRejection { workspacePendingBodies.removeValue(forKey: key) }
             update(id) { $0.actionNotice = workspacePendingBodies[key] == nil ? error.localizedDescription : "草案结果待核对。再次操作会重试相同请求；请先刷新查看已有内容。" }
             return false
         }
@@ -634,14 +656,27 @@ final class AssistantStore: ObservableObject {
         nativeCompletionRetries.values.contains { $0.conversationID == conversationID && $0.sourceMessageID == messageID }
     }
 
-    func canAct(on card: JSONValue, in id: String, confirm: Bool = true) -> Bool {
+    private func pendingActionID(on card: JSONValue, in id: String) -> String? {
         let state = thread(id)
         guard visibleConversationID == id, !state.composerLocked, state.loaded,
               let actionID = card["actionId"].stringValue, !actionID.isEmpty,
               card["version"].intValue == 1, card["writes"].boolValue == true,
               card["status"].stringValue == "pending",
               !((card["fingerprint"].stringValue ?? "").isEmpty),
-              state.messages.contains(where: { $0.content.card == card }) else { return false }
+              state.messages.contains(where: { $0.content.card == card }) else { return nil }
+        return actionID
+    }
+
+    func canRevise(on card: JSONValue, in id: String) -> Bool {
+        guard card["toolName"].stringValue != "platform-import.prepare", thread(id).uncertainActionID == nil,
+              let actionID = pendingActionID(on: card, in: id) else { return false }
+        return !workspaceBusy.contains("revise:" + actionID)
+    }
+
+    func canAct(on card: JSONValue, in id: String, confirm: Bool = true) -> Bool {
+        guard let actionID = pendingActionID(on: card, in: id), workspacePendingBodies["revise:" + actionID] == nil,
+              !confirm || !AssistantDraftEditing.requiresCompletion(card) else { return false }
+        let state = thread(id)
         return state.uncertainActionID == nil || (state.uncertainActionID == actionID && state.uncertainActionConfirm == confirm)
     }
 
@@ -671,7 +706,7 @@ final class AssistantStore: ObservableObject {
             if response.action.status == "confirmed" { await continueConfirmed(card, in: id) }
         } catch {
             guard threads[id]?.actingID == actionID else { return }
-            if let apiError = error as? APIError, (400..<500).contains(apiError.status), apiError.status != 408 {
+            if let apiError = error as? APIError, apiError.isDefinitiveWriteRejection {
                 confirmationBodies.removeValue(forKey: actionID)
                 update(id) {
                     $0.uncertainActionID = nil
@@ -705,9 +740,9 @@ final class AssistantStore: ObservableObject {
 
     func sendFile(_ file: AssistantBillFile, in id: String) async {
         guard !thread(id).composerLocked else { return }
-        billFiles[file.digest] = file
         let text = thread(id).draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf16.count <= 2_000 else { update(id) { $0.notice = "消息不能超过 2,000 个字符。" }; return }
+        guard thread(id).draft.utf16.count <= AssistantComposerPolicy.maximumLength else { update(id) { $0.notice = "消息不能超过 2,000 个文本单位。" }; return }
+        billFiles[file.digest] = file
         let submission = AssistantFileSubmission(file: file, text: text.isEmpty ? "请预览这份账单，等我选择并确认后再导入。" : text)
         update(id) { $0.pendingFileSubmission = submission }
         await retryFile(in: id)
@@ -721,7 +756,7 @@ final class AssistantStore: ObservableObject {
     func sendImage(_ image: AssistantImageFile, in id: String) async {
         guard !thread(id).composerLocked else { return }
         let text = thread(id).draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf16.count <= 2_000 else { update(id) { $0.notice = "消息不能超过 2,000 个字符。" }; return }
+        guard thread(id).draft.utf16.count <= AssistantComposerPolicy.maximumLength else { update(id) { $0.notice = "消息不能超过 2,000 个文本单位。" }; return }
         let submission = AssistantImageSubmission(file: image, text: text.isEmpty ? "请识别这张账单图片，先给我核对草案，确认后再记账。" : text)
         if let imageUploads {
             imageUploads.cancel(conversationID: id, api: api)
@@ -736,7 +771,7 @@ final class AssistantStore: ObservableObject {
         let submission: AssistantImageSubmission
         if let retryable = state.retryableImageSubmission {
             let editedText = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard editedText.utf16.count <= 2_000 else { update(id) { $0.notice = "消息不能超过 2,000 个字符。" }; return }
+            guard state.draft.utf16.count <= AssistantComposerPolicy.maximumLength else { update(id) { $0.notice = "消息不能超过 2,000 个文本单位。" }; return }
             submission = AssistantImageSubmission(file: retryable.file, text: editedText.isEmpty ? retryable.text : editedText)
             update(id) { $0.retryableImageSubmission = nil; $0.pendingImageSubmission = submission }
         } else if let pending = state.pendingImageSubmission {
@@ -804,7 +839,7 @@ final class AssistantStore: ObservableObject {
     private func applyImageFailure(_ error: Error, in id: String) {
         update(id) {
             $0.sending = false; $0.imagePhase = nil; $0.imagePercent = nil
-            if let error = error as? APIError, (400..<500).contains(error.status), error.status != 408 {
+            if let error = error as? APIError, error.isDefinitiveWriteRejection {
                 $0.pendingImageSubmission = nil; $0.retryableImageSubmission = nil; $0.backgroundImageID = nil
                 $0.notice = error.code == "AI_IMAGE_UNSUPPORTED" ? "当前 AI 配置不支持图片识别，请切换支持图片的模型后重新选择图片。" : error.localizedDescription
             } else {
@@ -891,7 +926,7 @@ final class AssistantStore: ObservableObject {
             }
         } catch {
             guard (image ? threads[id]?.pendingImageSubmission?.requestID : threads[id]?.pendingFileSubmission?.requestID) == requestID else { return }
-            if let apiError = error as? APIError, (400..<500).contains(apiError.status), apiError.status != 408 {
+            if let apiError = error as? APIError, apiError.isDefinitiveWriteRejection {
                 update(id) {
                     if image {
                         $0.pendingImageSubmission = nil
@@ -946,8 +981,19 @@ final class AssistantStore: ObservableObject {
     private func applyHistory(_ messages: [AssistantMessage], in id: String) {
         let uncertainID = thread(id).uncertainActionID
         let resolved = messages.compactMap(\.content.card).first { uncertainID != nil && $0["actionId"].stringValue == uncertainID && $0["status"].stringValue != "pending" }
+        var revisionResolved = false
+        for card in messages.compactMap(\.content.card) {
+            guard let actionID = card["actionId"].stringValue, let status = card["status"].stringValue,
+                  ["cancelled", "expired", "confirmed"].contains(status) else { continue }
+            let key = "revise:" + actionID
+            if workspacePendingBodies[key] != nil, !workspaceBusy.contains(key) {
+                workspacePendingBodies.removeValue(forKey: key)
+                revisionResolved = true
+            }
+        }
         update(id) {
             $0.history = messages; $0.loaded = true
+            if revisionResolved { $0.actionNotice = "原草案已关闭，请核对对话中的最新记录。" }
             if let resolved {
                 $0.uncertainActionID = nil
                 $0.uncertainActionConfirm = nil

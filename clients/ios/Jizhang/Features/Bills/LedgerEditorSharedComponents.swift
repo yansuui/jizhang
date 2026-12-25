@@ -1,95 +1,137 @@
 import SwiftUI
 
-/// Shared status banners (loading, error, pending reconciliation, conflict source) rendered
-/// identically at the top of both Mode A (Keypad) and Mode B (Card Form).
+/// Compact feedback pinned outside each layout's main scroll view. Conflict detail is a
+/// separate sheet so expanding an original bill cannot push save/reconciliation off screen.
 @MainActor
 struct LedgerEditorStatusBanners: View {
     @ObservedObject var store: LedgerTransactionEditorStore
     let api: APIClient
     let onFinish: () -> Void
+    let onReviewConflict: () -> Void
+    var savedToastMessage: String? = nil
 
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var hasFeedback: Bool {
+        store.loading || store.saving || store.error != nil || store.awaitingReconciliation
+            || store.conflictSource != nil || savedToastMessage != nil
+    }
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        if hasFeedback {
+            VStack(alignment: .leading, spacing: 8) {
+                if store.loading || store.saving {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(store.loading ? "正在读取分类和账户…" : (store.awaitingReconciliation ? "正在确认原提交…" : "正在保存…"))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                if let toast = savedToastMessage {
+                    Label(toast, systemImage: "checkmark.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.readableTint(palette.incomeTint, on: palette.cardSurface, minimumContrast: 4.5))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
+
+                if store.awaitingReconciliation {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("待核对的提交 · 草稿已锁定", systemImage: "clock.badge.exclamationmark")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(palette.readableTint(palette.warningTint, on: palette.cardSurface, minimumContrast: 4.5))
+                        Text(store.error ?? "关闭后原提交仍会保留。请先核对，重试也会沿用同一提交编号。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) { reconcileButton; retryButton }
+                            VStack(alignment: .leading, spacing: 8) { reconcileButton; retryButton }
+                        }
+                    }
+                } else if let error = store.error {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(error)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(palette.readableTint(palette.destructiveText, on: palette.cardSurface, minimumContrast: 4.5))
+                    if !store.ready && !store.loading {
+                        Button("重新读取") { Task { await store.load(api: api) } }
+                            .buttonStyle(.jizhangSecondaryCompact)
+                            .disabled(store.saving)
+                    }
+                }
+
+                if store.conflictSource != nil {
+                    Button(action: onReviewConflict) {
+                        Label("对照服务器最新原单", systemImage: "doc.text.magnifyingglass")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.jizhangSecondaryCompact)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("ledger.editor.feedback")
+        }
+    }
+
+    private var reconcileButton: some View {
+        Button("核对是否已保存") {
+            Task { if await store.reconcile(api: api) { onFinish() } }
+        }
+        .buttonStyle(.jizhangProminentCompact)
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(store.saving || store.loading)
+    }
+
+    private var retryButton: some View {
+        Button("重试原提交") {
+            Task { if await store.save(api: api, retryPending: true) { onFinish() } }
+        }
+        .buttonStyle(.jizhangSecondaryCompact)
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(store.saving || store.loading)
+    }
+}
+
+@MainActor
+struct LedgerEditorConflictSheet: View {
+    let transaction: LedgerTransaction
+    let metadata: LedgerMetadata
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
-        VStack(spacing: 10) {
-            if store.loading {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text("正在读取分类和账户…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(14)
-                .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+        NavigationStack {
+            ScrollView {
+                LedgerBillDetailContent(transaction: transaction, metadata: metadata)
+                    .padding(16)
             }
-
-            if let error = store.error {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(palette.destructiveText)
-                        Text(error)
-                            .font(.subheadline)
-                            .foregroundStyle(palette.destructiveText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !store.ready && !store.loading && !store.awaitingReconciliation {
-                        Button("重新读取") { Task { await store.load(api: api) } }
-                            .buttonStyle(.jizhangProminentCompact)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(palette.destructiveText.opacity(palette.isDark ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.destructiveText.opacity(0.28), lineWidth: 0.75))
-            }
-
-            if store.awaitingReconciliation {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("待核对的提交", systemImage: "clock.badge.exclamationmark")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(palette.warningTint)
-                    Text("这份草稿已锁定。关闭后重新打开记账入口，仍可核对原提交，避免重复记账。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 10) {
-                        Button("核对是否已保存") {
-                            Task { if await store.reconcile(api: api) { onFinish() } }
-                        }
-                        .buttonStyle(.jizhangProminentCompact)
-                        .disabled(store.saving)
-
-                        Button("重试原提交") {
-                            Task { if await store.save(api: api, retryPending: true) { onFinish() } }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(store.saving)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.warningTint.opacity(0.45), lineWidth: 1))
-            }
-
-            if let latest = store.conflictSource {
-                DisclosureGroup {
-                    LedgerBillDetailContent(transaction: latest, metadata: store.metadata)
-                        .padding(.top, 8)
-                } label: {
-                    Label("展开对照服务器最新原单", systemImage: "doc.text.magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.warningTint)
-                }
-                .padding(14)
-                .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
-            }
+            .background(palette.canvas)
+            .navigationTitle("服务器最新原单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
+        .tint(palette.readableTint(palette.accent, on: palette.canvas, minimumContrast: 4.5))
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -99,6 +141,7 @@ struct LedgerCategoryGrid: View {
     let billKind: LedgerBillKind
     let isRefund: Bool
     @Binding var selectedId: String
+    var metadataReady: Bool = true
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
@@ -108,8 +151,17 @@ struct LedgerCategoryGrid: View {
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
-        let hasLegacySelection = !selectedId.isEmpty && !categories.contains(where: { $0.id == selectedId })
+        let hasLegacySelection = metadataReady && !selectedId.isEmpty && !categories.contains(where: { $0.id == selectedId })
 
+        if !metadataReady && categories.isEmpty {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("分类读取后可选择")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 74)
+        }
         LazyVGrid(columns: columns, spacing: 14) {
             if hasLegacySelection {
                 categoryTile(
@@ -153,15 +205,17 @@ struct LedgerCategoryGrid: View {
             VStack(spacing: 6) {
                 ZStack {
                     Circle()
-                        .fill(selected ? tint : tint.opacity(palette.isDark ? 0.20 : 0.12))
+                        .fill(selected ? palette.readableTint(tint, on: palette.cardSurface, minimumContrast: 3.2) : palette.elevatedRow)
                         .frame(width: 48, height: 48)
                     Image(systemName: symbol)
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(selected ? AppThemePalette.contrastingInk(on: tint) : tint)
+                        .foregroundStyle(selected
+                                         ? AppThemePalette.contrastingInk(on: palette.readableTint(tint, on: palette.cardSurface, minimumContrast: 3.2))
+                                         : palette.readableTint(tint, on: palette.elevatedRow, minimumContrast: 4.5))
                 }
                 .overlay(
                     Circle()
-                        .strokeBorder(selected ? palette.accent : .clear, lineWidth: 2)
+                        .strokeBorder(selected ? palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 3.2) : .clear, lineWidth: 2)
                         .padding(-3)
                 )
                 .scaleEffect(selected ? 1.04 : 1)
@@ -210,9 +264,9 @@ struct LedgerRefundInlineSection: View {
                 Button(action: onBrowseAll) {
                     Label("更多原支出", systemImage: "magnifyingglass")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .frame(minHeight: 44)
                         .background(palette.accentSoft, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -225,7 +279,9 @@ struct LedgerRefundInlineSection: View {
                     }
                 }
             } else {
-                Text("点选下方「置顶 / 常用原支出」一键关联，或点右上角搜索任意历史支出。")
+                Text(pinnedOriginals.isEmpty && recentOriginals.isEmpty
+                     ? "点「更多原支出」搜索并关联历史账单，也可以将常退的原单置顶。"
+                     : "点选下方原单一键关联，或点「更多原支出」搜索历史账单。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -247,11 +303,12 @@ struct LedgerRefundInlineSection: View {
                 )
             }
 
-            if !recentOriginals.isEmpty {
+            let recent = LedgerRefundSourceRows.unique(recentOriginals, excluding: Set(pinnedOriginals.map(\.id)))
+            if !recent.isEmpty {
                 quickOriginalStrip(
                     title: "最近常退",
                     symbol: "clock.arrow.circlepath",
-                    items: recentOriginals,
+                    items: recent,
                     palette: palette
                 )
             }
@@ -271,7 +328,7 @@ struct LedgerRefundInlineSection: View {
     ) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
             VStack(alignment: .leading, spacing: 2) {
                 if let transaction {
                     let title = transaction.note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -285,7 +342,7 @@ struct LedgerRefundInlineSection: View {
                         Text("原额 \(LedgerFormat.money(transaction.amountCents))")
                         if let refund = transaction.refundSummary, refund.refundCount > 0 {
                             Text("· 已退 \(LedgerFormat.money(refund.totalRefundCents))")
-                                .foregroundStyle(palette.accent)
+                                .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
                         }
                     }
                     .font(.caption2)
@@ -307,7 +364,7 @@ struct LedgerRefundInlineSection: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消关联这笔原支出")
@@ -337,55 +394,62 @@ struct LedgerRefundInlineSection: View {
                             : tx.note
                         let refunded = tx.refundSummary?.totalRefundCents ?? 0
                         let remaining = max(0, tx.amountCents - refunded)
+                        let background = selected ? palette.accentSoft : palette.elevatedRow
+                        let tint = palette.readableTint(palette.accent, on: background, minimumContrast: 4.5)
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 6) {
-                                Text(displayTitle)
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Button {
-                                    onTogglePin(tx.id)
-                                } label: {
-                                    Image(systemName: pinned ? "pin.fill" : "pin")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(pinned ? palette.accent : .secondary)
+                        HStack(alignment: .top, spacing: 0) {
+                            Button { onToggleSource(tx) } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(displayTitle)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                    Text(LedgerFormat.money(tx.amountCents))
+                                        .font(.subheadline.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(selected ? tint : .primary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                    Text(refunded > 0
+                                         ? "已退 \(LedgerFormat.money(refunded)) · 剩 \(LedgerFormat.money(remaining))"
+                                         : LedgerFormat.date(tx.date))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                        .lineLimit(2)
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(pinned ? "取消置顶" : "置顶原支出")
+                                .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+                                .padding(.leading, 12)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(selected ? "已关联" : "未关联")
+                            .accessibilityAddTraits(selected ? [.isSelected] : [])
 
-                            Text(LedgerFormat.money(tx.amountCents))
-                                .font(.subheadline.weight(.bold))
-                                .monospacedDigit()
-                                .foregroundStyle(selected ? palette.accent : .primary)
-
-                            Text(refunded > 0
-                                 ? "已退 \(LedgerFormat.money(refunded)) · 剩 \(LedgerFormat.money(remaining))"
-                                 : LedgerFormat.date(tx.date))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .lineLimit(1)
+                            // A sibling Button, never nested inside a selectable parent's gesture.
+                            Button { onTogglePin(tx.id) } label: {
+                                Image(systemName: pinned ? "pin.fill" : "pin")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(pinned ? tint : Color.secondary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(pinned ? "取消置顶" : "置顶原支出")
                         }
-                        .frame(width: 154, alignment: .leading)
-                        .padding(11)
-                        .background(
-                            selected ? palette.accentSoft : palette.elevatedRow,
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        )
+                        .frame(width: 214, alignment: .leading)
+                        .background(background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(selected ? palette.accent : .clear, lineWidth: 1.5)
+                                .strokeBorder(selected ? palette.readableTint(palette.accent, on: background, minimumContrast: 3.2) : .clear, lineWidth: 1.5)
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .onTapGesture { onToggleSource(tx) }
                     }
                 }
             }
         }
     }
+
 }
 
 /// Horizontal quick-fill amount chips for refund workflows (`上次`, `剩余`, `全额`, `1/2`, `1/3`, `1/4`).
@@ -418,18 +482,20 @@ struct LedgerRefundQuickAmountBar: View {
                                 .monospacedDigit()
                                 .opacity(active ? 0.92 : 0.8)
                         }
-                        .foregroundStyle(active ? palette.onAccent : palette.accent)
+                        .foregroundStyle(active ? palette.onAccent : palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
                         .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .frame(minHeight: 44)
                         .background(
                             active ? palette.accent : palette.accentSoft,
                             in: Capsule()
                         )
                     }
-                    .buttonStyle(SpringCardButtonStyle(scale: 0.94))
+                    .buttonStyle(SpringCardButtonStyle(scale: 0.94, haptic: false))
+                    .accessibilityAddTraits(active ? [.isSelected] : [])
                 }
             }
         }
+        .frame(height: 44)
         .sensoryFeedback(.selection, trigger: tapCount)
     }
 }
@@ -439,22 +505,35 @@ struct LedgerEditorTagPickerSheet: View {
     let api: APIClient
     @Binding var tagsText: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     @State private var availableTags: [LedgerTag] = []
     @State private var loadError: String?
+    @State private var loading = true
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         NavigationStack {
             List {
                 Section("手动输入（逗号分隔）") {
                     TextField("例如：聚餐，出差", text: $tagsText)
+                        .jizhangThemedRow()
                 }
                 Section("已有标签") {
-                    if let loadError {
-                        Text(loadError).foregroundStyle(.secondary)
+                    if loading {
+                        HStack(spacing: 8) { ProgressView(); Text("正在读取标签…").foregroundStyle(.secondary) }
+                            .jizhangThemedRow()
+                    } else if let loadError {
+                        Text(loadError)
+                            .foregroundStyle(palette.readableTint(palette.destructiveText, on: palette.cardSurface, minimumContrast: 4.5))
+                            .jizhangThemedRow()
                         Button("重试") { Task { await loadTags() } }
+                            .buttonStyle(.jizhangSecondaryCompact)
+                            .jizhangThemedRow()
                     } else if availableTags.isEmpty {
                         Text("暂无标签，可以在上方直接填写。")
                             .foregroundStyle(.secondary)
+                            .jizhangThemedRow()
                     }
                     ForEach(availableTags) { tag in
                         Button {
@@ -465,27 +544,34 @@ struct LedgerEditorTagPickerSheet: View {
                                 Spacer()
                                 if LedgerBillTagSelection.names(in: tagsText).contains(tag.name) {
                                     Image(systemName: "checkmark")
-                                        .foregroundStyle(AppTheme.accent)
+                                        .foregroundStyle(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
                                 }
                             }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .jizhangThemedRow()
                     }
                 }
             }
+            .jizhangThemedList()
+            .jizhangDecimalKeyboardToolbar()
             .navigationTitle("选择标签")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
             .task { await loadTags() }
         }
+        .tint(palette.readableTint(palette.accent, on: palette.canvas, minimumContrast: 4.5))
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 
     private func loadTags() async {
+        loading = true
+        defer { loading = false }
         do {
             let page: LedgerPage<LedgerTag> = try await api.request("/tags/hierarchy")
             guard !Task.isCancelled else { return }
@@ -502,28 +588,41 @@ struct LedgerEditorTagPickerSheet: View {
 struct LedgerEditorDateTimeSheet: View {
     @Binding var date: Date
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var selectedDetent: PresentationDetent = .large
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         NavigationStack {
-            VStack(spacing: 12) {
-                DatePicker("记账时间", selection: $date, displayedComponents: [.date, .hourAndMinute])
-                    .datePickerStyle(.graphical)
-                    .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
-                    .padding(.horizontal)
-                Spacer(minLength: 0)
+            ScrollView {
+                VStack(spacing: 16) {
+                    DatePicker("记账日期", selection: $date, displayedComponents: [.date])
+                        .datePickerStyle(.graphical)
+                        .padding(8)
+                        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 18))
+                    DatePicker("北京时间", selection: $date, displayedComponents: [.hourAndMinute])
+                        .datePickerStyle(.wheel)
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity)
+                        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 18))
+                        .accessibilityLabel("记账时间，北京时间")
+                }
+                .padding(16)
             }
+            .background(palette.canvas)
+            .environment(\.calendar, LedgerBillDates.calendar)
+            .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
+            .environment(\.locale, Locale(identifier: "zh_CN"))
             .navigationTitle("选择时间（北京时间）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("现在") { date = Date() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("现在") { date = Date() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
+        .tint(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+        .presentationDetents([.medium, .large], selection: $selectedDetent)
         .presentationDragIndicator(.visible)
     }
 }

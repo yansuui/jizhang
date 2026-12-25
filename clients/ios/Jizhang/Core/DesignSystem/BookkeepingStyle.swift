@@ -129,6 +129,7 @@ struct BookkeepingStyleSettingsView: View {
                 }
 
                 miniWireframe(for: option, palette: palette)
+                    .accessibilityHidden(true)
             }
             .padding(16)
             .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -138,7 +139,12 @@ struct BookkeepingStyleSettingsView: View {
             )
             .shadow(color: .black.opacity(palette.isDark ? 0.24 : 0.05), radius: 14, y: 6)
         }
-        .buttonStyle(SpringCardButtonStyle(scale: 0.98))
+        .buttonStyle(SpringCardButtonStyle(scale: 0.98, haptic: false))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(option.title)
+        .accessibilityValue(option.subtitle)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint("切换记账界面风格，不改变账务规则")
     }
 
     @ViewBuilder

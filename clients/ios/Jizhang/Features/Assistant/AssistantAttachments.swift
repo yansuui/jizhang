@@ -153,11 +153,14 @@ struct AssistantImportRows: View {
     let card: JSONValue
     @Binding var selection: AssistantImportSelection
     private var categories: [JSONValue] { card["preview"]["categories"].arrayValue ?? [] }
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     var body: some View {
         Section("选择导入的账单（\(selection.selected.count) / 100）") {
             Text("逐条核对分类和备注后勾选。已有记录及忽略项不会导入；单次最多选择 100 条。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary).jizhangThemedRow()
             ForEach(Array(AssistantImportSelection.rows(card).enumerated()), id: \.offset) { _, row in
                 if let id = row["id"].stringValue {
                     DisclosureGroup {
@@ -169,8 +172,12 @@ struct AssistantImportRows: View {
                                     Text(category["name"].stringValue ?? "分类").tag(category["id"].stringValue ?? "")
                                 }
                             }
-                            TextField("备注", text: Binding(get: { selection.notes[id] ?? row["note"].stringValue ?? "" },
-                                                           set: { selection.notes[id] = AssistantImportSelection.limitedNote($0) }), axis: .vertical)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("备注").font(.caption).foregroundStyle(.secondary)
+                                TextField("可选备注", text: Binding(get: { selection.notes[id] ?? row["note"].stringValue ?? "" },
+                                                               set: { selection.notes[id] = AssistantImportSelection.limitedNote($0) }), axis: .vertical)
+                                    .accessibilityLabel("导入账单备注")
+                            }
                             Text("备注最多 200 个文本单位，表情可能占多个单位。").font(.caption2).foregroundStyle(.secondary)
                         }
                     } label: {
@@ -184,8 +191,10 @@ struct AssistantImportRows: View {
                                 if row["alreadyExists"].boolValue == true { Text("已存在").font(.caption).foregroundStyle(.secondary) }
                                 if row["ignored"].boolValue == true { Text("已忽略").font(.caption).foregroundStyle(.secondary) }
                             }
-                        }.disabled(!AssistantImportSelection.eligible(row))
-                    }
+                        }.tint(palette.accent).disabled(!AssistantImportSelection.eligible(row))
+                            .accessibilityValue(selection.selected.contains(id) ? "已选择" : "未选择")
+                            .accessibilityAddTraits(selection.selected.contains(id) ? .isSelected : [])
+                    }.jizhangThemedRow()
                 }
             }
         }

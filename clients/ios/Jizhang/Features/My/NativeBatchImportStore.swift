@@ -38,14 +38,27 @@ import CryptoKit
         return "/assistant/conversations/" + LedgerURL.segment(conversationID) + "/import-batches/" + LedgerURL.segment(batchID)
     }
     var terminal: Bool { ["confirmed", "cancelled", "expired", "failed"].contains(batch["status"].stringValue ?? "") }
-    var editable: Bool { !busy && !uncertain && mutation == nil && !terminal }
+    /// Analysis and unresolved file mutations freeze the rows/review they were based on.
+    var editable: Bool { !busy && !uncertain && mutation == nil && !terminal && !analysisRunning }
+    var canCancel: Bool { !busy && !uncertain && mutation == nil && !terminal }
+    var canConfirm: Bool {
+        !busy && !analysisRunning && mutation == nil && !terminal && result == nil &&
+            review != nil && frozenConfirm != nil && (uncertain || originalsAvailable)
+    }
     var hasMore: Bool { nextCursor != nil }
     var analysisRunning: Bool { batch["analysis"]["state"].stringValue == "running" }
-    var originalsAvailable: Bool { (try? originalFiles()) != nil }
+    var originalsAvailable: Bool {
+        guard let expected = batch["files"].arrayValue, !expected.isEmpty else { return false }
+        return expected.allSatisfy { metadata in
+            metadata["fileIndex"].intValue != nil && files.contains {
+                $0.id == metadata["sha256"].stringValue && $0.name == metadata["fileName"].stringValue
+            }
+        }
+    }
 
     func attach(_ input: [NativeBillFile]) async {
         guard editable else { return }
-        guard (1...5).contains(input.count), input.reduce(0, { $0 + $1.bytes.count }) <= 8 * 1_024 * 1_024,
+        guard (1...5).contains(input.count), input.allSatisfy({ !$0.bytes.isEmpty && $0.bytes.count <= 5 * 1_024 * 1_024 }), input.reduce(0, { $0 + $1.bytes.count }) <= 8 * 1_024 * 1_024,
               Set(input.map(\.id)).count == input.count else { error = NativeDataError.tooManyFiles.localizedDescription; return }
         if batchID != nil {
             let expected = batch["files"].arrayValue ?? []
@@ -104,18 +117,32 @@ import CryptoKit
               value["files"].arrayValue != nil,
               ["draft", "prepared", "reviewed", "confirmed", "cancelled", "expired", "failed"].contains(value["status"].stringValue ?? "")
         else { throw NativeDataError.invalidResponse }
-        if value["version"] != batch["version"] || value["viewRevision"] != batch["viewRevision"] ||
-            value["analysis"]["analysisRevision"] != batch["analysis"]["analysisRevision"] {
-            if !uncertain { invalidateReview() }
+        let confirmed = value["status"].stringValue == "confirmed"
+        guard !confirmed || value["result"]["inserted"].intValue.map({ $0 >= 0 }) == true else {
+            throw NativeDataError.invalidResponse
+        }
+        // A file mutation changes the content bound to the old analysis request ID.
+        let filesChanged = value["version"] != batch["version"]
+        if filesChanged { analysisRequestID = nil }
+        // AI results are published without another revision bump. Invalidate the running
+        // snapshot before requesting rows so a failed refresh cannot expose old suggestions.
+        let changed = filesChanged || value["viewRevision"] != batch["viewRevision"] ||
+            value["analysis"]["analysisRevision"] != batch["analysis"]["analysisRevision"] ||
+            value["analysis"]["state"] != batch["analysis"]["state"]
+        if changed && !uncertain {
+            resetRows()
         }
         batch = value
-        if value["status"].stringValue == "confirmed", value["result"].objectValue != nil {
-            result = value["result"]; uncertain = false
+        if terminal { invalidateReview(); uncertain = false; mutation = nil }
+        if confirmed {
+            result = value["result"]
             if !notified { notified = true; api.notifyLedgerChanged() }
         }
     }
 
     private func loadRows(reset: Bool) async throws {
+        // adopt() invalidates rows and categories together. Keep later pages on an unchanged refresh.
+        guard !terminal, !reset || categories == .null else { return }
         guard let basePath, let version = batch["version"].intValue else { throw NativeDataError.invalidResponse }
         let page = reset ? nil : nextCursor
         let path = LedgerURL.path(basePath + "/rows", [("limit", "50"), ("includeVersion", String(version))] +
@@ -130,19 +157,26 @@ import CryptoKit
                   [0, 1].contains($0["type"].intValue ?? -1) &&
                   $0["existing"].boolValue != nil && $0["ignored"].boolValue != nil
               }) else { throw NativeDataError.staleReview }
-        if reset { rows = items } else {
-            let ids = Set(rows.compactMap { $0["itemId"].stringValue })
-            guard items.allSatisfy({ !ids.contains($0["itemId"].stringValue ?? "") }) else { throw NativeDataError.staleReview }
-            rows += items
+        let ids = Set(items.compactMap { $0["itemId"].stringValue })
+        let next = value["nextCursor"].stringValue
+        guard ids.count == items.count, next == nil || (next != page && !items.isEmpty) else {
+            throw NativeDataError.staleReview
         }
-        nextCursor = value["nextCursor"].stringValue
         if reset {
             let options: JSONValue = try await api.request(LedgerURL.path(basePath + "/categories", [("includeVersion", String(version))]))
+            try Task.checkCancellation()
             guard options["batchId"].stringValue == batchID, options["version"] == batch["version"],
                   options["viewRevision"] == batch["viewRevision"], options["categories"].arrayValue != nil,
                   options["items"].arrayValue != nil else { throw NativeDataError.staleReview }
             categories = options
+            rows = items
+        } else {
+            guard ids.isDisjoint(with: rows.compactMap({ $0["itemId"].stringValue })) else {
+                throw NativeDataError.staleReview
+            }
+            rows += items
         }
+        nextCursor = next
     }
 
     func next() async {
@@ -152,10 +186,11 @@ import CryptoKit
     }
     func toggle(_ row: JSONValue, on: Bool) {
         guard editable, let id = row["itemId"].stringValue,
-              row["existing"].boolValue != true, row["ignored"].boolValue != true else { return }
+              let current = rows.first(where: { $0["itemId"].stringValue == id }),
+              current["existing"].boolValue == false, current["ignored"].boolValue == false else { return }
         invalidateReview()
         if on {
-            if let group = row["conflictGroup"].stringValue {
+            if let group = current["conflictGroup"].stringValue {
                 for other in rows where other["conflictGroup"].stringValue == group {
                     if let old = other["itemId"].stringValue { selected.remove(old) }
                 }
@@ -165,11 +200,26 @@ import CryptoKit
             selected.insert(id)
         } else {
             selected.remove(id)
-            if let group = row["conflictGroup"].stringValue, conflicts[group] == id { conflicts.removeValue(forKey: group) }
+            if let group = current["conflictGroup"].stringValue, conflicts[group] == id { conflicts.removeValue(forKey: group) }
         }
     }
+    // Only an explicit choice sends an assignment. The server otherwise uses the live
+    // fallback category, even when the model recommended a different one.
+    func defaultCategoryTitle(for row: JSONValue) -> String {
+        guard let id = row["fallback"]["effectiveExistingId"].stringValue,
+              let category = categories["categories"].arrayValue?.first(where: {
+                  $0["id"].stringValue == id && $0["type"] == row["type"]
+              }), let name = category["name"].stringValue else { return "请选择分类" }
+        return "默认 · " + name
+    }
+    func recommendedAssignment(for row: JSONValue) -> String? {
+        let ai = row["ai"]
+        guard ai["status"].stringValue == "complete" else { return nil }
+        if let id = ai["categoryId"].stringValue { return id }
+        return ai["newSuggestionId"].stringValue.map { "suggestion:" + $0 }
+    }
     func setAssignment(_ id: String, value: String) {
-        guard editable else { return }; invalidateReview()
+        guard editable, selected.contains(id) else { return }; invalidateReview()
         if value.hasPrefix("suggestion:") {
             assignments[id] = .object(["kind": .string("suggestion"), "suggestionId": .string(String(value.dropFirst(11)))])
         } else if value.isEmpty { assignments.removeValue(forKey: id) }
@@ -181,7 +231,7 @@ import CryptoKit
         return value["suggestionId"].stringValue.map { "suggestion:" + $0 } ?? ""
     }
     func setNote(_ id: String, note: String) {
-        guard editable else { return }; invalidateReview(); notes[id] = note
+        guard editable, selected.contains(id) else { return }; invalidateReview(); notes[id] = note
     }
     func approve(_ suggestion: JSONValue, on: Bool) {
         guard editable, let id = suggestion["suggestionId"].stringValue else { return }
@@ -195,6 +245,12 @@ import CryptoKit
         invalidateReview(); data[key] = value; approved[id] = .object(data)
     }
     private func invalidateReview() { review = nil; frozenConfirm = nil }
+
+    private func resetRows() {
+        invalidateReview()
+        rows = []; categories = .null; nextCursor = nil
+        selected = []; assignments = [:]; notes = [:]; conflicts = [:]; approved = [:]
+    }
 
     private func originalFiles() throws -> JSONValue {
         guard let expected = batch["files"].arrayValue, !expected.isEmpty else { throw NativeDataError.invalidFile }
@@ -227,17 +283,24 @@ import CryptoKit
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
     func confirm() async {
-        guard !busy, result == nil, let basePath, let frozenConfirm else { return }
+        guard !Task.isCancelled, canConfirm, let basePath, let frozenConfirm else { return }
         busy = true; error = nil; defer { busy = false }
         do {
             let response: JSONValue = try await api.request(basePath + "/confirm", method: "POST", body: frozenConfirm)
-            try Task.checkCancellation()
-            try adopt(response["batch"])
-            guard batch["status"].stringValue == "confirmed", result != nil else { throw NativeDataError.invalidResponse }
+            let receipt = response["batch"]
+            guard receipt["status"].stringValue == "confirmed",
+                  receipt["version"] == frozenConfirm["expectedVersion"],
+                  let expected = review?["summary"]["selected"].intValue,
+                  receipt["result"]["inserted"].intValue == expected else {
+                throw NativeDataError.invalidResponse
+            }
+            try adopt(receipt)
         } catch {
-            guard !Task.isCancelled else { return }
-            if let failure = error as? APIError, (400..<500).contains(failure.status) {
-                uncertain = false; invalidateReview()
+            // Preserve the exact review token and original files until the server resolves the write.
+            if let failure = error as? APIError, failure.isDefinitiveWriteRejection {
+                uncertain = false
+                if review?["viewRevision"] != batch["viewRevision"] { resetRows() }
+                else { invalidateReview() }
                 self.error = error.localizedDescription
             } else {
                 uncertain = true; self.error = "导入结果尚未确认。请核对原批次或重试同一确认，所选内容已锁定。"
@@ -245,7 +308,8 @@ import CryptoKit
         }
     }
     func analyse() async {
-        guard editable, let basePath else { return }
+        guard editable, originalsAvailable, let basePath else { return }
+        invalidateReview()
         busy = true; error = nil; defer { busy = false }
         do {
             let originals = try originalFiles()
@@ -258,12 +322,16 @@ import CryptoKit
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
     func duplicates(_ row: JSONValue, cursor: String? = nil) async throws -> JSONValue {
-        guard let basePath, let id = row["itemId"].stringValue else { throw NativeDataError.invalidResponse }
+        guard editable, let basePath, let id = row["itemId"].stringValue,
+              rows.contains(where: { $0["itemId"].stringValue == id }) else { throw NativeDataError.staleReview }
         return try await api.request(LedgerURL.path(basePath + "/rows/" + LedgerURL.segment(id) + "/duplicates",
             [("limit", "20")] + (cursor.map { [("cursor", $0)] } ?? [])))
     }
     func mutateFiles(index: Int64, replacement: NativeBillFile?) async {
         guard editable, let basePath, let meta = batch["files"].arrayValue else { return }
+        guard meta.contains(where: { $0["fileIndex"].intValue == index }) else {
+            error = NativeDataError.invalidFile.localizedDescription; return
+        }
         do {
             _ = try originalFiles()
             var resulting: [NativeBillFile] = []
@@ -272,39 +340,42 @@ import CryptoKit
                     if let replacement { resulting.append(replacement) }
                 } else if let file = files.first(where: { $0.id == entry["sha256"].stringValue }) { resulting.append(file) }
             }
-            guard !resulting.isEmpty, resulting.reduce(0, { $0 + $1.bytes.count }) <= 8 * 1_024 * 1_024 else { throw NativeDataError.tooManyFiles }
+            guard (1...5).contains(resulting.count),
+                  resulting.allSatisfy({ !$0.bytes.isEmpty && $0.bytes.count <= 5 * 1_024 * 1_024 }),
+                  Set(resulting.map(\.id)).count == resulting.count,
+                  resulting.reduce(0, { $0 + $1.bytes.count }) <= 8 * 1_024 * 1_024 else { throw NativeDataError.tooManyFiles }
             let path = basePath + "/files/" + String(index) + (replacement == nil ? "/remove" : "/replace")
             let body: JSONValue = .object(["expectedVersion": batch["version"], "clientRequestId": .string(UUID().uuidString),
                                            "files": .array(resulting.map(\.upload))])
+            invalidateReview()
             mutation = (path, body, resulting)
             await retryMutation()
         } catch { self.error = error.localizedDescription }
     }
     func retryMutation() async {
-        guard !busy, let mutation else { return }
+        guard !busy, !uncertain, !terminal, let mutation else { return }
         busy = true; error = nil; defer { busy = false }
         do {
             let response: JSONValue = try await api.request(mutation.path, method: "POST", body: mutation.body)
             try Task.checkCancellation(); try adopt(response["batch"])
             files = mutation.files; self.mutation = nil
-            selected = []; assignments = [:]; notes = [:]; conflicts = [:]; approved = [:]
+            resetRows()
             try await loadRows(reset: true)
         } catch {
-            if let failure = error as? APIError, (400..<500).contains(failure.status) { self.mutation = nil }
+            if let failure = error as? APIError, failure.isDefinitiveWriteRejection { self.mutation = nil }
             if !Task.isCancelled { self.error = "文件变更未完成，请刷新或重试原变更。" }
         }
     }
     var mutationPending: Bool { mutation != nil }
     func startNew() {
         guard terminal, !busy else { return }
-        batchID = nil; batch = .null; rows = []; categories = .null; files = []
-        selected = []; assignments = [:]; notes = [:]; approved = [:]; conflicts = [:]
-        invalidateReview(); result = nil; error = nil; nextCursor = nil
+        batchID = nil; batch = .null; files = []
+        resetRows(); result = nil; error = nil; uncertain = false
         createRequestID = UUID().uuidString; analysisRequestID = nil; mutation = nil; notified = false
         forceFresh = true
     }
     func cancel() async {
-        guard editable, let basePath else { return }
+        guard canCancel, let basePath else { return }
         busy = true; error = nil; defer { busy = false }
         do {
             let value: JSONValue = try await api.request(basePath + "/cancel", method: "POST",

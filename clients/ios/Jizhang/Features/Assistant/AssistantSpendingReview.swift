@@ -8,7 +8,7 @@ enum AssistantSpendingSelection {
     /// selectable action — the server would reject it and the user could not tell why.
     static func actions(_ card: JSONValue) -> [JSONValue] {
         let actions = (card["actions"].arrayValue ?? []).filter {
-            ["category", "category-suggestion", "tag"].contains($0["kind"].stringValue ?? "")
+            ["category", "category-suggestion", "tag"].contains($0["kind"].stringValue ?? "") && $0["status"].stringValue != "blocked"
         }
         var seen = Set<String>()
         return actions.filter {
@@ -39,6 +39,9 @@ enum AssistantSpendingSelection {
     let messageID: String?
     @State private var showingReview = false
     @State private var refreshTicket = UUID()
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     init(api: APIClient, runID: String, initial: JSONValue, assistant: AssistantStore? = nil,
          conversationID: String? = nil, messageID: String? = nil, onSuggestion: @escaping (String) -> Void) {
@@ -55,20 +58,21 @@ enum AssistantSpendingSelection {
             }
             if store.status == "ready" {
                 Label("分析完成，请选择要采用的建议。", systemImage: "checkmark.circle")
+                    .foregroundStyle(palette.incomeTint)
                 Button {
                     Task { showingReview = await store.openCard() }
                 } label: {
                     HStack {
-                        if store.opening { ProgressView() }
+                        if store.opening { ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5)) }
                         Text("查看整理建议")
                     }
-                }.buttonStyle(.bordered).disabled(store.opening)
+                }.buttonStyle(.jizhangSecondaryCompact).disabled(store.opening)
             } else if store.status == "failed" {
-                Text(store.failureText)
+                Text(store.failureText).foregroundStyle(palette.warningTint)
                 if store.run["canResume"].boolValue == true {
                     Button("继续未完成的分析") {
                         Task { await store.resume(); refreshTicket = UUID() }
-                    }.buttonStyle(.bordered).disabled(store.opening)
+                    }.buttonStyle(.jizhangSecondaryCompact).disabled(store.opening)
                 }
             } else if store.status == "cancelled" {
                 Text("这次整理已停止，账本没有被整理任务修改。")
@@ -79,29 +83,57 @@ enum AssistantSpendingSelection {
             }
             Text("分析只生成建议，选择并确认后才会修改账本。")
                 .font(.caption).foregroundStyle(.secondary)
-            if let error = store.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if let error = store.error { Text(error).font(.caption).foregroundStyle(palette.warningTint) }
             Button(store.observing ? "重新读取进度" : "刷新进度") { refreshTicket = UUID() }
-                .font(.caption).disabled(store.opening)
+                .font(.caption).buttonStyle(.jizhangSecondaryCompact).disabled(store.opening)
         }
         .task(id: refreshTicket) { await store.observe() }
         .sheet(isPresented: $showingReview) {
-            NavigationStack {
-                ScrollView {
-                    if let card = store.card {
-                        if let assistant, let conversationID, let messageID {
-                            AssistantOrganizationCard(assistant: assistant, conversationID: conversationID, messageID: messageID, initial: card,
-                                onPrepared: { showingReview = false }).padding()
-                        } else {
+            if let card = store.card {
+                if let assistant, let conversationID, let messageID {
+                    AssistantOrganizationReviewSheet(assistant: assistant, conversationID: conversationID, messageID: messageID, card: card) {
+                        showingReview = false
+                    }
+                } else {
+                    NavigationStack {
+                        ScrollView {
                             AssistantSpendingReview(card: card) { prompt in
                                 showingReview = false; onSuggestion(prompt)
                             }.padding()
                         }
+                        .background(palette.canvas).tint(palette.accent)
+                        .navigationTitle("整理建议").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showingReview = false } } }
                     }
                 }
-                .navigationTitle("整理建议")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showingReview = false } } }
             }
+        }
+    }
+}
+
+@MainActor private struct AssistantOrganizationReviewSheet: View {
+    @ObservedObject var assistant: AssistantStore
+    let conversationID: String
+    let messageID: String
+    let card: JSONValue
+    let close: () -> Void
+    @State private var preparing = false
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var busy: Bool { preparing || assistant.workspaceBusy.contains("organization:" + messageID) }
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        NavigationStack {
+            ScrollView {
+                AssistantOrganizationCard(assistant: assistant, conversationID: conversationID, messageID: messageID, initial: card,
+                    onPrepared: close, onPreparingChanged: { preparing = $0 })
+                    .padding(16).background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 20)).padding(16)
+            }
+            .background(palette.canvas).tint(palette.accent)
+            .navigationTitle("整理建议").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭", action: close).disabled(busy) } }
+            .interactiveDismissDisabled(busy)
         }
     }
 }
@@ -110,6 +142,9 @@ struct AssistantSpendingReview: View {
     let card: JSONValue
     let onSuggestion: (String) -> Void
     @State private var selected = Set<String>()
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
     private var actions: [JSONValue] { AssistantSpendingSelection.actions(card) }
     private var prompt: String? { AssistantSpendingSelection.prompt(card: card, selected: selected) }
     private var expired: Bool {
@@ -134,7 +169,10 @@ struct AssistantSpendingReview: View {
                                 Text(title(action, index: index)).font(.subheadline.weight(.medium))
                                 if let reason = action["reason"].stringValue { Text(reason).font(.caption).foregroundStyle(.secondary) }
                             }
-                        }.tint(AppTheme.accent)
+                        }.tint(palette.accent)
+                            .disabled(expired || (selected.count >= 100 && !selected.contains(actionID)))
+                            .accessibilityValue(selected.contains(actionID) ? "已选择" : "未选择")
+                            .accessibilityAddTraits(selected.contains(actionID) ? .isSelected : [])
                         DisclosureGroup("查看修改内容") { AssistantPreviewValues(value: action).padding(.top, 8) }
                             .font(.caption)
                     }.padding(.vertical, 6)
@@ -144,12 +182,12 @@ struct AssistantSpendingReview: View {
                 DisclosureGroup("备注参考（不会自动修改）") { AssistantPreviewValues(value: .array(notes)).padding(.top, 8) }
             }
             Button("为所选 \(selected.count) 项生成草案") { if let prompt { onSuggestion(prompt) } }
-                .buttonStyle(.bordered).disabled(prompt == nil)
+                .buttonStyle(.jizhangProminentCompact).disabled(prompt == nil)
             if expired {
-                Text("整理建议已过期，请重新分析后再选择。").font(.caption).foregroundStyle(.secondary)
+                Text("整理建议已过期，请重新分析后再选择。").font(.caption).foregroundStyle(palette.warningTint)
             } else if !selected.isEmpty && prompt == nil {
                 Text("所选内容超过单次消息支持的范围，请分批生成草案。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(palette.warningTint)
             }
             if card["hasMore"].boolValue == true, let runID = card["runId"].stringValue {
                 Button("查看下一页建议") {
@@ -158,10 +196,10 @@ struct AssistantSpendingReview: View {
                     if let data = try? JSONEncoder().encode(payload), let text = String(data: data, encoding: .utf8) {
                         onSuggestion("请查看这一批历史账单的下一页整理建议：\(text)。只读取，不修改账本。")
                     }
-                }.font(.subheadline)
+                }.font(.subheadline).buttonStyle(.jizhangSecondaryCompact)
             }
             Text("生成草案前，你还可以在输入框检查所选范围。").font(.caption2).foregroundStyle(.secondary)
-        }
+        }.padding(16).background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private func title(_ action: JSONValue, index: Int) -> String {

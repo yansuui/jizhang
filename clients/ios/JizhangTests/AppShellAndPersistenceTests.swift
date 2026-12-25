@@ -56,6 +56,13 @@ final class AppShellAndPersistenceTests: XCTestCase {
         XCTAssertEqual(LedgerFormat.monthDisplay("2026-12"), "2026年12月")
         XCTAssertEqual(LedgerFormat.monthDisplay("2026-04"), "2026年4月")
         XCTAssertEqual(LedgerFormat.monthDisplay("invalid"), "invalid")
+
+        // Chart axes need a compact label that still follows the app's Chinese month order.
+        XCTAssertEqual(LedgerFormat.shortMonthDisplay("2026-12"), "12月")
+        XCTAssertEqual(LedgerFormat.shortMonthDisplay("2026-04"), "4月")
+        XCTAssertEqual(LedgerFormat.shortMonthDisplay("2026-04", showYear: true), "26/4")
+        XCTAssertEqual(LedgerFormat.shortMonthDisplay("2026-13"), "2026-13")
+        XCTAssertEqual(LedgerFormat.shortMonthDisplay("invalid"), "invalid")
     }
 
     func testAccountBrandColorsAlignWithChinesePaymentChannelMentalModels() {

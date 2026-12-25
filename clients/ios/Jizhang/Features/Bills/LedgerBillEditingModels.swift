@@ -22,8 +22,15 @@ enum LedgerBillEditError: LocalizedError, Equatable {
 enum LedgerAmountExpression {
     static let maximumTerms = 20
 
+    static func normalized(_ text: String) -> String {
+        text.replacingOccurrences(of: "＋", with: "+")
+            .replacingOccurrences(of: "−", with: "-")
+            .replacingOccurrences(of: "－", with: "-")
+    }
+
     static func containsOperator(_ text: String) -> Bool {
-        text.contains("+") || text.contains("-") || text.contains("−") || text.contains("＋")
+        let text = normalized(text)
+        return text.contains("+") || text.contains("-")
     }
 
     /// A running total to show under the field, or nil when this is a plain amount.
@@ -33,10 +40,7 @@ enum LedgerAmountExpression {
     }
 
     static func cents(_ text: String) throws -> Int64 {
-        let normalized = text
-            .replacingOccurrences(of: "＋", with: "+")
-            .replacingOccurrences(of: "−", with: "-")
-            .replacingOccurrences(of: "－", with: "-")
+        let normalized = Self.normalized(text)
         var terms: [(sign: Int64, value: String)] = []
         var sign: Int64 = 1
         var current = ""
@@ -99,6 +103,72 @@ enum LedgerKeypadKey: Equatable {
     case clear
 }
 
+/// Loaded values, quick amounts and calculator results replace on the next numeric key;
+/// an operator/backspace explicitly opts into editing them. Decimal count alone cannot tell
+/// a completed amount from a two-decimal amount the user is still typing.
+enum LedgerAmountEntryIntent: Equatable {
+    case typing, replaceOnNextDigit
+}
+
+/// Validate a *whole proposed edit*, not a lossy filter that turns "12abc34" into "1234".
+/// Incomplete final terms ("0.", "12+", "12+0.") remain editable; save still uses the stricter
+/// integer-cent evaluator. This also protects mid-string edits in the native TextField.
+enum LedgerAmountInput {
+    /// A native decimal keyboard may start a term with a dot. Add only the missing zero;
+    /// never strip a character, round a fraction or rewrite the user's other cursor edits.
+    static func normalizedForEditing(_ text: String) -> String {
+        var result = ""
+        var startsTerm = true
+        for character in LedgerAmountExpression.normalized(text) {
+            if character == "+" || character == "-" {
+                startsTerm = true
+            } else if !character.isWhitespace {
+                if character == ".", startsTerm { result.append("0") }
+                startsTerm = false
+            }
+            result.append(character)
+        }
+        return result
+    }
+
+    static func acceptsEditingText(_ text: String) -> Bool {
+        let text = normalizedForEditing(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return true }
+        var current = ""
+        var termCount = 0
+        var hasLeadingSign = false
+        for character in text {
+            if character == "+" || character == "-" {
+                let term = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if term.isEmpty {
+                    guard termCount == 0, current.isEmpty, !hasLeadingSign else { return false }
+                    hasLeadingSign = true
+                } else {
+                    guard acceptsTerm(term) else { return false }
+                    termCount += 1
+                    guard termCount < LedgerAmountExpression.maximumTerms else { return false }
+                }
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tail.isEmpty { return termCount > 0 || hasLeadingSign }
+        return termCount < LedgerAmountExpression.maximumTerms && acceptsTerm(tail)
+    }
+
+    private static func acceptsTerm(_ text: String) -> Bool {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), !parts[0].isEmpty,
+              parts.allSatisfy({ $0.allSatisfy { $0 >= "0" && $0 <= "9" } }),
+              parts.count == 1 || parts[1].count <= 2,
+              let whole = Int64(parts[0]), whole <= 90_071_992_547_409 else { return false }
+        let fraction = parts.count == 2 ? (Int64(parts[1]) ?? 0) * (parts[1].count == 1 ? 10 : 1) : 0
+        return whole * 100 + fraction <= 9_007_199_254_740_991
+    }
+}
+
 /// Pure input reducer for Mode A's built-in 4×4 calculator keypad.
 enum LedgerKeypadInput {
     static func needsEvaluation(_ text: String) -> Bool {
@@ -106,6 +176,11 @@ enum LedgerKeypadInput {
     }
 
     static func apply(_ key: LedgerKeypadKey, to current: String) -> String {
+        let candidate = proposed(key, to: current)
+        return LedgerAmountInput.acceptsEditingText(candidate) ? candidate : current
+    }
+
+    private static func proposed(_ key: LedgerKeypadKey, to current: String) -> String {
         switch key {
         case .clear:
             return ""
@@ -132,8 +207,9 @@ enum LedgerKeypadInput {
                 guard decimals < 2 else { return current }
                 return current + digitChar
             }
-            // Cap integer digits per term to 12 to stay comfortably below Int64/safe-integer limits.
-            guard term.count < 12 else { return current }
+            // The wire contract allows 14 integer digits; validate the exact safe-cent boundary
+            // rather than preventing valid loaded amounts from being entered on the keypad.
+            guard term.count < 14 else { return current }
             if term == "0" {
                 return String(current.dropLast()) + digitChar
             }
@@ -162,7 +238,7 @@ enum LedgerKeypadInput {
     private static func currentTerm(in text: String) -> String {
         var result = ""
         for ch in text.reversed() {
-            if ch == "+" || ch == "-" || ch == "＋" || ch == "−" { break }
+            if ch == "+" || ch == "-" || ch == "＋" || ch == "−" || ch == "－" { break }
             result.insert(ch, at: result.startIndex)
         }
         return result
@@ -282,6 +358,8 @@ private struct LedgerBillPendingWrite {
     let method: String
     let body: JSONValue
     let draft: LedgerTransactionDraft
+    let exitBaseline: LedgerTransactionDraft
+    let snapshot: LedgerBillPurposeSnapshot.Facts?
 }
 
 /// Pending writes belong to one authenticated API session and survive editor dismissal.
@@ -290,7 +368,12 @@ private struct LedgerBillPendingWrite {
     static var records: [UUID: [String: LedgerBillPendingWrite]] = [:]
 }
 
+enum LedgerEditorExitDisposition: Equatable {
+    case allow, confirmDiscard, retainSubmission, blocked
+}
+
 @MainActor final class LedgerTransactionEditorStore: ObservableObject {
+    private static let inactiveRefundAccount = "原支出账户已停用，请明确选择退款入账账户。"
     @Published var draft: LedgerTransactionDraft
     @Published private(set) var metadata = LedgerMetadata.empty
     @Published private(set) var loading = false
@@ -299,9 +382,13 @@ private struct LedgerBillPendingWrite {
     @Published private(set) var awaitingReconciliation = false
     @Published private(set) var error: String?
     @Published private(set) var conflictSource: LedgerTransaction?
+    @Published private(set) var amountEntryIntent: LedgerAmountEntryIntent = .typing
+    private var exitBaseline: LedgerTransactionDraft
+    private var hasEstablishedExitBaseline = false
     private var snapshot: LedgerBillPurposeSnapshot.Facts?
     private var baseline: LedgerTransactionDraft?
     private var retainedRefundLinkedTxIds: [String] = []
+    private var generatedRefundNote: String?
     private var needsConflictRefresh = false
     private let transaction: LedgerTransaction?
     private let refundOf: LedgerTransaction?
@@ -314,8 +401,24 @@ private struct LedgerBillPendingWrite {
     init(transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil) {
         self.transaction = transaction
         self.refundOf = refundOf
-        draft = LedgerTransactionDraft(transaction: transaction, refundOf: refundOf)
+        let initial = LedgerTransactionDraft(transaction: transaction, refundOf: refundOf)
+        draft = initial
+        exitBaseline = initial
+        if transaction == nil && refundOf != nil { generatedRefundNote = initial.note }
+        amountEntryIntent = initial.amount.isEmpty ? .typing : .replaceOnNextDigit
     }
+
+    var hasUnsavedChanges: Bool { draft != exitBaseline }
+
+    var exitDisposition: LedgerEditorExitDisposition {
+        if saving { return .blocked }
+        // This is not a discardable draft: its frozen operation belongs to the API session and
+        // survives closing. The shell explains that distinction instead of offering "放弃".
+        if awaitingReconciliation { return .retainSubmission }
+        return hasUnsavedChanges ? .confirmDiscard : .allow
+    }
+
+    private var canChangeDraft: Bool { !saving && !awaitingReconciliation && !needsConflictRefresh }
 
     func load(api: APIClient) async {
         guard !saving, owner == nil || owner == api.identity else { return }
@@ -329,6 +432,13 @@ private struct LedgerBillPendingWrite {
         if let retained = LedgerBillPendingWrites.records[api.identity]?[key] {
             pending = retained
             draft = retained.draft
+            // A definitively rejected retry must remain editable. The original snapshot and
+            // baseline also let a 409 rebase distinguish user edits from untouched fields.
+            exitBaseline = retained.exitBaseline
+            baseline = transaction == nil ? nil : retained.exitBaseline
+            hasEstablishedExitBaseline = true
+            snapshot = retained.snapshot
+            amountEntryIntent = draft.amount.isEmpty ? .typing : .replaceOnNextDigit
             awaitingReconciliation = true
         }
         do {
@@ -346,6 +456,7 @@ private struct LedgerBillPendingWrite {
             guard owner == api.identity, generation == ticket, !Task.isCancelled else { return }
             metadata = LedgerMetadata(categories: categories.items, accounts: accounts.items)
             if let latest {
+                let previousAmount = draft.amount
                 let fresh = LedgerTransactionDraft(transaction: latest)
                 if needsConflictRefresh, let baseline {
                     draft.mergeUnedited(from: baseline, latest: fresh)
@@ -353,18 +464,32 @@ private struct LedgerBillPendingWrite {
                     error = "已读取最新原单并保留你的修改。请对照下方原单，核对草稿后再保存。"
                 } else { draft = fresh }
                 baseline = fresh
+                exitBaseline = fresh
+                if draft.amount != previousAmount || !hasEstablishedExitBaseline {
+                    amountEntryIntent = draft.amount.isEmpty ? .typing : .replaceOnNextDigit
+                }
+                hasEstablishedExitBaseline = true
                 needsConflictRefresh = false
             }
-            snapshot = facts
+            if pending == nil { snapshot = facts }
             if pending == nil && transaction == nil {
+                // A rejected create has no original transaction/CAS snapshot to rebase. Its
+                // metadata reload still unlocks the preserved draft for an explicit retry.
+                needsConflictRefresh = false
                 if !accounts.items.contains(where: { $0.id == draft.accountId }) {
-                    if refundOf != nil { error = "原支出账户已停用，请明确选择退款入账账户。" }
+                    if draft.isRefund && !draft.refundLinkedTxIds.isEmpty { error = Self.inactiveRefundAccount }
                     else { draft.accountId = accounts.items.first?.id ?? "" }
                 }
                 if draft.categoryId.isEmpty {
                     let matching = categories.items.filter { $0.type == draft.type.rawValue }
                     draft.categoryId = (draft.isRefund ? matching.first { $0.name.contains("退款") } : nil)?.id ?? matching.first?.id ?? ""
                 }
+            }
+            if !hasEstablishedExitBaseline && pending == nil {
+                // Account/category defaults are not user edits. Do not move this baseline on a
+                // subsequent metadata reload or after a conflict has retained actual edits.
+                exitBaseline = draft
+                hasEstablishedExitBaseline = true
             }
             ready = true
         } catch {
@@ -373,25 +498,61 @@ private struct LedgerBillPendingWrite {
         }
     }
 
-    /// Calculator-style entry: append `+` / `-`, collapsing a repeated trailing operator.
-    func appendAmountOperator(_ operand: String) {
-        var text = draft.amount
-        while let last = text.last, last == "+" || last == "-" || last == "−" || last == "＋" {
-            text.removeLast()
+    @discardableResult
+    func appendAmountOperator(_ operand: String) -> Bool {
+        switch LedgerAmountExpression.normalized(operand) {
+        case "+": return applyKeypad(.plus)
+        case "-": return applyKeypad(.minus)
+        default: return false
         }
-        guard !text.isEmpty else { return }
-        draft.amount = text + operand
     }
 
-    /// Commit `12.5+3` into `15.50`; an invalid expression leaves the field untouched for editing.
-    func commitAmountExpression() {
-        guard LedgerAmountExpression.containsOperator(draft.amount) else { return }
+    /// Commit `12.5+3` into `15.50`; invalid input stays intact and remains editable.
+    @discardableResult
+    func commitAmountExpression() -> Bool {
+        guard canChangeDraft, LedgerAmountExpression.containsOperator(draft.amount) else { return false }
         guard let cents = try? LedgerAmountExpression.cents(draft.amount) else {
             error = LedgerBillEditError.invalidAmount.localizedDescription
-            return
+            return false
         }
         draft.amount = LedgerTransactionDraft.amountText(cents)
+        amountEntryIntent = .replaceOnNextDigit
         error = nil
+        return true
+    }
+
+    /// Quick-fill uses the same replacement intent in either layout and across style switches.
+    @discardableResult
+    func setAmount(cents: Int64) -> Bool {
+        guard canChangeDraft, cents > 0, cents <= 9_007_199_254_740_991 else { return false }
+        draft.amount = LedgerTransactionDraft.amountText(cents)
+        amountEntryIntent = .replaceOnNextDigit
+        clearAmountError()
+        return true
+    }
+
+    @discardableResult
+    func updateAmountFromTextInput(_ proposed: String) -> Bool {
+        guard canChangeDraft else { return false }
+        let proposed = LedgerAmountInput.normalizedForEditing(proposed)
+        if amountEntryIntent == .replaceOnNextDigit, proposed.hasPrefix(draft.amount) {
+            let insertion = proposed.dropFirst(draft.amount.count)
+            if insertion.count == 1, let character = insertion.first {
+                if character >= "0", character <= "9", let digit = Int(String(character)) {
+                    return applyKeypad(.digit(digit))
+                }
+                if character == "." { return applyKeypad(.decimal) }
+            }
+        }
+        guard proposed != draft.amount, LedgerAmountInput.acceptsEditingText(proposed) else { return false }
+        draft.amount = proposed
+        amountEntryIntent = .typing
+        clearAmountError()
+        return true
+    }
+
+    private func clearAmountError() {
+        if error == LedgerBillEditError.invalidAmount.localizedDescription { error = nil }
     }
 
     var editorMode: LedgerEditorMode {
@@ -400,8 +561,9 @@ private struct LedgerBillPendingWrite {
     }
 
     func selectMode(_ mode: LedgerEditorMode) {
-        guard mode != editorMode else { return }
-        if draft.isRefund && !draft.refundLinkedTxIds.isEmpty {
+        guard canChangeDraft, mode != editorMode else { return }
+        if draft.isRefund {
+            // An explicitly cleared selection is just as meaningful as a nonempty one.
             retainedRefundLinkedTxIds = draft.refundLinkedTxIds
         }
         switch mode {
@@ -427,55 +589,92 @@ private struct LedgerBillPendingWrite {
             }
         case .refund:
             setRefund(true)
-            if draft.refundLinkedTxIds.isEmpty {
-                if !retainedRefundLinkedTxIds.isEmpty {
-                    draft.refundLinkedTxIds = retainedRefundLinkedTxIds
-                } else if let baselineLinks = baseline?.refundLinkedTxIds, !baselineLinks.isEmpty {
-                    draft.refundLinkedTxIds = baselineLinks
-                }
-            }
+            draft.refundLinkedTxIds = retainedRefundLinkedTxIds
         }
         error = nil
     }
 
-    func applyKeypad(_ key: LedgerKeypadKey) {
-        draft.amount = LedgerKeypadInput.apply(key, to: draft.amount)
-        if error == LedgerBillEditError.invalidAmount.localizedDescription {
-            error = nil
+    /// Return whether a key was accepted so the view emits exactly one haptic, and only for
+    /// real edits. Rejections must not consume replacement intent or clear validation feedback.
+    @discardableResult
+    func applyKeypad(_ key: LedgerKeypadKey) -> Bool {
+        guard canChangeDraft else { return false }
+        let current: String
+        switch key {
+        case .digit, .decimal:
+            current = amountEntryIntent == .replaceOnNextDigit ? "" : draft.amount
+        default:
+            current = draft.amount
         }
+        let candidate = LedgerKeypadInput.apply(key, to: current)
+        // A rejected key cannot consume replacement intent, even if the loaded amount differs
+        // from the empty starting point of the next numeric entry.
+        guard candidate != current else { return false }
+        draft.amount = candidate
+        amountEntryIntent = .typing
+        clearAmountError()
+        return true
     }
 
-    /// Toggles one original expense inside `refundLinkedTxIds` and smartly prefills untouched
-    /// account/note defaults when selecting the first original bill for a new refund.
-    func toggleRefundSource(_ source: LedgerTransaction) {
-        guard source.type == .expense, !source.isRefund else { return }
-        if !draft.isRefund {
-            setRefund(true)
-        }
-        if let idx = draft.refundLinkedTxIds.firstIndex(of: source.id) {
-            draft.refundLinkedTxIds.remove(at: idx)
-            return
-        }
+    /// Both inline cards and the full picker call this reducer, including deselection. The first
+    /// valid original prefills the account and untouched note; accepted changes clear feedback.
+    @discardableResult
+    func toggleRefundSource(_ source: LedgerTransaction) -> Bool {
+        guard canChangeDraft, source.type == .expense, !source.isRefund,
+              !source.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if !draft.isRefund { setRefund(true) }
+        if draft.refundLinkedTxIds.contains(source.id) { return removeRefundSource(id: source.id) }
         let wasEmpty = draft.refundLinkedTxIds.isEmpty
         draft.refundLinkedTxIds.append(source.id)
+        error = nil
         if wasEmpty && transaction == nil {
-            if metadata.accounts.contains(where: { $0.id == source.accountId }) {
-                draft.accountId = source.accountId
+            // Match recording from the detail card: never silently refund to the first active
+            // account when the original account is archived.
+            draft.accountId = source.accountId
+            if ready && !metadata.accounts.contains(where: { $0.id == source.accountId }) {
+                error = Self.inactiveRefundAccount
             }
             if draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let label = source.note.trimmingCharacters(in: .whitespacesAndNewlines)
                 draft.note = label.isEmpty ? "退款" : "退款：" + label
+                generatedRefundNote = draft.note
             }
         }
-        if error == LedgerBillEditError.invalidRefund.localizedDescription {
+        return true
+    }
+
+    func selectAccount(_ id: String) {
+        guard canChangeDraft, metadata.accounts.contains(where: { $0.id == id }) else { return }
+        draft.accountId = id
+        if error == Self.inactiveRefundAccount || error == LedgerBillEditError.missingAccount.localizedDescription {
             error = nil
         }
+    }
+
+    @discardableResult
+    func removeRefundSource(id: String) -> Bool {
+        guard canChangeDraft, draft.refundLinkedTxIds.contains(id) else { return false }
+        if draft.refundLinkedTxIds.count == 1 {
+            clearRefundSources()
+        } else {
+            draft.refundLinkedTxIds.removeAll { $0 == id }
+            error = nil
+        }
+        return true
+    }
+
+    func clearRefundSources() {
+        guard canChangeDraft, !draft.refundLinkedTxIds.isEmpty else { return }
+        draft.refundLinkedTxIds = []
+        if draft.note == generatedRefundNote { draft.note = "" }
+        generatedRefundNote = nil
+        error = nil
     }
 
     /// Resets entry-specific fields after a successful create so "再记一笔" can continue smoothly
     /// while preserving the active mode, category, account, and date.
     func resetForNextEntry() {
-        guard transaction == nil, !saving, !awaitingReconciliation else { return }
+        guard transaction == nil, canChangeDraft else { return }
         draft.amount = ""
         draft.note = ""
         draft.tags = ""
@@ -483,6 +682,10 @@ private struct LedgerBillPendingWrite {
             draft.refundLinkedTxIds = []
         }
         retainedRefundLinkedTxIds = []
+        generatedRefundNote = nil
+        amountEntryIntent = .typing
+        exitBaseline = draft
+        hasEstablishedExitBaseline = true
         error = nil
         committed = false
         pending = nil
@@ -492,7 +695,7 @@ private struct LedgerBillPendingWrite {
     /// keeps the category legal for income and prefers the built-in 退款 category; turning it off
     /// drops the links so a plain income never carries stale references.
     func setRefund(_ value: Bool) {
-        guard draft.isRefund != value else { return }
+        guard canChangeDraft, draft.isRefund != value else { return }
         draft.isRefund = value
         if value {
             draft.type = .income
@@ -508,9 +711,18 @@ private struct LedgerBillPendingWrite {
         }
     }
 
+    /// One explicit "再记一笔" action evaluates via the existing draft body, writes once using
+    /// the existing operationId/CAS gates, and resets only after a confirmed successful create.
+    /// Failures (including ambiguous submissions) keep every input and original link untouched.
+    func saveAndResetForNextEntry(api: APIClient) async -> Bool {
+        guard transaction == nil, await save(api: api) else { return false }
+        resetForNextEntry()
+        return true
+    }
+
     /// Only explicit taps call this. A retry always reuses the frozen request verbatim.
     func save(api: APIClient, retryPending: Bool = false) async -> Bool {
-        guard owner == api.identity, !saving, !committed,
+        guard owner == api.identity, !loading, !saving, !committed,
               (retryPending ? pending != nil : (ready && pending == nil)) else { return false }
         if pending == nil {
             // Freeze the request only after local validation passes. A rejected draft never sent a
@@ -524,7 +736,8 @@ private struct LedgerBillPendingWrite {
                 let request = LedgerBillPendingWrite(operationId: id,
                     path: transaction.map { "/transactions/" + LedgerURL.segment($0.id) } ?? "/transactions",
                     method: transaction == nil ? "POST" : "PATCH",
-                    body: try draft.body(operationId: id, snapshot: snapshot, baseline: baseline), draft: draft)
+                    body: try draft.body(operationId: id, snapshot: snapshot, baseline: baseline), draft: draft,
+                    exitBaseline: exitBaseline, snapshot: snapshot)
                 pending = request
                 LedgerBillPendingWrites.records[api.identity, default: [:]][key] = request
             } catch {
@@ -546,7 +759,7 @@ private struct LedgerBillPendingWrite {
         } catch {
             self.error = error.localizedDescription
             // Validation/CAS rejection cannot have committed. A timeout/5xx/malformed success can.
-            if let failure = error as? APIError, (400..<500).contains(failure.status), failure.status != 408 {
+            if let failure = error as? APIError, failure.isDefinitiveWriteRejection {
                 clearPending(api: api)
                 if failure.status == 409 { ready = false; needsConflictRefresh = true }
             } else {
@@ -558,7 +771,7 @@ private struct LedgerBillPendingWrite {
     }
 
     func reconcile(api: APIClient) async -> Bool {
-        guard owner == api.identity, !saving, let pending else { return false }
+        guard owner == api.identity, !loading, !saving, let pending else { return false }
         saving = true
         error = nil
         let ticket = generation

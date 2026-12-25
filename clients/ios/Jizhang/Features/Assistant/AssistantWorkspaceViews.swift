@@ -4,12 +4,15 @@ struct AssistantSelectionCard: View {
     @StateObject private var selection: AssistantSelectionStore
     let enabled: Bool
     let onGeneration: (AssistantGenerationSnapshot) -> Void
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     init(api: APIClient, conversationID: String, value: JSONValue, enabled: Bool,
          onGeneration: @escaping (AssistantGenerationSnapshot) -> Void) {
         _selection = StateObject(wrappedValue: AssistantSelectionStore(api: api, conversationID: conversationID, value: value))
         self.enabled = enabled; self.onGeneration = onGeneration
     }
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(alignment: .leading, spacing: 12) {
             Label(selection.value["title"].stringValue ?? "请选择", systemImage: "checklist").font(.headline)
             if selection.isRange {
@@ -24,42 +27,58 @@ struct AssistantSelectionCard: View {
             } else {
                 HStack {
                     TextField("搜索名称或备注", text: $selection.query).textFieldStyle(.roundedBorder)
+                        .disabled(selection.editingLocked || selection.loading)
                         .onSubmit { Task { await selection.page(0) } }
-                    Button("搜索") { Task { await selection.page(0) } }
+                    Button("搜索") { Task { await selection.page(0) } }.buttonStyle(.jizhangSecondaryCompact)
+                        .disabled(selection.editingLocked || selection.loading)
                 }
                 ForEach(Array((selection.value["items"].arrayValue ?? []).enumerated()), id: \.offset) { _, item in
                     if let id = item["id"].stringValue {
                         Button { selection.choose(id) } label: {
                             HStack(alignment: .top, spacing: 9) {
                                 Image(systemName: selection.selected.contains(id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(palette.readableTint(palette.accent, minimumContrast: 4.5))
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(item["title"].stringValue ?? "记录").foregroundStyle(.primary)
                                     if let subtitle = item["subtitle"].stringValue { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
                                     if let cents = item["amountCents"].intValue { Text(LedgerFormat.money(cents)).font(.subheadline.monospacedDigit()) }
                                 }
                                 Spacer(minLength: 0)
-                            }.padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(.vertical, 5).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         }.buttonStyle(.plain)
+                            .disabled(selection.editingLocked || selection.loading)
+                            .accessibilityAddTraits(selection.selected.contains(id) ? .isSelected : [])
+                            .accessibilityValue(selection.selected.contains(id) ? "已选择" : "未选择")
                     }
                 }
                 HStack {
                     let offset = selection.value["page"]["offset"].intValue ?? 0
                     let limit = selection.value["page"]["limit"].intValue ?? 30
-                    Button("上一页") { Task { await selection.page(max(0, offset - limit)) } }.disabled(offset == 0 || selection.loading)
+                    Button("上一页") { Task { await selection.page(max(0, offset - limit)) } }
+                        .buttonStyle(.jizhangSecondaryCompact).disabled(offset == 0 || selection.loading || selection.editingLocked)
                     Spacer()
                     if let total = selection.value["page"]["total"].intValue { Text("共 \(total) 项").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
                     Button("下一页") { Task { await selection.page(offset + limit) } }
-                        .disabled(selection.value["page"]["hasMore"].boolValue != true || selection.loading)
+                        .buttonStyle(.jizhangSecondaryCompact)
+                        .disabled(selection.value["page"]["hasMore"].boolValue != true || selection.loading || selection.editingLocked)
                 }
             }
-            if selection.expired { Text("选择卡已过期，请重新读取，账本尚未修改。").font(.caption).foregroundStyle(.secondary) }
-            if let error = selection.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if selection.expired { Text("选择卡已过期，请重新读取，账本尚未修改。").font(.caption).foregroundStyle(palette.warningTint) }
+            if let error = selection.error {
+                Text(error).font(.caption).foregroundStyle(palette.warningTint)
+                if !selection.editingLocked {
+                    Button("重新读取选择") { Task { await selection.page(selection.value["page"]["offset"].intValue ?? 0) } }
+                        .buttonStyle(.jizhangSecondaryCompact).disabled(selection.loading)
+                }
+            }
             Button {
                 Task { if let generation = await selection.answer() { onGeneration(generation) } }
             } label: {
-                HStack { if selection.submitting { ProgressView() }; Text(selection.editingLocked && !selection.submitting ? "核对并重试同一选择" : "使用所选，继续处理") }
+                HStack {
+                    if selection.submitting { ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5)) }
+                    Text(selection.editingLocked && !selection.submitting ? "核对并重试同一选择" : "使用所选，继续处理")
+                }
             }.buttonStyle(.jizhangProminentCompact).disabled(!enabled || !selection.canAnswer)
             Text("选择用于继续处理；涉及修改时仍会先展示草案。")
                 .font(.caption2).foregroundStyle(.secondary)
@@ -95,6 +114,9 @@ struct AssistantWorkspaceResultCard: View {
     let messageID: String
     @Environment(\.openJizhangWorkspace) private var openWorkspace
     @Environment(\.jizhangCanManageInvitations) private var canManageInvitations
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
     init(assistant: AssistantStore, conversationID: String, messageID: String, result: JSONValue) {
         self.assistant = assistant; self.conversationID = conversationID; self.messageID = messageID
         _page = StateObject(wrappedValue: AssistantResultPageStore(api: assistant.api, conversationID: conversationID, messageID: messageID, result: result))
@@ -122,13 +144,13 @@ struct AssistantWorkspaceResultCard: View {
             }
             if let route = nativeRoute {
                     Button("打开相关功能", systemImage: "arrow.up.forward.app") { openWorkspace?(route) }
-                        .buttonStyle(.bordered).disabled(openWorkspace == nil || (route.destination == .invitations && !canManageInvitations))
+                        .buttonStyle(.jizhangSecondaryCompact).disabled(openWorkspace == nil || (route.destination == .invitations && !canManageInvitations))
             }
             if let notice = assistant.nativeCompletionNotices[AssistantStore.nativeSourceKey(conversationID: conversationID, messageID: messageID)] {
                 Text(notice).font(.caption).foregroundStyle(.secondary)
                 if assistant.hasPendingNativeCompletion(conversationID: conversationID, messageID: messageID) {
                     Button("继续原任务") { Task { await assistant.retryNativeCompletion(conversationID: conversationID, messageID: messageID) } }
-                        .buttonStyle(.bordered).disabled(assistant.thread(conversationID).isGenerating)
+                        .buttonStyle(.jizhangSecondaryCompact).disabled(assistant.thread(conversationID).isGenerating)
                 }
             }
         }
@@ -159,16 +181,20 @@ struct AssistantWorkspaceResultCard: View {
             }
             if let offset = data["offset"].intValue, let total = data["total"].intValue {
                 HStack {
-                    Button("上一页") { Task { await page.page(max(0, offset - (data["limit"].intValue ?? 30))) } }.disabled(offset == 0 || page.loading)
+                    Button("上一页") { Task { await page.page(max(0, offset - (data["limit"].intValue ?? 30))) } }.buttonStyle(.jizhangSecondaryCompact).disabled(offset == 0 || page.loading)
                     Spacer()
                     Text("本页 \(rows.count) / 共 \(total) 项").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("下一页") { Task { await page.page(data["nextOffset"].intValue ?? (offset + Int64(rows.count))) } }
-                        .disabled(data["hasMore"].boolValue != true || page.loading)
+                        .buttonStyle(.jizhangSecondaryCompact).disabled(data["hasMore"].boolValue != true || page.loading)
                 }
             }
             if page.loading { ProgressView("正在读取…") }
-            if let error = page.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if let error = page.error {
+                Text(error).font(.caption).foregroundStyle(palette.warningTint)
+                Button("重试读取本页") { Task { await page.page(data["offset"].intValue ?? 0) } }
+                    .buttonStyle(.jizhangSecondaryCompact).disabled(page.loading)
+            }
         }
     }
 
@@ -213,13 +239,20 @@ struct AssistantOrganizationCard: View {
     let conversationID: String
     let messageID: String
     let onPrepared: (() -> Void)?
+    let onPreparingChanged: ((Bool) -> Void)?
     @State private var card: JSONValue
     @State private var selected = Set<String>()
     @State private var loading = false
     @State private var error: String?
-    init(assistant: AssistantStore, conversationID: String, messageID: String, initial: JSONValue, onPrepared: (() -> Void)? = nil) {
+    @State private var preparing = false
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
+    init(assistant: AssistantStore, conversationID: String, messageID: String, initial: JSONValue, onPrepared: (() -> Void)? = nil,
+         onPreparingChanged: ((Bool) -> Void)? = nil) {
         self.assistant = assistant; self.conversationID = conversationID; self.messageID = messageID
         self.onPrepared = onPrepared
+        self.onPreparingChanged = onPreparingChanged
         _card = State(initialValue: initial)
     }
     private var runID: String? { card["runId"].stringValue }
@@ -228,6 +261,9 @@ struct AssistantOrganizationCard: View {
     } }
     private var key: String { "organization:" + messageID }
     private var expired: Bool { runID != nil && (card["expiresAt"].intValue ?? 0) <= Int64(Date().timeIntervalSince1970 * 1_000) }
+    private var frozen: Bool { assistant.workspacePendingBodies[key] != nil }
+    private var busy: Bool { preparing || assistant.workspaceBusy.contains(key) }
+    private var editingLocked: Bool { busy || frozen || loading || expired || assistant.thread(conversationID).composerLocked }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("选择整理建议").font(.headline)
@@ -246,7 +282,9 @@ struct AssistantOrganizationCard: View {
                             if let cents = action["transactionAmountCents"].intValue { Text(LedgerFormat.money(cents)).font(.caption.monospacedDigit()) }
                             if let reason = action["reason"].stringValue { Text(reason).font(.caption).foregroundStyle(.secondary) }
                         }
-                    }.tint(AppTheme.accent).disabled(assistant.workspacePendingBodies[key] != nil)
+                    }.tint(palette.accent).disabled(editingLocked)
+                        .accessibilityValue(selected.contains(id) ? "已选择" : "未选择")
+                        .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
                     DisclosureGroup("修改前后与范围") { AssistantPreviewValues(value: action) }.font(.caption)
                 }
             }
@@ -257,21 +295,44 @@ struct AssistantOrganizationCard: View {
             if card["hasMore"].boolValue == true || (card["offset"].intValue ?? 0) > 0 {
                 HStack {
                     let offset = card["offset"].intValue ?? 0
-                    Button("上一页") { Task { await load(max(0, offset - (card["limit"].intValue ?? 30))) } }.disabled(offset == 0 || loading)
+                    Button("上一页") { Task { await load(max(0, offset - (card["limit"].intValue ?? 30))) } }
+                        .buttonStyle(.jizhangSecondaryCompact).disabled(offset == 0 || busy || frozen || loading)
                     Spacer()
-                    Button("下一页") { Task { await load(offset + (card["limit"].intValue ?? 30)) } }.disabled(card["hasMore"].boolValue != true || loading)
+                    Button("下一页") { Task { await load(offset + (card["limit"].intValue ?? 30)) } }
+                        .buttonStyle(.jizhangSecondaryCompact).disabled(card["hasMore"].boolValue != true || busy || frozen || loading)
                 }
             }
             Button {
-                Task { _ = await assistant.prepareOrganization(in: conversationID, messageID: messageID, runID: runID, selected: selected, onPrepared: onPrepared) }
-            } label: { HStack { if assistant.workspaceBusy.contains(key) { ProgressView() }; Text("为所选 \(selected.count) 项生成确认草案") } }
-                .buttonStyle(.bordered).disabled(selected.isEmpty || expired || assistant.thread(conversationID).composerLocked || assistant.workspaceBusy.contains(key))
-            if expired { Text("建议已过期，请重新分析后再选择。").font(.caption).foregroundStyle(.secondary) }
-            if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                preparing = true; onPreparingChanged?(true)
+                Task {
+                    defer { preparing = false; onPreparingChanged?(false) }
+                    _ = await assistant.prepareOrganization(in: conversationID, messageID: messageID, runID: runID, selected: selected, onPrepared: onPrepared)
+                }
+            } label: {
+                HStack {
+                    if busy { ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5)) }
+                    Text(frozen ? "核对并重试同一草案" : "为所选 \(selected.count) 项生成确认草案")
+                }
+            }
+                .buttonStyle(.jizhangProminentCompact)
+                .disabled((!frozen && (selected.isEmpty || expired)) || loading || assistant.thread(conversationID).composerLocked || busy)
+            if expired { Text("建议已过期，请重新分析后再选择。").font(.caption).foregroundStyle(palette.warningTint) }
+            if frozen { Text("已保留上次所选范围；重试不会扩大范围，也不会直接写入账本。").font(.caption).foregroundStyle(.secondary) }
+            if let notice = assistant.thread(conversationID).actionNotice { Text(notice).font(.caption).foregroundStyle(palette.warningTint) }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(palette.warningTint)
+                Button("重新读取建议") { Task { await load(card["offset"].intValue ?? 0) } }
+                    .buttonStyle(.jizhangSecondaryCompact).disabled(busy || frozen || loading)
+            }
+        }
+        .onAppear {
+            if let retained = assistant.workspacePendingBodies[key]?["actionIds"].arrayValue {
+                selected = Set(retained.compactMap(\.stringValue))
+            }
         }
     }
     private func load(_ offset: Int64) async {
-        guard !loading else { return }; loading = true; error = nil; defer { loading = false }
+        guard !loading, !busy, !frozen else { return }; loading = true; error = nil; defer { loading = false }
         do {
             let path: String
             var fields: [String: JSONValue] = ["offset": .integer(offset), "limit": .integer(30)]
@@ -294,20 +355,35 @@ struct AssistantCapabilityView: View {
     @State private var itemAction: String?
     @State private var items: [JSONValue] = []
     @State private var itemError: String?
+    @State private var loadingItems = false
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
     var body: some View {
         List {
-            if let error = assistant.workspaceError { Section { Text(error); Button("重试") { Task { await assistant.loadCapabilities() } } } }
+            if let error = assistant.workspaceError {
+                Section {
+                    LedgerErrorView(message: error, showingPrevious: assistant.workspaceCapabilities != nil) {
+                        Task { await assistant.loadCapabilities() }
+                    }.jizhangThemedRow()
+                }
+            }
             if itemAction != nil {
                 Section("选择物品") {
-                    if let itemError { Text(itemError) }
+                    if loadingItems { ProgressView("读取物品…").jizhangThemedRow() }
+                    if let itemError {
+                        LedgerErrorView(message: itemError, showingPrevious: !items.isEmpty) { Task { await loadItems() } }.jizhangThemedRow()
+                    } else if items.isEmpty && !loadingItems {
+                        Text("暂无可选择的物品。").foregroundStyle(.secondary).jizhangThemedRow()
+                    }
                     ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                         if let id = item["id"].stringValue, let destination = itemAction {
                             Button(AssistantToolPresentation.rowTitle(item, index: index)) {
                                 open(.object(["destination": .string(destination), "itemId": .string(id)]))
-                            }
+                            }.jizhangThemedRow()
                         }
                     }
-                    Button("取消物品选择") { itemAction = nil }
+                    Button("取消物品选择") { itemAction = nil }.buttonStyle(.jizhangSecondary).jizhangThemedRow()
                 }
             }
             Section("在对话中处理") {
@@ -317,9 +393,10 @@ struct AssistantCapabilityView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(AssistantToolPresentation.title(name)).foregroundStyle(.primary)
                                 Text(item["description"].stringValue ?? "").font(.caption).foregroundStyle(.secondary)
-                                Text(item["access"].stringValue == "write" ? "修改前需要你的确认" : "读取与分析").font(.caption2).foregroundStyle(AppTheme.accent)
+                                Text(item["access"].stringValue == "write" ? "修改前需要你的确认" : "读取与分析")
+                                    .font(.caption2).foregroundStyle(palette.readableTint(palette.accent, minimumContrast: 4.5))
                             }.padding(.vertical, 3)
-                        }
+                        }.jizhangThemedRow()
                     }
                 }
             }
@@ -330,13 +407,14 @@ struct AssistantCapabilityView: View {
                             itemAction = item["destination"].stringValue
                             Task { await loadItems() }
                         } else { open(item) }
-                    }.disabled(openWorkspace == nil || (item["requiresCapability"].stringValue == "manageInvitations" && !canManageInvitations))
-                    if item["requiresCapability"].stringValue == "manageInvitations" && !canManageInvitations { Text("当前账户没有邀请管理权限").font(.caption).foregroundStyle(.secondary) }
+                    }.disabled(openWorkspace == nil || (item["requiresCapability"].stringValue == "manageInvitations" && !canManageInvitations)).jizhangThemedRow()
+                    if item["requiresCapability"].stringValue == "manageInvitations" && !canManageInvitations { Text("当前账户没有邀请管理权限").font(.caption).foregroundStyle(.secondary).jizhangThemedRow() }
                 }
             }
-        }.navigationTitle("助手能做什么").searchable(text: $query, prompt: "搜索功能")
+        }.jizhangThemedList().navigationTitle("助手能做什么").navigationBarTitleDisplayMode(.inline).searchable(text: $query, prompt: "搜索功能")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .task { await assistant.loadCapabilities() }
+            .refreshable { await assistant.loadCapabilities(); if itemAction != nil { await loadItems() } }
     }
     private func matches(_ item: JSONValue) -> Bool {
         query.isEmpty || AssistantToolPresentation.title(item["name"].stringValue ?? "").localizedCaseInsensitiveContains(query)
@@ -347,7 +425,13 @@ struct AssistantCapabilityView: View {
         dismiss(); openWorkspace?(route)
     }
     private func loadItems() async {
-        do { let response: JSONValue = try await assistant.api.request("/items"); items = response["items"].arrayValue ?? []; itemError = nil }
-        catch { itemError = error.localizedDescription }
+        guard !loadingItems else { return }
+        loadingItems = true; itemError = nil
+        defer { loadingItems = false }
+        do {
+            let response: JSONValue = try await assistant.api.request("/items")
+            guard !Task.isCancelled else { return }
+            items = response["items"].arrayValue ?? []
+        } catch { if !Task.isCancelled { itemError = error.localizedDescription } }
     }
 }

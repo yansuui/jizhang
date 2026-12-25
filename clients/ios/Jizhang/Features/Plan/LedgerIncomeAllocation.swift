@@ -46,11 +46,9 @@ struct LedgerIncomeAllocationRequest: Equatable {
         ])
     }
 
-    /// A 4xx other than a timeout is a rejection: nothing was written. Everything else leaves the
-    /// outcome unknown, so the frozen body must be replayed rather than rebuilt.
     static func isAmbiguous(_ error: Error) -> Bool {
         guard let failure = error as? APIError else { return true }
-        return !(400..<500).contains(failure.status) || failure.status == 408
+        return !failure.isDefinitiveWriteRejection
     }
 }
 
@@ -61,10 +59,17 @@ struct LedgerIncomeAllocationRequest: Equatable {
     @Published private(set) var errors: [String: String] = [:]
     @Published private(set) var needsRetry: Set<String> = []
     private var pending: [String: LedgerIncomeAllocationRequest] = [:]
+    private var owner: UUID?
+
+    private func claim(_ api: APIClient) -> Bool {
+        guard owner == nil || owner == api.identity else { return false }
+        owner = api.identity
+        return true
+    }
 
     /// Reads the current ratio revision and the bill's source token, then writes the split.
     func allocate(_ bill: LedgerTransaction, api: APIClient) async -> Bool {
-        guard busyId == nil else { return false }
+        guard claim(api), busyId == nil else { return false }
         if let retained = pending[bill.id] { return await submit(retained, api: api) }
         busyId = bill.id
         errors[bill.id] = nil
@@ -73,6 +78,7 @@ struct LedgerIncomeAllocationRequest: Equatable {
                 "/financial-planning/bill-purposes/" + LedgerURL.segment(bill.id))
             async let configuration: LedgerFundConfiguration = api.request("/financial-funds/config")
             let (facts, config) = try await (snapshot, configuration)
+            try Task.checkCancellation()
             try config.validate()
             guard facts.billPurpose.transactionId == bill.id else { throw LedgerDataError.invalidResponse }
             let request = LedgerIncomeAllocationRequest(transactionId: bill.id, facts: facts.billPurpose,
@@ -92,7 +98,7 @@ struct LedgerIncomeAllocationRequest: Equatable {
 
     /// Replays a frozen request after an unknown outcome; the operation id makes it idempotent.
     func retry(_ bill: LedgerTransaction, api: APIClient) async -> Bool {
-        guard busyId == nil, let retained = pending[bill.id] else { return false }
+        guard claim(api), busyId == nil, let retained = pending[bill.id] else { return false }
         return await submit(retained, api: api)
     }
 
@@ -112,6 +118,8 @@ struct LedgerIncomeAllocationRequest: Equatable {
             api.notifyLedgerChanged()
             return true
         } catch is CancellationError {
+            needsRetry.insert(request.transactionId)
+            errors[request.transactionId] = "提交已中断，结果尚未确认。请重试同一请求，不会重复分配。"
             return false
         } catch {
             if LedgerIncomeAllocationRequest.isAmbiguous(error) {
@@ -135,14 +143,17 @@ struct LedgerIncomeAllocationRequest: Equatable {
     @ObservedObject var store: LedgerIncomeAllocationStore
     var onAllocated: (() -> Void)? = nil
     var compact = false
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(alignment: .leading, spacing: 6) {
             if store.needsRetry.contains(bill.id) {
                 Button { Task { await run() } } label: {
                     Label("重试上次分配", systemImage: "arrow.clockwise").font(.footnote)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.jizhangSecondaryCompact)
                 .disabled(store.busyId != nil)
             } else {
                 Button { Task { await run() } } label: {
@@ -157,7 +168,7 @@ struct LedgerIncomeAllocationRequest: Equatable {
                 .accessibilityHint("按当前四用途比例把这一笔收入拆成四份；不会记成工资")
             }
             if let message = store.errors[bill.id] {
-                Text(message).font(.caption).foregroundStyle(.orange)
+                Text(message).font(.caption).foregroundStyle(palette.warningTint)
             }
         }
     }
@@ -186,20 +197,31 @@ struct LedgerIncomeAllocationRequest: Equatable {
     private var offset = 0
     private var total = 0
     private var generation = 0
+    private var owner: UUID?
+
+    private func claim(_ api: APIClient) -> Bool {
+        guard owner == nil || owner == api.identity else { return false }
+        owner = api.identity
+        return true
+    }
 
     var hasMore: Bool { offset < total }
 
     func reload(api: APIClient) async {
+        guard claim(api) else { return }
         generation += 1
         let ticket = generation
         loading = true
+        loadingMore = false
         error = nil
         offset = 0
         total = 0
         scanned = 0
         defer { if generation == ticket { loading = false } }
         do {
-            metadata = try await LedgerMetadata.load(api: api)
+            let names = try await LedgerMetadata.load(api: api)
+            guard generation == ticket, !Task.isCancelled else { return }
+            metadata = names
             var found: [LedgerTransaction] = []
             while found.isEmpty {
                 let expected = offset
@@ -223,7 +245,7 @@ struct LedgerIncomeAllocationRequest: Equatable {
     }
 
     func loadMore(api: APIClient) async {
-        guard hasMore, !loading, !loadingMore else { return }
+        guard claim(api), hasMore, !loading, !loadingMore else { return }
         let ticket = generation
         loadingMore = true
         error = nil
@@ -263,7 +285,7 @@ struct LedgerIncomeAllocationRequest: Equatable {
 }
 
 @MainActor struct LedgerUnallocatedRefundView: View {
-    let api: APIClient
+    @ObservedObject var api: APIClient
     @StateObject private var store = LedgerUnallocatedRefundStore()
     @StateObject private var allocation = LedgerIncomeAllocationStore()
 
@@ -271,22 +293,22 @@ struct LedgerIncomeAllocationRequest: Equatable {
         List {
             Section {
                 Text("退款不占用单一用途：确认后按当前比例拆进四用途。未确认的退款会在计划页显示为「退款待核对」，且不计入余额。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(.secondary).jizhangThemedRow()
                 if store.scanned > 0 {
                     Text("已检查 \(store.scanned) 笔收入，找到 \(store.items.count) 笔待分配退款。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary).jizhangThemedRow()
                 }
             }
-            if store.loading && !store.hasLoaded { LedgerLoadingView(title: "正在读取退款…") }
+            if store.loading && !store.hasLoaded { LedgerLoadingView(title: "正在读取退款…").jizhangThemedRow() }
             if let error = store.error {
                 LedgerErrorView(message: error, showingPrevious: !store.items.isEmpty) {
                     Task { await store.reload(api: api) }
-                }
+                }.jizhangThemedRow()
             }
             if store.hasLoaded && store.items.isEmpty && store.error == nil && !store.hasMore {
                 LedgerEmptyView(title: "没有待分配的退款",
                                 message: "所有退款都已按比例分配。",
-                                symbol: "checkmark.seal")
+                                symbol: "checkmark.seal").jizhangThemedRow()
             }
             ForEach(store.items) { bill in
                 VStack(alignment: .leading, spacing: 8) {
@@ -294,7 +316,7 @@ struct LedgerIncomeAllocationRequest: Equatable {
                     LedgerAllocationAction(api: api, bill: bill, store: allocation) {
                         store.remove(bill.id)
                     }
-                }.padding(.vertical, 4)
+                }.padding(.vertical, 4).jizhangThemedRow()
             }
             if store.hasMore {
                 Button { Task { await store.loadMore(api: api) } } label: {
@@ -303,13 +325,14 @@ struct LedgerIncomeAllocationRequest: Equatable {
                         if store.loadingMore { ProgressView() } else { Text("继续查找待分配退款") }
                         Spacer()
                     }
-                }.disabled(store.loading || store.loadingMore)
+                }.buttonStyle(.jizhangSecondary).disabled(store.loading || store.loadingMore).jizhangThemedRow()
             }
         }
-        .navigationTitle("退款分配")
+        .jizhangThemedList().navigationTitle("退款分配")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.reload(api: api) }
         .task { if !store.hasLoaded { await store.reload(api: api) } }
+        .onChange(of: api.ledgerRevision) { _, _ in Task { await store.reload(api: api) } }
     }
 }
 

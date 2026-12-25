@@ -45,7 +45,12 @@ def source_objects(folder: str, build_prefix: str = "") -> tuple[list[str], list
     file name carries the owning phase. `build_prefix` must therefore be unique per phase.
     """
     refs, builds = [], []
-    for path in sorted((ROOT / folder).rglob("*.swift")):
+    # pathlib compares paths case-insensitively on Windows only. Keep the same source order
+    # on macOS CI and developer machines, with the original spelling as a stable tie-breaker.
+    def source_order(path: Path) -> tuple[tuple[str, ...], str]:
+        return tuple(part.casefold() for part in path.parts), path.as_posix()
+
+    for path in sorted((ROOT / folder).rglob("*.swift"), key=source_order):
         relative = path.relative_to(ROOT).as_posix()
         ref_name = f"ref:{relative}"
         key = identifier(ref_name)

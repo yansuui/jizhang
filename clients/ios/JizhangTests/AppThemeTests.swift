@@ -97,6 +97,37 @@ final class AppThemeTests: XCTestCase {
         XCTAssertEqual(zeroWidth, [0, 0])
     }
 
+    func testSegmentedRatioWeightsDoNotOverflowForLargeFiniteValues() {
+        let weights = SegmentedRatioBar.normalizedWeights([.greatestFiniteMagnitude, .greatestFiniteMagnitude, 0])
+        XCTAssertEqual(weights.count, 3)
+        XCTAssertEqual(weights[0], 0.5, accuracy: 0.0001)
+        XCTAssertEqual(weights[1], 0.5, accuracy: 0.0001)
+        XCTAssertEqual(weights[2], 0)
+        XCTAssertEqual(SegmentedRatioBar.segmentWidths(weights: [0.5, 0.5], usableWidth: .infinity), [0, 0])
+    }
+
+    func testSemanticTextRemainsReadableOnElevatedRows() {
+        for preset in AppThemePreset.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let palette = preset.palette(for: scheme)
+                for tint in [palette.incomeTint, palette.expenseTint, palette.warningTint] {
+                    XCTAssertGreaterThanOrEqual(
+                        AppThemePalette.contrastRatio(foreground: UIColor(tint), background: UIColor(palette.elevatedRow)),
+                        4.5, "\(preset.rawValue) \(scheme) semantic text is unreadable on elevated rows"
+                    )
+                }
+            }
+        }
+    }
+
+    func testReadableTintUsesTheActualBackgroundNotOnlyTheAppearance() {
+        let palette = AppThemePreset.lime.palette(for: .light)
+        let adjusted = palette.readableTint(.black, on: .black, minimumContrast: 4.5)
+        XCTAssertGreaterThanOrEqual(
+            AppThemePalette.contrastRatio(foreground: UIColor(adjusted), background: .black), 4.5
+        )
+    }
+
     func testChartColorHandlesIntMinSafely() {
         let palette = AppThemePreset.lime.palette(for: .light)
         _ = palette.chartColor(at: Int.min)
@@ -154,6 +185,79 @@ final class AppThemeTests: XCTestCase {
                         "\(preset.rawValue) \(scheme) chart icon contrast \(ratio) < 4.0"
                     )
                 }
+            }
+        }
+    }
+
+    func testCriticalAccentTokensKeepVisibleContrast() {
+        for preset in AppThemePreset.allCases {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let palette = preset.palette(for: scheme)
+                let card = UIColor(palette.cardSurface)
+                let canvas = UIColor(palette.canvas)
+                let label = "\(preset.rawValue) \(scheme)"
+
+                let highlightRatio = AppThemePalette.contrastRatio(
+                    foreground: UIColor(palette.highlightBar),
+                    background: canvas
+                )
+                XCTAssertGreaterThanOrEqual(
+                    highlightRatio, 3.0,
+                    "\(label) highlightBar on canvas \(highlightRatio) < 3.0"
+                )
+
+                let warningRatio = AppThemePalette.contrastRatio(
+                    foreground: UIColor(palette.warningTint),
+                    background: card
+                )
+                XCTAssertGreaterThanOrEqual(
+                    warningRatio, 4.5,
+                    "\(label) warningTint on card \(warningRatio) < 4.5"
+                )
+
+                let expenseRatio = AppThemePalette.contrastRatio(
+                    foreground: UIColor(palette.expenseTint),
+                    background: card
+                )
+                XCTAssertGreaterThanOrEqual(
+                    expenseRatio, 4.5,
+                    "\(label) expenseTint on card \(expenseRatio) < 4.5"
+                )
+            }
+        }
+
+        // The graphite primary chart tone previously disappeared into dark card surfaces.
+        let graphiteDark = AppThemePreset.graphite.palette(for: .dark)
+        let chartRatio = AppThemePalette.contrastRatio(
+            foreground: UIColor(graphiteDark.chartPalette[0]),
+            background: UIColor(graphiteDark.cardSurface)
+        )
+        XCTAssertGreaterThanOrEqual(chartRatio, 3.0, "graphite dark chartPalette[0] \(chartRatio) < 3.0")
+    }
+
+    func testReadableTintClampsUnreadableColors() {
+        for preset in AppThemePreset.allCases {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let palette = preset.palette(for: scheme)
+                // A foreground identical to the card is the worst case: it must be pushed
+                // just far enough toward the readable ink to clear the requested ratio.
+                let adjusted = palette.readableTint(palette.cardSurface, minimumContrast: 3.2)
+                let ratio = AppThemePalette.contrastRatio(
+                    foreground: UIColor(adjusted),
+                    background: UIColor(palette.cardSurface)
+                )
+                XCTAssertGreaterThanOrEqual(
+                    ratio, 3.2,
+                    "\(preset.rawValue) \(scheme) readableTint \(ratio) < 3.2"
+                )
+
+                // Colors that already pass must be returned unchanged.
+                let readable = palette.isDark ? Color.white : Color.black
+                XCTAssertEqual(
+                    palette.readableTint(readable, minimumContrast: 3.2),
+                    readable,
+                    "\(preset.rawValue) \(scheme) readableTint changed an already-readable color"
+                )
             }
         }
     }

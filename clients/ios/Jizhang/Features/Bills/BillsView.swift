@@ -152,6 +152,7 @@ struct LedgerTransactionPage: Decodable {
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.jizhangAccountScope) private var accountScope
     @ObservedObject private var pinStore = RefundSourcePinStore.shared
 
@@ -267,11 +268,12 @@ struct LedgerTransactionPage: Decodable {
                         }
                     }
 
-                    ForEach(Array(grouped.enumerated()), id: \.element.0) { groupIndex, group in
+                    // Lazy groups are recycled while scrolling; entrance state would restart and
+                    // briefly hide an already-read day. Keep stable day identities and no entrance.
+                    ForEach(grouped, id: \.0) { group in
                         let day = group.0
                         let transactions = group.1
                         dayCard(day: day, transactions: transactions, palette: palette)
-                            .staggeredAppear(index: min(groupIndex, 6))
                     }
 
                     if store.hasLoaded && !store.items.isEmpty {
@@ -304,11 +306,11 @@ struct LedgerTransactionPage: Decodable {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, -8)
                 .padding(.bottom, 28)
                 .zIndex(1)
             }
         }
+        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
     }
@@ -402,14 +404,21 @@ struct LedgerTransactionPage: Decodable {
                         StatusBadgePill(title: "#" + tag, color: palette.chartPalette[2])
                     }
                     Spacer()
-                    Button("清除") {
-                        withAnimation(AppMotion.snappy) {
+                    Button {
+                        withAnimation(AppMotion.resolveMotion(AppMotion.snappy, reduceMotion: reduceMotion)) {
                             query.categoryId = nil
                             query.tag = nil
                         }
+                    } label: {
+                        Text("清除")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除分类和标签筛选")
+                    .accessibilityIdentifier("bill-filter-clear")
                 }
             }
             dailySummaryStatus
@@ -434,7 +443,7 @@ struct LedgerTransactionPage: Decodable {
                 .accessibilityLabel("每日合计不可用：" + LedgerBillDates.dailySummaryHint)
         } else if let error = store.summaryError {
             Text("每日合计暂不可用：" + error)
-                .font(.caption).foregroundStyle(.red)
+                .font(.caption).foregroundStyle(preset.palette(for: colorScheme).warningTint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel("每日合计暂不可用")
         }
@@ -475,7 +484,7 @@ struct LedgerTransactionPage: Decodable {
             Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 34)
+        .frame(minHeight: 44)
         .background(palette.elevatedRow, in: Capsule())
         .contentShape(Capsule())
     }
@@ -487,7 +496,7 @@ struct LedgerTransactionPage: Decodable {
     }
 
     private func selectBill(_ id: String) {
-        withAnimation(AppMotion.snappy) {
+        withAnimation(AppMotion.resolveMotion(AppMotion.snappy, reduceMotion: reduceMotion)) {
             selectedBill = LedgerBillSelection(id: id)
         }
     }
@@ -527,7 +536,7 @@ struct LedgerDaySummaryHeader: View {
             }
             if summaryAvailable {
                 if dynamicTypeSize.isAccessibilitySize {
-                    VStack(spacing: 10) { metrics(intrinsicWidth: false, palette: palette) }
+                    VStack(alignment: .leading, spacing: 10) { metrics(intrinsicWidth: false, palette: palette) }
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: 12) { metrics(intrinsicWidth: true, palette: palette) }
@@ -544,20 +553,10 @@ struct LedgerDaySummaryHeader: View {
     }
 
     @ViewBuilder private func metrics(intrinsicWidth: Bool, palette: AppThemePalette) -> some View {
-        metric("支出", amount: summary.map { LedgerFormat.money($0.expenseCents) }, symbol: "arrow.up.right", tint: palette.expenseTint, intrinsicWidth: intrinsicWidth)
-        metric("收入", amount: summary.map { LedgerFormat.money($0.incomeCents) }, symbol: "arrow.down.left", tint: palette.incomeTint, intrinsicWidth: intrinsicWidth)
-    }
-
-    private func metric(_ title: String, amount: String?, symbol: String, tint: Color, intrinsicWidth: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Label(title, systemImage: symbol).font(.caption2.weight(.medium)).foregroundStyle(tint)
-            Text(amount ?? "—")
-                .font(.system(.subheadline, design: .rounded).weight(.bold)).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.4)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: intrinsicWidth, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        LedgerDaySummaryMetric(title: "支出", amount: summary.map { LedgerFormat.money($0.expenseCents) },
+                               symbol: "arrow.up.right", tint: palette.expenseTint, intrinsicWidth: intrinsicWidth)
+        LedgerDaySummaryMetric(title: "收入", amount: summary.map { LedgerFormat.money($0.incomeCents) },
+                               symbol: "arrow.down.left", tint: palette.incomeTint, intrinsicWidth: intrinsicWidth)
     }
 
     private var dayStart: Int64 {
@@ -572,18 +571,48 @@ struct LedgerDaySummaryHeader: View {
     }
 }
 
+/// Natural widths decide whether the two totals fit side by side. In the vertical fallback,
+/// allow the complete integer-cent amount to wrap, even at maximum Dynamic Type, never to 6pt.
+struct LedgerDaySummaryMetric: View {
+    let title: String
+    let amount: String?
+    let symbol: String
+    let tint: Color
+    let intrinsicWidth: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(title, systemImage: symbol).font(.caption2.weight(.medium)).foregroundStyle(tint)
+            Text(amount ?? "—")
+                .font(.system(.subheadline, design: .rounded).weight(.bold)).monospacedDigit()
+                .lineLimit(intrinsicWidth ? 1 : nil).minimumScaleFactor(0.75)
+                .layoutPriority(1)
+                .foregroundStyle(.primary)
+                .privacySensitive()
+        }
+        .fixedSize(horizontal: intrinsicWidth, vertical: true)
+        .frame(maxWidth: intrinsicWidth ? nil : .infinity, alignment: .leading)
+    }
+}
+
 /// 系统 sheet 内的账单详情（物品详情等既有入口复用同一张卡片）。
 @MainActor struct LedgerBillDetailSheet: View {
     let api: APIClient
     let transactionID: String
     let metadata: LedgerMetadata
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         LedgerBillDetailCard(api: api, transactionID: transactionID, metadata: metadata,
                              onClose: { dismiss() })
-            .padding(24)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.opacity(0.28).ignoresSafeArea())
+            // The system sheet owns its dimming and pull-to-dismiss; no second black mask.
+            .background(palette.canvas)
+            .presentationBackground(palette.canvas)
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
     }
@@ -593,16 +622,20 @@ struct LedgerDaySummaryHeader: View {
 struct LedgerBillDetailContent: View {
     let transaction: LedgerTransaction
     let metadata: LedgerMetadata
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         VStack(spacing: 20) {
             LedgerCard {
                 VStack(spacing: 12) {
-                    LedgerSymbol(name: transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right"))
+                    LedgerSymbol(name: transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right"),
+                                 color: transaction.type == .income ? palette.incomeTint : palette.expenseTint)
                     Text(transaction.kindTitle).font(.subheadline).foregroundStyle(.secondary)
                     Text(transaction.sign + LedgerFormat.money(transaction.amountCents))
                         .font(.system(.largeTitle, design: .rounded).weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(transaction.type == .income ? AppTheme.accent : Color.primary)
-                        .minimumScaleFactor(0.6).lineLimit(1)
+                        .foregroundStyle(transaction.type == .income ? palette.incomeTint : palette.expenseTint)
+                        .minimumScaleFactor(0.75).lineLimit(1).layoutPriority(1)
                 }.frame(maxWidth: .infinity).padding(.vertical, 14)
             }
             LedgerCard {

@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/artifacts build/logs
+python3 scripts/verify_palette.py
 python3 scripts/generate_project.py
 plutil -lint Jizhang.xcodeproj/project.pbxproj Jizhang/Info.plist Jizhang/Jizhang.entitlements \
   Jizhang/PrivacyInfo.xcprivacy JizhangWidgets/Info.plist JizhangWidgets/JizhangWidgets.entitlements

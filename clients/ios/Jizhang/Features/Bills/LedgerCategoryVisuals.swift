@@ -35,19 +35,22 @@ enum LedgerCategoryVisuals {
         return symbol(icon: icon, type: transaction.type, isRefund: transaction.isRefund)
     }
 
-    /// Parses a positive 24-bit RGB integer (`0xRRGGBB`) returned by the server into a SwiftUI `Color`,
-    /// falling back to the active theme's chart palette when unset or out of range.
-    static func color(hexInt: Int64, fallbackIndex: Int, palette: AppThemePalette) -> Color {
-        guard hexInt > 0, hexInt <= 0xFFFFFF else {
-            return palette.chartColor(at: fallbackIndex)
+    /// Resolves server hex metadata against the real unselected icon circle (elevatedRow).
+    /// Selected tiles continue using this fill with the editor's existing `contrastingInk`.
+    static func color(hexInt: Int64, fallbackIndex: Int, palette: AppThemePalette, on surface: Color? = nil) -> Color {
+        let source: Color
+        if hexInt > 0, hexInt <= 0xFFFFFF {
+            source = Color(red: Double((hexInt >> 16) & 0xFF) / 255,
+                           green: Double((hexInt >> 8) & 0xFF) / 255,
+                           blue: Double(hexInt & 0xFF) / 255)
+        } else {
+            source = palette.chartColor(at: fallbackIndex)
         }
-        let r = Double((hexInt >> 16) & 0xFF) / 255.0
-        let g = Double((hexInt >> 8) & 0xFF) / 255.0
-        let b = Double(hexInt & 0xFF) / 255.0
-        return Color(red: r, green: g, blue: b)
+        return palette.readableTint(source, on: surface ?? palette.elevatedRow, minimumContrast: 4.5)
     }
 
-    static func color(for category: LedgerCategory, index: Int, palette: AppThemePalette) -> Color {
-        color(hexInt: category.color, fallbackIndex: index, palette: palette)
+    static func color(for category: LedgerCategory, index: Int, palette: AppThemePalette, on surface: Color? = nil) -> Color {
+        color(hexInt: category.color, fallbackIndex: index, palette: palette, on: surface)
     }
+
 }

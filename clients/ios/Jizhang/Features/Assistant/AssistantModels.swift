@@ -306,3 +306,179 @@ enum AssistantPath {
     }
     static func conversation(_ id: String) -> String { "/assistant/conversations/\(segment(id))" }
 }
+
+
+/// The UI and store share the exact UTF-16 limit used by the assistant API.
+enum AssistantComposerPolicy {
+    static let maximumLength = 2_000
+    static func canSend(_ draft: String, locked: Bool) -> Bool {
+        !locked && draft.utf16.count <= maximumLength &&
+            !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// Following is earned by an observed bottom position, never by an absent lazy sentinel.
+/// Finger lift is not scroll completion: iOS 17 waits for geometry to settle, and iOS 18
+/// also reports the native scroll phase. A queued token scroll rechecks this state.
+struct AssistantScrollFollowState {
+    private(set) var positionAvailable = false
+    private(set) var nearBottom = false
+    private(set) var following = false
+    private var scrollActive = false
+    private(set) var userScrollInProgress = false
+    private(set) var hasNewContent = false
+    private(set) var motionRevision = 0
+    private var lastContentOffset: Double?
+    private var explicitBottomRequest = false
+    private var initialPositionConsumed = false
+    private var userHasNavigated = false
+
+    var canPerformScroll: Bool {
+        !userScrollInProgress && (explicitBottomRequest || (following && positionAvailable))
+    }
+
+    mutating func observe(bottom: Double?, viewportHeight: Double, contentOffset: Double?) {
+        if let offset = contentOffset, offset.isFinite {
+            if let previous = lastContentOffset, abs(offset - previous) > 0.1 {
+                motionRevision += 1
+                // Includes VoiceOver/keyboard scrolling, not only touch dragging. Content
+                // growth changes the bottom coordinate, but not this offset.
+                if offset < previous - 0.1 {
+                    following = false
+                    explicitBottomRequest = false
+                    userScrollInProgress = true
+                    userHasNavigated = true
+                }
+            }
+            lastContentOffset = offset
+        } else {
+            lastContentOffset = nil
+        }
+        positionAvailable = bottom.map { $0.isFinite && $0 >= 0 } == true &&
+            viewportHeight.isFinite && viewportHeight > 0
+        nearBottom = positionAvailable && (bottom ?? .infinity) <= viewportHeight + 44
+        guard positionAvailable else { following = false; return }
+        if nearBottom && !userScrollInProgress {
+            following = true
+            explicitBottomRequest = false
+            hasNewContent = false
+        }
+    }
+
+    mutating func setScrollActive(_ active: Bool) {
+        guard active != scrollActive else { return }
+        scrollActive = active
+        guard active else { return }
+        userScrollInProgress = true
+        userHasNavigated = true
+        following = false
+        explicitBottomRequest = false
+        motionRevision += 1
+    }
+
+    var settleRevision: Int? {
+        userScrollInProgress && !scrollActive ? motionRevision : nil
+    }
+
+    mutating func settleUserScroll(ifUnchangedSince revision: Int) {
+        guard revision == settleRevision else { return }
+        userScrollInProgress = false
+        following = positionAvailable && nearBottom
+        if following { hasNewContent = false }
+    }
+
+    @discardableResult mutating func contentChanged() -> Bool {
+        let shouldFollow = following && positionAvailable && !userScrollInProgress
+        if !shouldFollow { hasNewContent = true }
+        return shouldFollow
+    }
+
+    mutating func returnToBottom() {
+        explicitBottomRequest = true
+        userScrollInProgress = false
+        scrollActive = false
+        hasNewContent = false
+        initialPositionConsumed = true
+    }
+
+    @discardableResult mutating func positionInitialHistory() -> Bool {
+        guard !initialPositionConsumed else { return false }
+        initialPositionConsumed = true
+        guard !userHasNavigated, !userScrollInProgress else { return false }
+        explicitBottomRequest = true
+        return true
+    }
+}
+
+struct AssistantMarkdownBlock: Identifiable, Equatable {
+    enum Kind: Equatable { case paragraph, heading(Int), listItem(String), code(String) }
+    let id: Int
+    let kind: Kind
+    let text: String
+}
+
+/// Native, display-only Markdown: no WebView/HTML or interpretation of tool instructions.
+/// Each incomplete streaming block remains visible; unmatched inline delimiters use the
+/// native Markdown parser's literal fallback rather than dropping the unfinished suffix.
+enum AssistantMarkdown {
+    static func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+
+    static func blocks(_ text: String) -> [AssistantMarkdownBlock] {
+        var output: [AssistantMarkdownBlock] = []
+        var paragraph: [String] = []
+        var code: [String] = []
+        var fence: String?
+        var language = ""
+        var openingFence = ""
+        func append(_ kind: AssistantMarkdownBlock.Kind, _ value: String) {
+            output.append(AssistantMarkdownBlock(id: output.count, kind: kind, text: value))
+        }
+        func flushParagraph() {
+            if !paragraph.isEmpty { append(.paragraph, paragraph.joined(separator: "\n")); paragraph = [] }
+        }
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let activeFence = fence {
+                if trimmed.hasPrefix(activeFence), trimmed.dropFirst(activeFence.count).allSatisfy({ $0 == activeFence.first || $0.isWhitespace }) {
+                    append(.code(language), code.joined(separator: "\n"))
+                    code = []; fence = nil
+                } else { code.append(line) }
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                flushParagraph()
+                let marker = String(trimmed.prefix(3))
+                fence = marker
+                language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                openingFence = line
+                continue
+            }
+            if trimmed.isEmpty { flushParagraph(); continue }
+            let heading = trimmed.prefix { $0 == "#" }.count
+            if (1...6).contains(heading), trimmed.dropFirst(heading).first == " " {
+                flushParagraph()
+                append(.heading(heading), String(trimmed.dropFirst(heading + 1)))
+            } else if let (marker, body) = listItem(trimmed) {
+                flushParagraph()
+                append(.listItem(marker), body)
+            } else { paragraph.append(line) }
+        }
+        flushParagraph()
+        if fence != nil {
+            // A just-arrived opening fence stays visible until its body arrives.
+            append(.code(language), code.isEmpty || code.allSatisfy(\.isEmpty) ? openingFence : code.joined(separator: "\n"))
+        }
+        return output
+    }
+
+    private static func listItem(_ line: String) -> (String, String)? {
+        if ["- ", "* ", "+ "].contains(where: line.hasPrefix) { return ("•", String(line.dropFirst(2))) }
+        let digits = line.prefix { $0.isASCII && $0.isNumber }
+        guard !digits.isEmpty, digits.count <= 9 else { return nil }
+        let rest = line.dropFirst(digits.count)
+        guard let punctuation = rest.first, punctuation == "." || punctuation == ")", rest.dropFirst().first == " " else { return nil }
+        return (String(digits) + String(punctuation), String(rest.dropFirst(2)))
+    }
+}

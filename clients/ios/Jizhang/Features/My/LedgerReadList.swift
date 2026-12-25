@@ -79,14 +79,20 @@ import Combine
     @ViewBuilder let row: (Item, LedgerMetadata) -> Row
     @StateObject private var store = LedgerReadListStore<Item>()
 
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
         List {
-            if store.loading && !store.hasLoaded { LedgerLoadingView() }
+            if store.loading && !store.hasLoaded { stateRow(LedgerLoadingView()) }
             if let error = store.error {
-                LedgerErrorView(message: error, showingPrevious: store.hasLoaded) { Task { await load() } }
+                stateRow(LedgerErrorView(message: error, showingPrevious: store.hasLoaded) { Task { await load() } })
             }
-            if store.hasLoaded && store.items.isEmpty { LedgerEmptyView(title: "暂无" + title) }
+            if store.hasLoaded && store.items.isEmpty { stateRow(LedgerEmptyView(title: "暂无" + title)) }
             ForEach(store.items) { item in row(item, store.metadata) }
+                .listRowBackground(palette.cardSurface)
+                .listRowSeparatorTint(palette.cardBorder)
             if paginated && store.hasLoaded {
                 Section {
                     if store.hasMore {
@@ -102,15 +108,29 @@ import Combine
                         Text("已显示 \(store.items.count) / \(total) 条")
                             .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
-                }.listRowBackground(Color.clear)
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
             if let footer {
-                Section { Text(footer).font(.footnote).foregroundStyle(.secondary) }
+                Section { stateRow(Text(footer).font(.footnote).foregroundStyle(.secondary)) }
             }
-        }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.canvas)
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .task { await load() }.refreshable { await load() }
             .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await load() } }
     }
+
+    /// Rounded empty/error/loading cards must not sit inside a themed list cell, otherwise
+    /// the cell surface and the card border would stack into a double frame.
+    private func stateRow<Content: View>(_ content: Content) -> some View {
+        content
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
     private func load() async {
         await store.reload(api: api, path: path, paginated: paginated, needsMetadata: needsMetadata)
     }
@@ -128,17 +148,26 @@ import Combine
     var needsMetadata = true
     @ViewBuilder let content: (Item, LedgerMetadata) -> Content
     @StateObject private var resource = LedgerResource<Snapshot>()
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
             if let error = resource.error {
                 LedgerErrorView(message: error, showingPrevious: true) { Task { await load() } }
+                    .padding(16)
             }
             if let snapshot = resource.value {
                 if let item = snapshot.item { content(item, snapshot.metadata) }
-                else { LedgerEmptyView(title: "这条记录已不在当前列表", message: "记录可能已删除或处理，请返回列表查看。") }
+                else {
+                    LedgerEmptyView(title: "这条记录已不在当前列表", message: "记录可能已删除或处理，请返回列表查看。")
+                        .padding(16)
+                }
             } else { content(initial, metadata) }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(preset.palette(for: colorScheme).canvas)
+        .navigationBarTitleDisplayMode(.inline)
         .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await load() } }
     }
 
@@ -173,15 +202,32 @@ struct LedgerCatalogRow: View {
     let subtitle: String
     let symbol: String
     var detail: String? = nil
+    var kind: LedgerBillKind? = nil
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        let tint = kind.map { $0 == .income ? palette.incomeTint : palette.expenseTint }
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(HStackLayout(spacing: 6))
         HStack(spacing: 12) {
-            LedgerSymbol(name: symbol)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            LedgerSymbol(name: symbol, color: tint)
+            layout {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let detail {
+                    Text(detail).font(.subheadline.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(tint ?? .primary)
+                        .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+                }
             }
-            Spacer(minLength: 6)
-            if let detail { Text(detail).font(.subheadline.weight(.medium)).monospacedDigit().foregroundStyle(.primary) }
-        }.padding(.vertical, 5)
+        }
+        .padding(.vertical, 5)
     }
 }

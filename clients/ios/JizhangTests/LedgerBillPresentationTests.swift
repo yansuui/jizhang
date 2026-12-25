@@ -129,7 +129,7 @@ final class LedgerBillPresentationTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
         let host = UIHostingController(rootView: BillPresentationHost(state: state, api: api)
-            .environment(\.dynamicTypeSize, largeText ? .accessibility2 : .large).tint(AppTheme.accent))
+            .environment(\.dynamicTypeSize, largeText ? .accessibility2 : .large).tint(Color(uiColor: AppThemePreset.lime.dynamicAccentUIColor)))
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { host.dismiss(animated: false); window.isHidden = true; previous?.makeKeyAndVisible() }

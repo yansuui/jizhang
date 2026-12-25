@@ -14,6 +14,8 @@ final class InvitationStore: ObservableObject {
     private let api: APIClient
     private let authorized: Bool
     private var ticket = UUID()
+    private var operationTicket: UUID?
+    private var active = true
 
     init(api: APIClient, user: AuthenticatedUser) {
         self.api = api
@@ -22,7 +24,9 @@ final class InvitationStore: ObservableObject {
     }
 
     var busy: Bool { operation != nil }
-    var canManage: Bool { authorized && !permissionDenied }
+    var canManage: Bool { authorized && !permissionDenied && active }
+
+    func activate() { active = true }
 
     func load() async {
         guard canManage, !busy else { return }
@@ -79,27 +83,30 @@ final class InvitationStore: ObservableObject {
         } catch { failed(error, ticket: current) }
     }
 
-    func dismissCode() { created = nil }
+    func dismissCode() { guard !busy else { return }; created = nil }
 
     /// Leaving the screen discards the one-time secret and rejects pending UI updates.
     func leave() {
+        active = false
         ticket = UUID()
         created = nil
-        operation = nil
+        // A cancelled/hidden request may still be committing on the server. Only its own
+        // completion can release the operation; returning immediately must not submit again.
     }
 
     private func begin(_ operation: Operation) -> UUID {
         ticket = UUID()
         self.operation = operation
+        operationTicket = ticket
         error = nil
         return ticket
     }
 
     private func finish(_ current: UUID) {
-        if ticket == current { operation = nil }
+        if operationTicket == current { operationTicket = nil; operation = nil }
     }
 
-    private func owns(_ current: UUID) -> Bool { ticket == current && !Task.isCancelled }
+    private func owns(_ current: UUID) -> Bool { active && ticket == current && !Task.isCancelled }
 
     private func failed(_ failure: Error, ticket current: UUID) {
         guard owns(current), !(failure is CancellationError) else { return }

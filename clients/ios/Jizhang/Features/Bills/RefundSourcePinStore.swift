@@ -183,22 +183,42 @@ struct RefundQuickAmountOption: Identifiable, Equatable, Sendable {
 /// Computes exact integer-cent quick refund chips (`上次`, `剩余`, `全额`, `1/2`, `1/3`, `1/4`)
 /// from live original expense details. Never emits 0 cents and deduplicates equal amounts by priority.
 enum RefundQuickAmountCalculator {
+    /// A single refund can link to multiple originals. Each original's server summary includes
+    /// the entire refund, so only distinct refund IDs yield a meaningful combined remainder.
+    private static func refundedCents(for originals: [LedgerTransaction]) -> Int64? {
+        if originals.count == 1 { return originals.first?.refundSummary?.totalRefundCents ?? 0 }
+        var seen: [String: Int64] = [:]
+        var total: Int64 = 0
+        for original in originals {
+            guard let summary = original.refundSummary, summary.refundCount > 0 else { continue }
+            // Paged rows may have a summary but no details. Wait for hydration instead of
+            // presenting an amount that could double-count a shared refund.
+            guard let details = original.refundDetails, details.count == summary.refundCount else { return nil }
+            for detail in details {
+                guard detail.amountCents > 0, !detail.id.isEmpty else { return nil }
+                if let previous = seen[detail.id] {
+                    guard previous == detail.amountCents else { return nil }
+                    continue
+                }
+                let (sum, overflow) = total.addingReportingOverflow(detail.amountCents)
+                guard !overflow else { return nil }
+                total = sum
+                seen[detail.id] = detail.amountCents
+            }
+        }
+        return total
+    }
+
     static func options(for originals: [LedgerTransaction]) -> [RefundQuickAmountOption] {
         let valid = originals.filter { $0.type == .expense && !$0.isRefund && $0.amountCents > 0 }
-        guard !valid.isEmpty else { return [] }
+        guard !valid.isEmpty, valid.count == originals.count else { return [] }
 
-        let totalOriginalCents = valid.reduce(Int64(0)) { partial, tx in
-            let (sum, overflow) = partial.addingReportingOverflow(tx.amountCents)
-            return overflow ? partial : sum
+        var totalOriginalCents: Int64 = 0
+        for original in valid {
+            let (sum, overflow) = totalOriginalCents.addingReportingOverflow(original.amountCents)
+            guard !overflow, sum <= Int64.max - 2 else { return [] }
+            totalOriginalCents = sum
         }
-        guard totalOriginalCents > 0 else { return [] }
-
-        let totalRefundedCents = valid.reduce(Int64(0)) { partial, tx in
-            let refunded = tx.refundSummary?.totalRefundCents ?? 0
-            let (sum, overflow) = partial.addingReportingOverflow(max(0, refunded))
-            return overflow ? partial : sum
-        }
-        let remainingCents = max(0, totalOriginalCents - totalRefundedCents)
 
         var candidates: [(id: String, title: String, cents: Int64)] = []
 
@@ -216,8 +236,8 @@ enum RefundQuickAmountCalculator {
         }
 
         // 2. Remaining refundable amount when partially refunded.
-        if totalRefundedCents > 0, remainingCents > 0, remainingCents < totalOriginalCents {
-            candidates.append(("remaining", "剩余", remainingCents))
+        if let refunded = refundedCents(for: valid), refunded > 0, refunded < totalOriginalCents {
+            candidates.append(("remaining", "剩余", totalOriginalCents - refunded))
         }
 
         // 3. Full amount & standard exact integer-cent fractions (rounded to nearest cent).
@@ -229,7 +249,8 @@ enum RefundQuickAmountCalculator {
         var seenCents = Set<Int64>()
         var result: [RefundQuickAmountOption] = []
         for candidate in candidates {
-            guard candidate.cents > 0, seenCents.insert(candidate.cents).inserted else { continue }
+            guard candidate.cents > 0, candidate.cents <= 9_007_199_254_740_991,
+                  seenCents.insert(candidate.cents).inserted else { continue }
             result.append(
                 RefundQuickAmountOption(
                     id: candidate.id,

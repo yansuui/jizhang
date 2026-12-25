@@ -43,29 +43,9 @@ enum AppThemePreset: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 
     var dynamicAccentUIColor: UIColor {
-        UIColor { traits in
-            let isDark = traits.userInterfaceStyle == .dark
-            switch self {
-            case .lime:
-                return isDark ? UIColor(red: 0.66, green: 0.90, blue: 0.21, alpha: 1)
-                              : UIColor(red: 0.09, green: 0.47, blue: 0.29, alpha: 1)
-            case .sky:
-                return isDark ? UIColor(red: 0.39, green: 0.71, blue: 1.00, alpha: 1)
-                              : UIColor(red: 0.06, green: 0.38, blue: 0.77, alpha: 1)
-            case .sunset:
-                return isDark ? UIColor(red: 1.00, green: 0.62, blue: 0.35, alpha: 1)
-                              : UIColor(red: 0.74, green: 0.32, blue: 0.06, alpha: 1)
-            case .lavender:
-                return isDark ? UIColor(red: 0.71, green: 0.60, blue: 1.00, alpha: 1)
-                              : UIColor(red: 0.39, green: 0.26, blue: 0.78, alpha: 1)
-            case .berry:
-                return isDark ? UIColor(red: 1.00, green: 0.48, blue: 0.66, alpha: 1)
-                              : UIColor(red: 0.77, green: 0.17, blue: 0.39, alpha: 1)
-            case .graphite:
-                return isDark ? UIColor(red: 0.84, green: 0.86, blue: 0.89, alpha: 1)
-                              : UIColor(red: 0.10, green: 0.11, blue: 0.12, alpha: 1)
-            }
-        }
+        let light = UIColor(palette(for: .light).accent)
+        let dark = UIColor(palette(for: .dark).accent)
+        return UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light }
     }
 }
 
@@ -120,9 +100,22 @@ struct AppThemePalette: Sendable {
 
     var isDark: Bool { colorScheme == .dark }
 
+    /// A busy prominent button is disabled and uses elevatedRow as its fill.
+    var busyIndicatorTint: Color {
+        readableTint(accent, on: elevatedRow, minimumContrast: 4.5)
+    }
+
     /// WCAG 2.1 contrast ratio between two resolved sRGB colors (1.0 to 21.0).
     static func contrastRatio(foreground: UIColor, background: UIColor) -> Double {
-        let l1 = relativeLuminance(foreground)
+        let (r, g, b) = sRGBComponents(foreground) ?? (0, 0, 0)
+        let (br, bg, bb) = sRGBComponents(background) ?? (0, 0, 0)
+        let alpha = Double(max(0, min(1, foreground.cgColor.alpha)))
+        let resolvedForeground = UIColor(
+            red: CGFloat(r * alpha + br * (1 - alpha)),
+            green: CGFloat(g * alpha + bg * (1 - alpha)),
+            blue: CGFloat(b * alpha + bb * (1 - alpha)), alpha: 1
+        )
+        let l1 = relativeLuminance(resolvedForeground)
         let l2 = relativeLuminance(background)
         let lighter = max(l1, l2)
         let darker = min(l1, l2)
@@ -136,18 +129,91 @@ struct AppThemePalette: Sendable {
         let darkInk = UIColor(red: 0.08, green: 0.09, blue: 0.085, alpha: 1)
         let whiteContrast = contrastRatio(foreground: .white, background: bg)
         let darkContrast = contrastRatio(foreground: darkInk, background: bg)
+        // Mid-tone fills can leave both white and the softer brand ink below 4.5:1.
+        if max(whiteContrast, darkContrast) < 4.5 { return .black }
         return whiteContrast >= darkContrast ? .white : Color(red: 0.08, green: 0.09, blue: 0.085)
     }
 
-    private static func relativeLuminance(_ color: UIColor) -> Double {
+    /// Adjusts an arbitrary color (e.g., server-defined category hex or chart accent) just enough
+    /// toward light or dark ink so it meets `minimumContrast` against the actual
+    /// `background` (defaults to `cardSurface`) while preserving its hue.
+    func readableTint(
+        _ color: Color,
+        on background: Color? = nil,
+        minimumContrast: Double = 3.2
+    ) -> Color {
+        let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+        let rawBackground = UIColor(background ?? cardSurface).resolvedColor(with: traits)
+        let surface = UIColor(cardSurface).resolvedColor(with: traits)
+        let (br, bg, bb) = Self.sRGBComponents(rawBackground) ?? (0, 0, 0)
+        let (sr, sg, sb) = Self.sRGBComponents(surface) ?? (0, 0, 0)
+        let opacity = Double(max(0, min(1, rawBackground.cgColor.alpha)))
+        let resolvedBackground = UIColor(
+            red: CGFloat(br * opacity + sr * (1 - opacity)),
+            green: CGFloat(bg * opacity + sg * (1 - opacity)),
+            blue: CGFloat(bb * opacity + sb * (1 - opacity)), alpha: 1
+        )
+        let fg = UIColor(color).resolvedColor(with: traits)
+        if Self.contrastRatio(foreground: fg, background: resolvedBackground) >= minimumContrast {
+            return color
+        }
+        guard let (r, g, b) = Self.sRGBComponents(fg) else { return accent }
+        // Widgets and custom surfaces can have the opposite brightness to the app appearance.
+        // Select the endpoint from the real background, not `isDark` alone.
+        let light = UIColor(red: 0.96, green: 0.97, blue: 0.96, alpha: 1)
+        let dark = UIColor(red: 0.06, green: 0.07, blue: 0.065, alpha: 1)
+        var target = Self.contrastRatio(foreground: light, background: resolvedBackground) >= Self.contrastRatio(foreground: dark, background: resolvedBackground)
+            ? light : dark
+        if Self.contrastRatio(foreground: target, background: resolvedBackground) < minimumContrast {
+            target = Self.contrastRatio(foreground: .white, background: resolvedBackground) >= Self.contrastRatio(foreground: .black, background: resolvedBackground)
+                ? .white : .black
+        }
+        let (targetR, targetG, targetB) = Self.sRGBComponents(target) ?? (0, 0, 0)
+        guard Self.contrastRatio(foreground: target, background: resolvedBackground) >= minimumContrast else { return Color(target) }
+
+        var low = 0.0
+        var high = 1.0
+        for _ in 0..<9 {
+            let mid = (low + high) * 0.5
+            let candidate = UIColor(
+                red: CGFloat(r + (targetR - r) * mid),
+                green: CGFloat(g + (targetG - g) * mid),
+                blue: CGFloat(b + (targetB - b) * mid),
+                alpha: 1
+            )
+            if Self.contrastRatio(foreground: candidate, background: resolvedBackground) >= minimumContrast {
+                high = mid
+            } else {
+                low = mid
+            }
+        }
+        return Color(
+            red: r + (targetR - r) * high,
+            green: g + (targetG - g) * high,
+            blue: b + (targetB - b) * high
+        )
+    }
+
+    private static func sRGBComponents(_ color: UIColor) -> (Double, Double, Double)? {
         var r: CGFloat = 0
         var g: CGFloat = 0
         var b: CGFloat = 0
         var a: CGFloat = 0
-        color.getRed(&r, green: &g, blue: &b, alpha: &a)
-        func linear(_ component: CGFloat) -> Double {
-            let value = Double(max(0, min(1, component)))
-            return value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return (Double(max(0, min(1, r))), Double(max(0, min(1, g))), Double(max(0, min(1, b))))
+        }
+        var w: CGFloat = 0
+        if color.getWhite(&w, alpha: &a) {
+            let v = Double(max(0, min(1, w)))
+            return (v, v, v)
+        }
+        return nil
+    }
+
+    private static func relativeLuminance(_ color: UIColor) -> Double {
+        let (r, g, b) = sRGBComponents(color) ?? (0, 0, 0)
+        func linear(_ value: Double) -> Double {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
         }
         return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
     }
@@ -163,7 +229,7 @@ struct AppThemePalette: Sendable {
 
     func chartColor(at index: Int) -> Color {
         guard !chartPalette.isEmpty else { return accent }
-        return chartPalette[Int(index.magnitude % UInt(chartPalette.count))]
+        return readableTint(chartPalette[Int(index.magnitude % UInt(chartPalette.count))], minimumContrast: 3.2)
     }
 
     static func make(preset: AppThemePreset, colorScheme: ColorScheme) -> AppThemePalette {
@@ -191,10 +257,10 @@ struct AppThemePalette: Sendable {
             : Color.white
         let incomeTint = dark
             ? Color(red: 0.35, green: 0.85, blue: 0.58)
-            : Color(red: 0.08, green: 0.52, blue: 0.34)
+            : Color(red: 0.07, green: 0.49, blue: 0.31)
         let expenseTint = dark
             ? Color(red: 0.98, green: 0.45, blue: 0.40)
-            : Color(red: 0.86, green: 0.27, blue: 0.21)
+            : Color(red: 0.80, green: 0.21, blue: 0.16)
         let onAccent = dark
             ? Color(red: 0.08, green: 0.09, blue: 0.085)
             : Color.white
@@ -205,14 +271,16 @@ struct AppThemePalette: Sendable {
         let destructiveText = expenseTint
         let warningTint = dark
             ? Color(red: 0.99, green: 0.72, blue: 0.30)
-            : Color(red: 0.85, green: 0.47, blue: 0.06)
+            : Color(red: 0.61, green: 0.30, blue: 0.00)
 
         switch preset {
         case .lime:
             let accent = dark
                 ? Color(red: 0.66, green: 0.90, blue: 0.21)
-                : Color(red: 0.09, green: 0.47, blue: 0.29)
-            let highlight = Color(red: 0.72, green: 0.92, blue: 0.22)
+                : Color(red: 0.08, green: 0.44, blue: 0.27)
+            let highlight = dark
+                ? Color(red: 0.72, green: 0.92, blue: 0.22)
+                : Color(red: 0.26, green: 0.56, blue: 0.08)
             return AppThemePalette(
                 preset: preset, colorScheme: colorScheme,
                 headerGradient: dark
@@ -240,7 +308,9 @@ struct AppThemePalette: Sendable {
             let accent = dark
                 ? Color(red: 0.39, green: 0.71, blue: 1.00)
                 : Color(red: 0.06, green: 0.38, blue: 0.77)
-            let highlight = Color(red: 0.28, green: 0.69, blue: 0.98)
+            let highlight = dark
+                ? Color(red: 0.39, green: 0.74, blue: 1.00)
+                : Color(red: 0.08, green: 0.46, blue: 0.86)
             return AppThemePalette(
                 preset: preset, colorScheme: colorScheme,
                 headerGradient: dark
@@ -267,8 +337,10 @@ struct AppThemePalette: Sendable {
         case .sunset:
             let accent = dark
                 ? Color(red: 1.00, green: 0.62, blue: 0.35)
-                : Color(red: 0.74, green: 0.32, blue: 0.06)
-            let highlight = Color(red: 0.98, green: 0.58, blue: 0.26)
+                : Color(red: 0.65, green: 0.27, blue: 0.05)
+            let highlight = dark
+                ? Color(red: 0.98, green: 0.62, blue: 0.32)
+                : Color(red: 0.80, green: 0.36, blue: 0.08)
             return AppThemePalette(
                 preset: preset, colorScheme: colorScheme,
                 headerGradient: dark
@@ -296,7 +368,9 @@ struct AppThemePalette: Sendable {
             let accent = dark
                 ? Color(red: 0.71, green: 0.60, blue: 1.00)
                 : Color(red: 0.39, green: 0.26, blue: 0.78)
-            let highlight = Color(red: 0.60, green: 0.47, blue: 0.98)
+            let highlight = dark
+                ? Color(red: 0.68, green: 0.56, blue: 1.00)
+                : Color(red: 0.45, green: 0.30, blue: 0.84)
             return AppThemePalette(
                 preset: preset, colorScheme: colorScheme,
                 headerGradient: dark
@@ -322,9 +396,11 @@ struct AppThemePalette: Sendable {
 
         case .berry:
             let accent = dark
-                ? Color(red: 1.00, green: 0.48, blue: 0.66)
-                : Color(red: 0.77, green: 0.17, blue: 0.39)
-            let highlight = Color(red: 0.94, green: 0.34, blue: 0.54)
+                ? Color(red: 1.00, green: 0.51, blue: 0.67)
+                : Color(red: 0.72, green: 0.15, blue: 0.36)
+            let highlight = dark
+                ? Color(red: 0.98, green: 0.44, blue: 0.64)
+                : Color(red: 0.82, green: 0.18, blue: 0.42)
             return AppThemePalette(
                 preset: preset, colorScheme: colorScheme,
                 headerGradient: dark
@@ -366,7 +442,7 @@ struct AppThemePalette: Sendable {
                 highlightBar: highlight,
                 pillActiveBackground: pillActiveBackground, pillActiveForeground: pillActiveForeground,
                 chartPalette: [
-                    Color(red: 0.22, green: 0.25, blue: 0.29),
+                    dark ? Color(red: 0.72, green: 0.76, blue: 0.82) : Color(red: 0.22, green: 0.25, blue: 0.29),
                     Color(red: 0.88, green: 0.64, blue: 0.24),
                     Color(red: 0.25, green: 0.56, blue: 0.74),
                     Color(red: 0.26, green: 0.64, blue: 0.49),
@@ -385,8 +461,8 @@ struct AppThemePalette: Sendable {
 /// App Group mirroring for Home Screen widgets.
 @MainActor
 final class ThemeStore: ObservableObject {
-    static let presetStorageKey = "jizhang.theme.preset"
-    static let appearanceStorageKey = "jizhang.theme.appearance"
+    nonisolated static let presetStorageKey = "jizhang.theme.preset"
+    nonisolated static let appearanceStorageKey = "jizhang.theme.appearance"
 
     static let shared = ThemeStore()
 
@@ -411,11 +487,11 @@ final class ThemeStore: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         sharedDefaults: UserDefaults? = AppTheme.defaultSharedDefaults(),
-        reloadWidgets: @escaping () -> Void = ThemeStore.defaultWidgetReload
+        reloadWidgets: (() -> Void)? = nil
     ) {
         self.defaults = defaults
         self.sharedDefaults = sharedDefaults
-        self.reloadWidgets = reloadWidgets
+        self.reloadWidgets = reloadWidgets ?? ThemeStore.defaultWidgetReload
         if let raw = defaults.string(forKey: Self.presetStorageKey),
            let saved = AppThemePreset(rawValue: raw) {
             self.preset = saved

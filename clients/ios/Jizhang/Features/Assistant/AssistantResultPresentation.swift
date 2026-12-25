@@ -1,5 +1,24 @@
 import SwiftUI
 
+/// Exact integer-cent labels can wrap at thousands groups; financial facts are never abbreviated.
+struct AssistantMoneyText: View {
+    let text: String
+    var font: Font = .body
+    var color: Color = .primary
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(text).font(font).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                .fixedSize(horizontal: true, vertical: true)
+            Text(text.replacingOccurrences(of: ",", with: ",\u{200B}"))
+                .font(font).monospacedDigit().minimumScaleFactor(0.75)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(color)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore).accessibilityLabel(text)
+    }
+}
+
 /// Turns an assistant tool result into the facts a person reads.
 ///
 /// Tool payloads are transport data: they carry UUIDs, enum ids and revision
@@ -87,6 +106,9 @@ extension EnvironmentValues {
 struct AssistantTransactionReceipt: View {
     let transaction: LedgerTransaction
     let metadata: LedgerMetadata?
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     private var category: String { metadata?.categoryName(transaction.categoryId) ?? "分类未知" }
     private var account: String { metadata?.accountName(transaction.accountId) ?? "账户未知" }
@@ -96,7 +118,7 @@ struct AssistantTransactionReceipt: View {
     private var symbol: String {
         transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right")
     }
-    private var tint: Color { transaction.type == .income ? AppTheme.accent : .primary }
+    private var tint: Color { transaction.type == .income ? palette.incomeTint : palette.expenseTint }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -104,25 +126,22 @@ struct AssistantTransactionReceipt: View {
             details
         }
         .padding(12)
-        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.cardBorder, lineWidth: 0.75))
         .accessibilityElement(children: .contain)
     }
 
     private var summary: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(tint).frame(width: 32, height: 32)
+                .foregroundStyle(palette.readableTint(tint, on: tint.opacity(0.10), minimumContrast: 4.5)).frame(width: 32, height: 32)
                 .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
                 Text(purposeLine).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                AssistantMoneyText(text: amount, font: .headline, color: tint)
             }
-            Spacer(minLength: 6)
-            Text(amount)
-                .font(.headline).monospacedDigit().foregroundStyle(tint)
-                .minimumScaleFactor(0.7).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(transaction.kindTitle)，\(title)，\(category)，资金用途 \(purpose)，\(amount)")
@@ -168,30 +187,30 @@ struct AssistantTransactionReceipt: View {
 struct AssistantTransactionLine: View {
     let transaction: LedgerTransaction
     let metadata: LedgerMetadata?
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     private var category: String { metadata?.categoryName(transaction.categoryId) ?? "分类未知" }
     private var account: String { metadata?.accountName(transaction.accountId) ?? "账户未知" }
     private var symbol: String {
         transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right")
     }
-    private var tint: Color { transaction.type == .income ? AppTheme.accent : .primary }
+    private var tint: Color { transaction.type == .income ? palette.incomeTint : palette.expenseTint }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(tint).frame(width: 28, height: 28)
+                .foregroundStyle(palette.readableTint(tint, on: tint.opacity(0.10), minimumContrast: 4.5)).frame(width: 28, height: 28)
                 .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(transaction.note.isEmpty ? category : transaction.note)
                     .font(.subheadline.weight(.medium)).lineLimit(2)
                 Text([category, account, LedgerFormat.date(transaction.date)].joined(separator: " · "))
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                AssistantMoneyText(text: transaction.sign + LedgerFormat.money(transaction.amountCents), font: .subheadline.weight(.semibold), color: tint)
             }
-            Spacer(minLength: 6)
-            Text(transaction.sign + LedgerFormat.money(transaction.amountCents))
-                .font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
-                .minimumScaleFactor(0.75).lineLimit(1)
         }
         .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
@@ -204,6 +223,9 @@ struct AssistantTransactionLine: View {
 struct AssistantDailyReviewCard: View {
     let data: JSONValue
     let metadata: LedgerMetadata?
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     private var totals: JSONValue { data["totals"] }
     private var categoryItems: [JSONValue] { data["categories"]["items"].arrayValue ?? [] }
@@ -225,29 +247,34 @@ struct AssistantDailyReviewCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "sun.max.fill").font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent).frame(width: 32, height: 32)
-                    .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5)).frame(width: 32, height: 32)
+                    .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 10))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(dayTitle + " 每日复盘").font(.headline)
                     Text("只读 · 不修改账本").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            HStack(alignment: .top, spacing: 12) {
-                metric("收入", incomeCents, tint: AppTheme.accent)
-                metric("支出", expenseCents)
-                metric("结余", netCents)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    metric("收入", incomeCents, tint: palette.incomeTint).fixedSize(horizontal: true, vertical: true)
+                    metric("支出", expenseCents, tint: palette.expenseTint).fixedSize(horizontal: true, vertical: true)
+                    metric("结余", netCents, tint: netCents < 0 ? palette.warningTint : .primary).fixedSize(horizontal: true, vertical: true)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    metric("收入", incomeCents, tint: palette.incomeTint)
+                    metric("支出", expenseCents, tint: palette.expenseTint)
+                    metric("结余", netCents, tint: netCents < 0 ? palette.warningTint : .primary)
+                }
             }
             Text(dayDetail).font(.caption).foregroundStyle(.secondary)
             if !categoryItems.isEmpty {
                 Divider()
                 sectionTitle("分类", total: data["categories"]["total"].intValue)
                 ForEach(Array(categoryItems.prefix(5).enumerated()), id: \.offset) { _, item in
-                    HStack(spacing: 8) {
-                        Text(item["categoryName"].stringValue ?? "未分类").font(.subheadline).lineLimit(1)
-                        Spacer(minLength: 6)
-                        Text(LedgerFormat.money(item["amountCents"].intValue ?? 0))
-                            .font(.subheadline).monospacedDigit().lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item["categoryName"].stringValue ?? "未分类").font(.subheadline)
+                        AssistantMoneyText(text: LedgerFormat.money(item["amountCents"].intValue ?? 0), font: .subheadline)
                     }
                 }
                 if categoryItems.count > 5 { moreText("还有 \(categoryItems.count - 5) 个分类，可在统计页查看") }
@@ -274,8 +301,8 @@ struct AssistantDailyReviewCard: View {
             }
         }
         .padding(12)
-        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.cardBorder, lineWidth: 0.75))
         .accessibilityElement(children: .contain)
     }
 
@@ -289,8 +316,7 @@ struct AssistantDailyReviewCard: View {
     private func metric(_ title: String, _ cents: Int64, tint: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(LedgerFormat.money(cents)).font(.subheadline.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(tint).minimumScaleFactor(0.7).lineLimit(1)
+            AssistantMoneyText(text: LedgerFormat.money(cents), font: .subheadline.weight(.semibold), color: tint)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -320,7 +346,7 @@ struct AssistantDailyReviewCard: View {
                 .font(.caption).foregroundStyle(.secondary)
         } else {
             Label("\(issueTotal) 组同金额同账户线索，供核对", systemImage: "exclamationmark.triangle")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(palette.warningTint)
             ForEach(Array(issueItems.prefix(3).enumerated()), id: \.offset) { _, item in
                 let accountID = item["accountId"].stringValue ?? ""
                 let account = metadata?.accountName(accountID) ?? "账户"

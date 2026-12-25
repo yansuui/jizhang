@@ -44,7 +44,7 @@ struct SlidingFilterBar<Value: Hashable>: View {
             ForEach(options) { option in
                 let selected = selection == option.value
                 Button {
-                    withAnimation(AppMotion.resolve(AppMotion.snappy, reduceMotion: reduceMotion)) {
+                    withAnimation(AppMotion.resolveMotion(AppMotion.snappy, reduceMotion: reduceMotion)) {
                         selection = option.value
                     }
                 } label: {
@@ -53,9 +53,11 @@ struct SlidingFilterBar<Value: Hashable>: View {
                         Text(option.title)
                             .font(.subheadline.weight(selected ? .semibold : .medium))
                             .foregroundStyle(selected ? palette.pillActiveForeground : .secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: scrollable ? nil : .infinity)
+                            .padding(.vertical, 9)
+                            .frame(maxWidth: scrollable ? nil : .infinity, minHeight: 44)
                             .background {
                                 if selected {
                                     Capsule()
@@ -73,6 +75,7 @@ struct SlidingFilterBar<Value: Hashable>: View {
                             Text(option.title)
                                 .font(.subheadline.weight(selected ? .bold : .medium))
                                 .foregroundStyle(selected ? .primary : .secondary)
+                                .lineLimit(1)
                             ZStack {
                                 Capsule()
                                     .fill(Color.clear)
@@ -85,10 +88,13 @@ struct SlidingFilterBar<Value: Hashable>: View {
                                 }
                             }
                         }
+                        .frame(minHeight: 44)
                         .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -113,18 +119,20 @@ struct CursorProgressBar: View {
     var body: some View {
         let palette = preset.palette(for: colorScheme)
         let clamped = Self.normalizedProgress(progress)
-        let fillTint = tint ?? palette.highlightBar
+        let fillTint = palette.readableTint(tint ?? palette.highlightBar, on: palette.elevatedRow, minimumContrast: 3.2)
 
         VStack(alignment: .leading, spacing: showCursor ? 2 : 0) {
             if showCursor {
                 GeometryReader { proxy in
-                    let width = max(0, proxy.size.width)
-                    let half = min(4, width / 2)
-                    let x = min(width - half, max(half, width * clamped))
-                    DownwardTriangle()
-                        .fill(Color.primary.opacity(0.75))
-                        .frame(width: 7, height: 4.5)
-                        .position(x: x, y: 2.5)
+                    if clamped > 0 {
+                        let width = max(0, proxy.size.width)
+                        let half = min(4, width / 2)
+                        let x = min(width - half, max(half, width * clamped))
+                        DownwardTriangle()
+                            .fill(Color.primary.opacity(0.75))
+                            .frame(width: 7, height: 4.5)
+                            .position(x: x, y: 2.5)
+                    }
                 }
                 .frame(height: 5)
             }
@@ -141,7 +149,10 @@ struct CursorProgressBar: View {
             }
             .frame(height: height)
         }
-        .animation(AppMotion.resolve(AppMotion.smooth, reduceMotion: reduceMotion), value: clamped)
+        .animation(AppMotion.resolveMotion(AppMotion.smooth, reduceMotion: reduceMotion), value: clamped)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("进度")
+        .accessibilityValue("\(Int((clamped * 100).rounded()))%")
     }
 
     private struct DownwardTriangle: Shape {
@@ -169,6 +180,7 @@ struct SegmentedRatioBar: View {
     let segments: [RatioSegment]
     var barHeight: CGFloat = 12
     var showLegend: Bool = true
+    var showPercentBadge: Bool = true
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
@@ -176,13 +188,14 @@ struct SegmentedRatioBar: View {
 
     nonisolated static func normalizedWeights(_ values: [Double]) -> [Double] {
         let sanitized = values.map { ($0.isFinite && $0 > 0) ? $0 : 0 }
-        let total = sanitized.reduce(0, +)
-        guard total > 0 else { return [] }
-        return sanitized.map { $0 / total }
+        guard let maximum = sanitized.max(), maximum > 0 else { return [] }
+        let scaled = sanitized.map { $0 / maximum }
+        let total = scaled.reduce(0, +)
+        return scaled.map { $0 / total }
     }
 
     nonisolated static func segmentWidths(weights: [Double], usableWidth: CGFloat) -> [CGFloat] {
-        guard !weights.isEmpty, usableWidth > 0 else { return Array(repeating: 0, count: weights.count) }
+        guard !weights.isEmpty, usableWidth.isFinite, usableWidth > 0 else { return Array(repeating: 0, count: weights.count) }
         let minSeg = min(6, usableWidth / CGFloat(weights.count))
         let remainder = max(0, usableWidth - minSeg * CGFloat(weights.count))
         return weights.map { minSeg + remainder * CGFloat(max(0, $0)) }
@@ -206,34 +219,39 @@ struct SegmentedRatioBar: View {
                     HStack(spacing: spacing) {
                         ForEach(Array(visiblePairs.enumerated()), id: \.element.0.id) { index, pair in
                             RoundedRectangle(cornerRadius: barHeight / 2, style: .continuous)
-                                .fill(pair.0.color)
+                                .fill(palette.readableTint(pair.0.color, on: palette.elevatedRow, minimumContrast: 3.2))
                                 .frame(width: widths[index])
                         }
                     }
                 }
             }
             .frame(height: barHeight)
-            .animation(AppMotion.resolve(AppMotion.smooth, reduceMotion: reduceMotion), value: weights)
+            .accessibilityHidden(true)
+            .animation(AppMotion.resolveMotion(AppMotion.smooth, reduceMotion: reduceMotion), value: weights)
 
             if showLegend && !segments.isEmpty {
                 let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
                     ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                         let ratio = index < weights.count ? weights[index] : 0
-                        HStack(alignment: .top, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
                             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                .fill(segment.color)
-                                .frame(width: 3.5, height: 28)
+                                .fill(palette.readableTint(segment.color, minimumContrast: 3.2))
+                                .frame(width: 3.5)
+                                .frame(minHeight: 28)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
                                     Text(segment.label)
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                    Text(ratio.formatted(.percent.precision(.fractionLength(0))))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .monospacedDigit()
+                                    if showPercentBadge {
+                                        Text(ratio.formatted(.percent.precision(.fractionLength(0))))
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                            .layoutPriority(1)
+                                    }
                                 }
                                 Text(segment.detail)
                                     .font(.footnote.weight(.semibold))
@@ -242,10 +260,32 @@ struct SegmentedRatioBar: View {
                                     .minimumScaleFactor(0.75)
                             }
                         }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("分段占比")
+        .accessibilityValue(segments.enumerated().map { index, segment in
+            let ratio = index < weights.count ? weights[index] : 0
+            let detail = segment.detail.contains("•") ? "金额已隐藏" : segment.detail
+            let percentage = showPercentBadge ? "，\(Int((ratio * 100).rounded()))%" : ""
+            return "\(segment.label)，\(detail)\(percentage)"
+        }.joined(separator: "；"))
+    }
+}
+
+/// Foreground/background colors resolved together, so the capsule tint cannot silently
+/// lower an otherwise readable label's contrast.
+struct StatusBadgeColors {
+    let ink: Color
+    let fill: Color
+
+    init(color: Color, palette: AppThemePalette) {
+        ink = palette.readableTint(color, on: palette.elevatedRow, minimumContrast: 5.5)
+        fill = ink.opacity(0.08)
     }
 }
 
@@ -254,18 +294,26 @@ struct StatusBadgePill: View {
     let title: String
     let color: Color
 
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        let colors = StatusBadgeColors(color: color, palette: palette)
         HStack(spacing: 5) {
             Circle()
-                .fill(color)
+                .fill(colors.ink)
                 .frame(width: 6, height: 6)
             Text(title)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(color)
+                .foregroundStyle(colors.ink)
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(color.opacity(0.12), in: Capsule())
+        .background(colors.fill, in: Capsule())
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -274,7 +322,7 @@ extension AppThemePalette {
         switch status {
         case .active: return incomeTint
         case .idle: return warningTint
-        case .sold: return chartPalette[2]
+        case .sold: return readableTint(chartPalette[2], minimumContrast: 4.5)
         case .retired: return Color.secondary
         }
     }

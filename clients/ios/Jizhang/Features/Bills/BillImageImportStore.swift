@@ -1,9 +1,32 @@
 import Combine
 import Foundation
 
+/// Stable local photo identity. The server receives only contiguous OCR indices, never photo IDs.
+struct BillImportSourceImage: Identifiable, Equatable {
+    let id: String
+    let data: Data
+}
+
+enum BillImportWarning: Equatable, Identifiable {
+    case missing([String])
+    case ledgerDuplicate
+    case batchDuplicate(imageIndex: Int)
+    case refund
+
+    var id: String {
+        switch self {
+        case .missing: return "missing"
+        case .ledgerDuplicate: return "ledger-duplicate"
+        case .batchDuplicate: return "batch-duplicate"
+        case .refund: return "refund"
+        }
+    }
+}
+
 struct BillImportCandidate: Identifiable, Equatable {
     let id: String
     let imageIndex: Int
+    let sourceImageID: String?
     var type: LedgerBillKind?
     var amountCents: Int64?
     var date: Int64?
@@ -17,9 +40,14 @@ struct BillImportCandidate: Identifiable, Equatable {
     let ledgerDuplicates: [BillOCRLedgerDuplicate]
     var selected: Bool
 
+    private var validAmount: Int64? {
+        guard let amountCents, (1...LedgerDaySummaryPage.maximumCents).contains(amountCents) else { return nil }
+        return amountCents
+    }
+
     var missingLabels: [String] {
         var labels: [String] = []
-        if amountCents == nil || (amountCents ?? 0) <= 0 { labels.append("金额") }
+        if validAmount == nil { labels.append("金额") }
         if type == nil { labels.append("类型") }
         if categoryId == nil || (categoryId ?? "").isEmpty { labels.append("分类") }
         if accountId == nil || (accountId ?? "").isEmpty { labels.append("账户") }
@@ -29,9 +57,25 @@ struct BillImportCandidate: Identifiable, Equatable {
 
     var isComplete: Bool { missingLabels.isEmpty }
 
-    init(dto: BillOCRCandidateDTO) {
+    // A refund or a possible duplicate needs an individual decision even after an edit.
+    var isBulkSelectable: Bool {
+        isComplete && !isRefundCandidate && duplicateInBatch == nil && ledgerDuplicates.isEmpty
+    }
+
+    /// Notices are independent: missing fields must not conceal duplicate/refund review warnings.
+    var warnings: [BillImportWarning] {
+        var result: [BillImportWarning] = []
+        if !isComplete { result.append(.missing(missingLabels)) }
+        if !ledgerDuplicates.isEmpty { result.append(.ledgerDuplicate) }
+        if let duplicateInBatch { result.append(.batchDuplicate(imageIndex: duplicateInBatch.matchedImageIndex)) }
+        if isRefundCandidate { result.append(.refund) }
+        return result
+    }
+
+    init(dto: BillOCRCandidateDTO, sourceImageID: String? = nil) {
         self.id = dto.candidateId
         self.imageIndex = dto.imageIndex
+        self.sourceImageID = sourceImageID
         self.type = dto.type.flatMap(LedgerBillKind.init(rawValue:))
         self.amountCents = dto.amountCents
         self.date = dto.date
@@ -43,11 +87,13 @@ struct BillImportCandidate: Identifiable, Equatable {
         self.isRefundCandidate = dto.isRefundCandidate
         self.duplicateInBatch = dto.duplicateInBatch
         self.ledgerDuplicates = dto.ledgerDuplicates
-        self.selected = dto.defaultSelected && dto.missing.isEmpty
+        self.selected = false
+        // Duplicates/refunds remain opt-in even if an upstream response incorrectly defaults them on.
+        self.selected = dto.defaultSelected && dto.missing.isEmpty && isBulkSelectable
     }
 
     func toBatchItem() -> BillBatchCreateItem? {
-        guard let type, let amountCents, amountCents > 0,
+        guard let type, let amountCents = validAmount,
               let categoryId, !categoryId.isEmpty,
               let accountId, !accountId.isEmpty,
               let date else { return nil }
@@ -76,13 +122,15 @@ enum BillImageImportStage: Equatable {
 @MainActor
 final class BillImageImportStore: ObservableObject {
     static let maxImages = 10
+    private static let maxCandidates = 100
 
     @Published private(set) var stage: BillImageImportStage = .idle
-    @Published private(set) var imageDataList: [Data] = []
+    @Published private(set) var sourceImages: [BillImportSourceImage] = []
+    var imageDataList: [Data] { sourceImages.map(\.data) }
     @Published private(set) var cachedPayloads: [BillOCRImagePayload] = []
     @Published private(set) var skippedImageIndices: [Int] = []
     @Published private(set) var imageResults: [BillOCRImageResultDTO] = []
-    @Published var candidates: [BillImportCandidate] = []
+    @Published private(set) var candidates: [BillImportCandidate] = []
     @Published private(set) var metadata: LedgerMetadata = .empty
     @Published private(set) var errorMessage: String?
     @Published private(set) var needsAIConfiguration = false
@@ -145,6 +193,10 @@ final class BillImageImportStore: ObservableObject {
     }
 
     var isCommitFrozen: Bool { frozenCommitOperationId != nil }
+    /// An uncertain write must be retried with its frozen operation, not dismissed or reselected.
+    var canDismiss: Bool { stage != .submitting && !isCommitFrozen }
+    var canReplaceImages: Bool { stage != .submitting && !isCommitFrozen }
+    var canEditCandidates: Bool { stage == .review && !isCommitFrozen }
     var selectedCandidates: [BillImportCandidate] { candidates.filter { $0.selected && $0.isComplete } }
     var selectedExpenseCents: Int64 {
         selectedCandidates.filter { $0.type == .expense }.compactMap(\.amountCents).reduce(0, +)
@@ -152,8 +204,8 @@ final class BillImageImportStore: ObservableObject {
     var selectedIncomeCents: Int64 {
         selectedCandidates.filter { $0.type == .income }.compactMap(\.amountCents).reduce(0, +)
     }
-    var allCompleteSelected: Bool {
-        let eligible = candidates.filter(\.isComplete)
+    var isBulkSelectionActive: Bool {
+        let eligible = candidates.filter(\.isBulkSelectable)
         return !eligible.isEmpty && eligible.allSatisfy(\.selected)
     }
     var failedImageResults: [BillOCRImageResultDTO] {
@@ -161,28 +213,37 @@ final class BillImageImportStore: ObservableObject {
     }
 
     func setImages(_ images: [Data]) {
-        guard stage != .submitting else { return }
+        guard canReplaceImages else { return }
+        setSourceImages(images.map { BillImportSourceImage(id: UUID().uuidString.lowercased(), data: $0) })
+    }
+
+    func setSourceImages(_ images: [BillImportSourceImage]) {
+        guard canReplaceImages else { return }
         cancelActive()
-        imageDataList = Array(images.prefix(Self.maxImages))
-        cachedPayloads = []
-        skippedImageIndices = []
-        imageResults = []
-        candidates = []
-        errorMessage = nil
-        needsAIConfiguration = false
-        clearFrozenCommit()
+        var ids: Set<String> = []
+        sourceImages = Array(images.filter { !$0.id.isEmpty && !$0.data.isEmpty && ids.insert($0.id).inserted }
+            .prefix(Self.maxImages))
+        resetReview()
         stage = .idle
     }
 
     func removeImage(at index: Int) {
-        guard imageDataList.indices.contains(index), stage == .idle else { return }
-        imageDataList.remove(at: index)
-        cachedPayloads = []
-        errorMessage = nil
+        guard canReplaceImages, sourceImages.indices.contains(index), stage == .idle else { return }
+        var remaining = sourceImages
+        remaining.remove(at: index)
+        setSourceImages(remaining)
+    }
+
+    func returnToSelection() {
+        guard stage == .review, canReplaceImages else { return }
+        // Keep the surviving picker identities, but invalidate every derived OCR/candidate index.
+        cancelActive()
+        resetReview()
+        stage = .idle
     }
 
     func cancelActive() {
-        guard stage != .submitting else { return }
+        guard stage != .submitting, !isCommitFrozen else { return }
         generation &+= 1
         activeTask?.cancel()
         activeTask = nil
@@ -191,47 +252,55 @@ final class BillImageImportStore: ObservableObject {
     }
 
     func launchRecognition() {
-        guard stage != .submitting else { return }
+        guard stage == .idle, !isCommitFrozen else { return }
         activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            await self?.startRecognition()
-        }
+        activeTask = Task { [weak self] in await self?.startRecognition() }
     }
 
     func launchRetryParse() {
-        guard stage != .submitting else { return }
+        guard stage == .idle, !isCommitFrozen else { return }
         activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            await self?.retryParseUsingCachedOCR()
-        }
+        activeTask = Task { [weak self] in await self?.retryParseUsingCachedOCR() }
     }
 
     func launchCommit() {
-        guard stage == .review else { return }
+        // Freeze and enter .submitting synchronously, before scheduling the network task. A second
+        // tap must never cancel a task which may already have written an authoritative transaction.
+        guard let commit = prepareCommit() else { return }
         activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            await self?.commitSelected()
-        }
+        activeTask = Task { [weak self] in await self?.performCommit(commit) }
     }
 
     func startRecognition() async {
-        guard !imageDataList.isEmpty else {
+        guard stage == .idle, !isCommitFrozen, isSessionCurrent(), !Task.isCancelled else { return }
+        let images = imageDataList
+        guard !images.isEmpty else {
             errorMessage = BillVisionOCRError.emptySelection.localizedDescription
             return
         }
         generation &+= 1
         let ticket = generation
-        errorMessage = nil
-        needsAIConfiguration = false
-        clearFrozenCommit()
+        resetReview()
 
-        stage = .extractingOCR(completed: 0, total: imageDataList.count)
+        stage = .extractingOCR(completed: 0, total: images.count)
+        defer {
+            // A caller can cancel without going through cancelActive(), and an OCR provider may
+            // still return normally. Do not leave that current selection behind a busy spinner.
+            if generation == ticket, isSessionCurrent(), case .extractingOCR = stage { stage = .idle }
+        }
         do {
-            let summary = try await ocrEngine.extract(images: imageDataList) { [weak self] done, total in
-                guard let self, self.generation == ticket else { return }
+            let summary = try await ocrEngine.extract(images: images) { [weak self] done, total in
+                guard let self, self.generation == ticket, self.isSessionCurrent(), !Task.isCancelled else { return }
                 self.stage = .extractingOCR(completed: done, total: total)
             }
             guard generation == ticket, isSessionCurrent(), !Task.isCancelled else { return }
+            let indices = summary.payloads.map(\.index)
+            guard !indices.isEmpty, Set(indices).count == indices.count,
+                  indices.allSatisfy({ sourceImages.indices.contains($0) }),
+                  summary.skippedImageIndices.allSatisfy({ sourceImages.indices.contains($0) }),
+                  Set(indices).isDisjoint(with: Set(summary.skippedImageIndices)) else {
+                throw LedgerDataError.invalidResponse
+            }
             cachedPayloads = summary.payloads
             skippedImageIndices = summary.skippedImageIndices
             await runParse(ticket: ticket)
@@ -246,6 +315,7 @@ final class BillImageImportStore: ObservableObject {
 
     /// Re-runs AI parsing using cached on-device OCR payloads without re-running Vision.
     func retryParseUsingCachedOCR() async {
+        guard stage == .idle, !isCommitFrozen, isSessionCurrent(), !Task.isCancelled else { return }
         guard !cachedPayloads.isEmpty else {
             await startRecognition()
             return
@@ -261,14 +331,36 @@ final class BillImageImportStore: ObservableObject {
         let payloads = cachedPayloads
         let tz = timeZoneIdentifier()
         stage = .parsing(imageCount: payloads.count)
+        defer {
+            // Retain cached OCR on cancellation so an explicit retry does not need Vision again.
+            if generation == ticket, isSessionCurrent(), case .parsing = stage { stage = .idle }
+        }
         do {
             async let metaTask = loadMetadata()
             async let parseTask = parser.parse(images: payloads, timeZone: tz)
             let (loadedMeta, response) = try await (metaTask, parseTask)
             guard generation == ticket, isSessionCurrent(), !Task.isCancelled else { return }
+            let parsedIndices = Set(payloads.map(\.index))
+            // Bound both count and per-item cents before adding selected amounts. This also
+            // keeps a partial provider response from presenting a failed image as a valid bill.
+            let perImage = Dictionary(grouping: response.items, by: \.imageIndex)
+            guard response.items.count <= Self.maxCandidates, response.totalExtracted == response.items.count,
+                  Set(response.items.map(\.candidateId)).count == response.items.count,
+                  response.items.allSatisfy({ !$0.candidateId.isEmpty && parsedIndices.contains($0.imageIndex)
+                      && sourceImages.indices.contains($0.imageIndex)
+                      && ($0.duplicateInBatch.map { parsedIndices.contains($0.matchedImageIndex) } ?? true) }),
+                  response.imageResults.count == parsedIndices.count,
+                  Set(response.imageResults.map(\.imageIndex)) == parsedIndices,
+                  response.imageResults.allSatisfy({ result in
+                      let count = perImage[result.imageIndex]?.count ?? 0
+                      return result.extractedCount == count &&
+                          (result.status == "ok" || (result.status == "failed" && count == 0))
+                  }) else {
+                throw LedgerDataError.invalidResponse
+            }
             metadata = loadedMeta
             imageResults = response.imageResults
-            candidates = response.items.map(BillImportCandidate.init(dto:))
+            candidates = response.items.map { BillImportCandidate(dto: $0, sourceImageID: sourceImages[$0.imageIndex].id) }
             stage = .review
         } catch is CancellationError {
             return
@@ -280,30 +372,44 @@ final class BillImageImportStore: ObservableObject {
     }
 
     func toggleSelection(id: String) {
-        guard !isCommitFrozen, let idx = candidates.firstIndex(where: { $0.id == id }) else { return }
+        guard canEditCandidates, let idx = candidates.firstIndex(where: { $0.id == id }) else { return }
         guard candidates[idx].isComplete else { return }
         candidates[idx].selected.toggle()
     }
 
-    func toggleSelectAllComplete() {
-        guard !isCommitFrozen else { return }
-        let target = !allCompleteSelected
-        for idx in candidates.indices where candidates[idx].isComplete {
+    func toggleBulkSelection() {
+        guard canEditCandidates else { return }
+        let target = !isBulkSelectionActive
+        for idx in candidates.indices where candidates[idx].isBulkSelectable {
             candidates[idx].selected = target
         }
     }
 
-    func updateCandidate(_ updated: BillImportCandidate) {
-        guard !isCommitFrozen, let idx = candidates.firstIndex(where: { $0.id == updated.id }) else { return }
+    @discardableResult
+    func updateCandidate(_ updated: BillImportCandidate) -> Bool {
+        guard canEditCandidates, let idx = candidates.firstIndex(where: { $0.id == updated.id }),
+              updated.imageIndex == candidates[idx].imageIndex,
+              updated.sourceImageID == candidates[idx].sourceImageID else { return false }
         var next = updated
-        if !next.isComplete {
-            next.selected = false
-        }
+        let original = candidates[idx]
+        next.selected = next.isComplete && (original.selected || (!original.isComplete && next.isBulkSelectable))
         candidates[idx] = next
+        return true
+    }
+
+    private struct PendingCommit {
+        let operationId: String
+        let items: [BillBatchCreateItem]
+        let ticket: Int
     }
 
     func commitSelected() async {
-        guard stage == .review else { return }
+        guard let commit = prepareCommit() else { return }
+        await performCommit(commit)
+    }
+
+    private func prepareCommit() -> PendingCommit? {
+        guard stage == .review, isSessionCurrent(), !Task.isCancelled else { return nil }
 
         let operationId: String
         let payloadItems: [BillBatchCreateItem]
@@ -314,7 +420,7 @@ final class BillImageImportStore: ObservableObject {
             let built = selectedCandidates.compactMap { $0.toBatchItem() }
             guard !built.isEmpty else {
                 errorMessage = "请至少勾选一条完整账单后再确认入账。"
-                return
+                return nil
             }
             operationId = UUID().uuidString.lowercased()
             payloadItems = built
@@ -323,37 +429,54 @@ final class BillImageImportStore: ObservableObject {
         }
 
         generation &+= 1
-        let ticket = generation
         errorMessage = nil
         stage = .submitting
+        return PendingCommit(operationId: operationId, items: payloadItems, ticket: generation)
+    }
 
+    private func performCommit(_ commit: PendingCommit) async {
+        guard generation == commit.ticket, stage == .submitting, isSessionCurrent() else { return }
         do {
-            let response = try await committer.commit(operationId: operationId, items: payloadItems)
-            guard generation == ticket, isSessionCurrent(), !Task.isCancelled else { return }
-            clearFrozenCommit()
-            imageDataList = []
-            cachedPayloads = []
+            try Task.checkCancellation()
+            let response = try await committer.commit(operationId: commit.operationId, items: commit.items)
+            guard generation == commit.ticket, isSessionCurrent() else { return }
+            // Only this operation's authoritative receipt releases the frozen payload. An invalid
+            // response is uncertain, just like a timeout, and must remain safely replayable.
+            guard response.operationId == commit.operationId, response.count == commit.items.count else {
+                throw LedgerDataError.invalidResponse
+            }
+            sourceImages = []
+            resetReview()
             notifyLedgerChanged()
             stage = .committed(count: response.count)
-        } catch is CancellationError {
-            return
         } catch {
-            guard generation == ticket, isSessionCurrent() else { return }
+            guard generation == commit.ticket, isSessionCurrent() else { return }
             stage = .review
-            if let apiError = error as? APIError, (400...499).contains(apiError.status), apiError.status != 408 {
+            if let apiError = error as? APIError, apiError.isDefinitiveWriteRejection {
                 clearFrozenCommit()
                 errorMessage = apiError.message
             } else {
-                errorMessage = "网络波动导致结果未确认，请点击下方「重试确认」，不会重复记账。"
+                errorMessage = "记账结果尚未确认，请稍后点击「重试确认」，不会重复记账。"
             }
         }
     }
 
     func clearMemory() {
+        guard canDismiss else { return }
         cancelActive()
-        imageDataList = []
+        sourceImages = []
+        resetReview()
+        stage = .idle
+    }
+
+    private func resetReview() {
         cachedPayloads = []
+        skippedImageIndices = []
+        imageResults = []
         candidates = []
+        metadata = .empty
+        errorMessage = nil
+        needsAIConfiguration = false
         clearFrozenCommit()
     }
 
