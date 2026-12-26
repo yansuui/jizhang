@@ -1,12 +1,12 @@
 # iOS AI 助手思考流程图修复计划
 
-2026-12-26 · 服务端和 iOS 修复已实现，待 Xcode 原生及设备验收。交接信息见 [HANDOFF.md](HANDOFF.md)。
+2026-12-26 · 服务端和 iOS 修复已实现，第 68 次 Xcode 构建通过，待真机与服务端联调。交接信息见 [HANDOFF.md](HANDOFF.md)。
 
 ## 进展记录
 
 - 修复前的两个失败用例分别返回空轨迹和重启后仍为 `running` 的工具步骤。修复后，流式与缓冲模式在首段回复前都能读取 `thinking`，中断时未完成的记录会关闭。
-- 服务端全量 1,696 项通过。Linux 临时 SwiftPM 包运行 15 项轨迹测试，包含同 ID 状态更新、失败恢复、手动折叠、终态补读和旧响应隔离。SwiftUI、真实聊天及模拟器画面待原生环境验证。
-- 下一步在 Xcode 26 执行第四阶段，重点核对 375pt 深色大字号、输入栏、停止、重开历史和切换对话。
+- 服务端全量 1,696 项通过。Linux 临时 SwiftPM 包运行 15 项轨迹测试，包含同 ID 状态更新、失败恢复、手动折叠、终态补读和旧响应隔离。
+- 第 68 次构建在 Xcode 26.6 通过 538 项 XCTest。已核对 375pt 深色大字号下 32 步列表的首尾截图。下一步联调真实对话，检查输入栏、停止、断网恢复、重开历史和切换对话。
 
 ## 目标和优先级
 
@@ -63,8 +63,9 @@ pnpm --filter @jizhang/server typecheck
 pnpm --filter @jizhang/server exec vitest run --maxWorkers=1 --minWorkers=1 --no-file-parallelism test/assistant-trace-service.test.ts test/assistant-stream-routes.test.ts
 ```
 
-- [ ] iOS 回归覆盖 `AssistantTraceTests`、`AssistantWorkspaceTests` 和 `PlanAssistantAuditTests`。验证同一步骤更新、失败恢复、轮询停止、迟到响应隔离、折叠状态和只读请求。增加 `ScreenPreviewTests` 场景，检查 375pt、深色大字号、长步骤列表和切换对话。
-- [ ] 增删 Swift 文件后用 `python3 clients/ios/scripts/generate_project.py` 同步工程。在 macOS/Xcode 26 执行 `bash clients/ios/scripts/ci-build.sh`，检查 XCTest、模拟器截图及实际交互。Linux 语法检查单独记录。
+- [x] iOS 回归覆盖 `AssistantTraceTests`、`AssistantWorkspaceTests` 和 `PlanAssistantAuditTests`。验证同一步骤更新、失败恢复、轮询停止、迟到响应隔离、折叠状态和只读请求。增加 `ScreenPreviewTests` 场景，检查 375pt、深色大字号、长步骤列表。
+- [x] 增删 Swift 文件后用 `python3 clients/ios/scripts/generate_project.py` 同步工程。在 macOS/Xcode 26 执行 `bash clients/ios/scripts/ci-build.sh`，检查 XCTest、模拟器截图及 IPA。Linux 语法检查单独记录。
+- [ ] 补充切换对话的截图场景，真机联调输入栏、停止、断网恢复、前后台切换和历史重开。
 - [x] 交付时说明已复现的触发条件、实际修复点、回归结果和未验收项。更新 `PROJECT.md` 功能说明与变更记录，同步交接状态。
 
 **全程约束**　流程图只展示公开执行元数据，不展示模型私有推理、原始工具参数、旧版参数摘要、账单正文、密钥或原始错误体。刷新不得重新发起生成、调用工具、改变 `ledgerRevision` 或触发写账。保留用户确认流程和工作区已有统计改动。

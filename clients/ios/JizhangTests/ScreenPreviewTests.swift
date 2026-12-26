@@ -57,9 +57,13 @@ final class ScreenPreviewTests: XCTestCase {
         let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
                                 credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
         defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
-        for large in [false, true] {
+        let scenarios: [(LedgerStatisticsMode, String, Bool)] = [
+            (.categories, "statistics-compact", false), (.categories, "statistics-large-dark", true),
+            (.flow, "statistics-flow", false), (.calendar, "statistics-calendar", false)
+        ]
+        for (mode, name, large) in scenarios {
             let ready = expectation(description: "Statistics report and account filter loaded")
-            ready.expectedFulfillmentCount = 2
+            ready.expectedFulfillmentCount = mode == .calendar ? 5 : 3
             CoreMockURLProtocol.setHandler { request in
                 let url = try XCTUnwrap(request.url)
                 let json: String
@@ -67,9 +71,30 @@ final class ScreenPreviewTests: XCTestCase {
                 case "/api/v1/accounts":
                     XCTAssertEqual(url.query, "includeDeleted=true")
                     json = #"{"items":[{"id":"cash","name":"日常开销","type":0,"initialBalanceCents":0,"isBuiltin":false}]}"#
+                case "/api/v1/categories":
+                    XCTAssertEqual(url.query, "includeDeleted=true")
+                    json = """
+                    {"items":[{"id":"food","name":"餐饮","type":0,"icon":"food","color":8355711,"isBuiltin":true},
+                    {"id":"transport","name":"交通","type":0,"icon":"transport","color":4249800,"isBuiltin":true}]}
+                    """
                 case "/api/v1/stats/report":
                     XCTAssertEqual(url.query, "kind=month")
                     json = LedgerStatisticsFixture.json
+                case "/api/v1/transactions/daily-summary":
+                    XCTAssertEqual(mode, .calendar)
+                    XCTAssertTrue(url.query?.contains("type=0") == true)
+                    XCTAssertTrue(url.query?.contains("from=1788192000000") == true)
+                    json = #"{"items":[{"day":"2026-09-01","expenseCents":12500,"incomeCents":0,"count":1},{"day":"2026-09-02","expenseCents":3000,"incomeCents":0,"count":1}]}"#
+                case "/api/v1/transactions":
+                    XCTAssertEqual(mode, .calendar)
+                    XCTAssertTrue(url.query?.contains("from=1788278400000") == true)
+                    XCTAssertTrue(url.query?.contains("to=1788364800000") == true)
+                    XCTAssertTrue(url.query?.contains("type=0") == true)
+                    json = """
+                    {"items":[{"id":"ride","type":0,"amountCents":3000,"categoryId":"transport",
+                    "accountId":"cash","date":1788307200000,"note":"通勤","tags":[],"isRefund":false,
+                    "updatedAt":1788307200000}],"total":1,"limit":3,"offset":0}
+                    """
                 default:
                     XCTFail("Unexpected statistics request")
                     throw URLError(.badURL)
@@ -79,9 +104,9 @@ final class ScreenPreviewTests: XCTestCase {
                 ready.fulfill()
                 return (response, Data(json.utf8))
             }
-            try await captureJizhangPreview(large ? "statistics-large-dark" : "statistics-compact", ready: ready,
-                                            appearance: large ? .dark : .light, captureBottom: true) {
-                LedgerStatisticsView(api: api).environment(\.dynamicTypeSize, large ? .accessibility1 : .large)
+            try await captureJizhangPreview(name, ready: ready,
+                                            appearance: (large || mode == .flow) ? .dark : .light, captureBottom: true) {
+                LedgerStatisticsView(api: api, initialMode: mode).environment(\.dynamicTypeSize, large ? .accessibility1 : .large)
             }
         }
     }

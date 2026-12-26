@@ -191,3 +191,153 @@ struct LedgerStatisticsReport: Decodable {
         LedgerBillQuery(type: kind.rawValue, accountId: accountId, categoryId: categoryID, from: window.from, to: window.to)
     }
 }
+
+enum LedgerStatisticsMode: String, CaseIterable {
+    case categories = "分类"
+    case flow = "流向"
+    case calendar = "日历"
+
+    var symbol: String {
+        switch self {
+        case .categories: return "square.grid.2x2.fill"
+        case .flow: return "arrow.triangle.branch"
+        case .calendar: return "calendar"
+        }
+    }
+}
+
+/// A visual grouping only. Amounts, counts and drilldowns always come from the report.
+struct StatisticsSlice: Identifiable {
+    let id: Int
+    let category: LedgerStatisticsReport.Category?
+    let share: Double
+    var title: String { category?.categoryName ?? "其余分类" }
+
+    static func compactAmount(_ cents: Int64) -> String {
+        let amount = LedgerFormat.money(cents)
+        return cents.isMultiple(of: 100) ? String(amount.dropLast(3)) : amount
+    }
+
+    static func make(_ items: [LedgerStatisticsReport.Category]) -> [Self] {
+        let positive = items.filter { $0.ratio.isFinite && $0.ratio > 0 }
+        let limit = positive.count > 5 ? 4 : positive.count
+        var slices = positive.prefix(limit).enumerated().map { index, item in
+            Self(id: index, category: item, share: item.ratio)
+        }
+        if limit < positive.count {
+            let rest = positive.dropFirst(limit).reduce(0.0) { $0 + $1.ratio }
+            slices.append(Self(id: limit, category: nil, share: rest))
+        }
+        return slices
+    }
+
+    /// Divide each row in proportion to its share, without inflating small categories.
+    static func rectangles(_ slices: [Self], size: CGSize) -> [CGRect] {
+        let total = slices.reduce(0.0) { $0 + $1.share }
+        guard total > 0, size.width > 0, size.height > 0 else { return [] }
+        let split = slices.count <= 2 ? slices.count : (slices.count == 3 ? 1 : 2)
+        var y: CGFloat = 0
+        var result: [CGRect] = []
+        for row in [slices.prefix(split), slices.dropFirst(split)] where !row.isEmpty {
+            let weight = row.reduce(0.0) { $0 + $1.share }
+            let height = size.height * CGFloat(weight / total)
+            var x: CGFloat = 0
+            for slice in row {
+                let width = size.width * CGFloat(slice.share / weight)
+                result.append(CGRect(x: x, y: y, width: width, height: height))
+                x += width
+            }
+            y += height
+        }
+        return result
+    }
+}
+
+struct StatisticsFlow {
+    let income: Int64
+    let expense: Int64
+    let surplus: Int64
+
+    init(_ summary: LedgerStatisticsReport.Summary) {
+        income = summary.incomeCents
+        expense = summary.expenseCents
+        surplus = summary.surplusCents
+    }
+
+    var deficit: Bool { surplus < 0 }
+    var rate: Double? { income > 0 ? Double(surplus) / Double(income) : nil }
+
+    // In a deficit the two streams are income and the uncovered amount, joining at expense.
+    var firstShare: Double {
+        let scale = max(income, expense)
+        guard scale > 0 else { return 0 }
+        return min(1, max(0, Double(deficit ? income : surplus) / Double(scale)))
+    }
+}
+
+/// One Beijing calendar month, clipped to the report's exact half-open interval.
+/// Moving the calendar cursor never changes the report filter.
+struct StatisticsMonth {
+    struct Day: Identifiable {
+        let number: Int
+        let id: String
+        let from: Int64
+        let to: Int64
+        var included: Bool { from < to }
+    }
+
+    let title: String
+    let firstWeekday: Int
+    let days: [Day]
+    let previous: Int64?
+    let next: Int64?
+    let from: Int64
+    let to: Int64
+    let accountID: String?
+
+    init(window: LedgerStatsWindow, accountID: String?, cursor: Int64?) {
+        let calendar = LedgerBillDates.calendar
+        let instant = min(window.to - 1, max(window.from, cursor ?? window.calculatedAt ?? window.from))
+        let date = Date(timeIntervalSince1970: Double(instant) / 1_000)
+        let month = LedgerBillDates.month(containing: date)
+        let start = Date(timeIntervalSince1970: Double(month.from) / 1_000)
+        title = LedgerFormat.monthDisplay(String(LedgerFormat.dayKey(month.from).prefix(7)))
+        firstWeekday = (calendar.component(.weekday, from: start) + 5) % 7
+        previous = month.from > window.from ? month.from - 1 : nil
+        next = month.to < window.to ? month.to : nil
+        from = max(month.from, window.from)
+        to = min(month.to, window.to)
+        self.accountID = accountID
+        var cells: [Day] = []
+        var current = start
+        while current < Date(timeIntervalSince1970: Double(month.to) / 1_000),
+              let end = calendar.date(byAdding: .day, value: 1, to: current), end > current {
+            let ms = LedgerBillDates.milliseconds(current)
+            cells.append(Day(number: calendar.component(.day, from: current), id: LedgerFormat.dayKey(ms),
+                             from: max(window.from, ms), to: min(window.to, LedgerBillDates.milliseconds(end))))
+            current = end
+        }
+        days = cells
+    }
+
+    var query: LedgerBillQuery {
+        LedgerBillQuery(type: LedgerBillKind.expense.rawValue, accountId: accountID, from: from, to: to)
+    }
+
+    var path: String { LedgerDaySummaryRequest.path(for: query, scope: (from, to)) }
+
+    func query(for day: Day) -> LedgerBillQuery {
+        LedgerBillQuery(type: LedgerBillKind.expense.rawValue, accountId: accountID, from: day.from, to: day.to)
+    }
+
+    func summaries(_ page: LedgerDaySummaryPage) throws -> [String: LedgerDaySummary] {
+        // The first day key is midnight even if a rolling window starts at 14:30.
+        let start = LedgerBillDates.calendar.startOfDay(for: Date(timeIntervalSince1970: Double(from) / 1_000))
+        let result = try page.validate(searching: false, expectedSearchRevision: nil,
+                                       scope: (LedgerBillDates.milliseconds(start), to))
+        guard result.values.allSatisfy({ $0.incomeCents == 0 && $0.count > 0 }) else {
+            throw LedgerDataError.invalidResponse
+        }
+        return result
+    }
+}

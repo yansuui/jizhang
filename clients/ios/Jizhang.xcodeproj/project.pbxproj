@@ -775,6 +775,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "1A3BC6CCDB22598FC3D6F720";
 		};
+		"50C047F953036114F2A716A2" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/My/LedgerStatisticsCalendar.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"164E63384700115BBF8695BB" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "50C047F953036114F2A716A2";
+		};
+		"F032B4055875FCAC487BB7AB" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/My/LedgerStatisticsCharts.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"7E430C684E1E36DAE0E3D154" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "F032B4055875FCAC487BB7AB";
+		};
 		"022AABFAF45B38F52A8A48F0" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1698,6 +1718,8 @@
 				"824397E7818C0F3FB99681AB",
 				"83F79C1C868F6E0DB3CD9F2B",
 				"1A3BC6CCDB22598FC3D6F720",
+				"50C047F953036114F2A716A2",
+				"F032B4055875FCAC487BB7AB",
 				"022AABFAF45B38F52A8A48F0",
 				"323F62CA7E13C5C147451442",
 				"B6DEF06A349F2D385F1D2F78",
@@ -1914,6 +1936,8 @@
 				"5EA91F2746657FC61F48568A",
 				"DD87AC483AF77CEABD67E639",
 				"0A043368260E5743BC003557",
+				"164E63384700115BBF8695BB",
+				"7E430C684E1E36DAE0E3D154",
 				"908207C7E7B9ADFABF57D692",
 				"838756783DD2B4DB2773ED97",
 				"51E2E68743B05F0BCD6D59FB",

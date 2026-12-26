@@ -5,7 +5,6 @@ import SwiftUI
     let accounts: [LedgerAccount]
     let clock: Date
     @State private var showsDates = false
-    @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
 
@@ -34,96 +33,70 @@ import SwiftUI
         filter.period = .month(String(format: "%04d-%02d", year, month))
     }
 
-    private func changeMode(_ mode: String) {
-        switch mode {
-        case "month":
-            if filter.period.kind != mode { filter.period = .month(nil) }
-        case "year": filter.period = .year(year)
-        case "last30": filter.period = .last30
-        default: showsDates = true
+    private var periodTitle: String {
+        switch filter.period {
+        case .month: return String(year) + "年" + String(month) + "月"
+        case .year: return String(year) + "年"
+        case .last30: return "近30天"
+        case .custom(let start, let end): return start + " 至 " + end
         }
     }
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
-        VStack(alignment: .leading, spacing: 6) {
-            SlidingFilterBar(
-                options: [SlidingFilterOption(value: "month", title: "月度"),
-                          SlidingFilterOption(value: "year", title: "年度"),
-                          SlidingFilterOption(value: "last30", title: "近30天"),
-                          SlidingFilterOption(value: "custom", title: "自定义")],
-                selection: Binding(get: { filter.period.kind }, set: changeMode),
-                scrollable: dynamicType > .large
-            )
-            .padding(5)
-            .background(palette.cardSurface, in: Capsule())
-            .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.75))
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    periodControls.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                    accountMenu.fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    periodControls
-                    accountMenu
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                periodMenu.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                accountMenu.fixedSize(horizontal: true, vertical: false)
             }
-            .font(.subheadline.weight(.semibold))
-            .tint(palette.readableTint(palette.accent, on: palette.canvas, minimumContrast: 4.5))
-            .padding(.horizontal, 6)
+            VStack(alignment: .leading, spacing: 0) {
+                periodMenu
+                accountMenu
+            }
         }
+        .font(.subheadline.weight(.semibold))
+        .tint(palette.readableTint(palette.accent, on: palette.canvas, minimumContrast: 4.5))
+        .padding(.horizontal, 6)
         .sheet(isPresented: $showsDates) {
             StatisticsDateSheet(period: $filter.period, clock: clock)
         }
     }
 
-    @ViewBuilder private var periodControls: some View {
-        switch filter.period {
-        case .month, .year:
-            let monthly = filter.period.kind == "month"
-            let layout = dynamicType.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                : AnyLayout(HStackLayout(spacing: 12))
-            layout {
-                Menu {
-                    ForEach((2000...max(2000, currentYear)).reversed(), id: \.self) { choice in
-                        Button {
-                            if monthly {
-                                setMonth(choice == currentYear ? min(month, currentMonth) : month, year: choice)
-                            } else { filter.period = .year(choice) }
-                        } label: {
-                            if choice == year { Label(String(choice) + "年", systemImage: "checkmark") }
-                            else { Text(String(choice) + "年") }
-                        }
-                    }
-                } label: {
-                    dropdown(String(year) + "年")
-                }
-                .accessibilityLabel("选择年份，当前\(String(year))年")
-                if monthly {
-                    Menu {
-                        ForEach(1...(year == currentYear ? currentMonth : 12), id: \.self) { choice in
-                            Button { setMonth(choice, year: year) } label: {
-                                if choice == month { Label("\(choice)月", systemImage: "checkmark") }
-                                else { Text("\(choice)月") }
+    private var periodMenu: some View {
+        Menu {
+            Section {
+                Button("本月") { filter.period = .month(nil) }
+                Button("本年") { filter.period = .year(nil) }
+                Button("近30天") { filter.period = .last30 }
+                Button("自定义日期") { showsDates = true }
+            }
+            Section {
+                Menu("按月查看") {
+                    ForEach((2000...max(2000, currentYear)).reversed(), id: \.self) { value in
+                        Menu(String(value) + "年") {
+                            ForEach(1...(value == currentYear ? currentMonth : 12), id: \.self) { number in
+                                Button { setMonth(number, year: value) } label: {
+                                    if filter.period.kind == "month" && value == year && number == month {
+                                        Label("\(number)月", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(number)月")
+                                    }
+                                }
                             }
                         }
-                    } label: { dropdown("\(month)月") }
-                    .accessibilityLabel("选择月份，当前\(month)月")
+                    }
                 }
-                if year != currentYear || (monthly && month != currentMonth) {
-                    Button(monthly ? "本月" : "本年") { filter.period = monthly ? .month(nil) : .year(nil) }
-                        .frame(minHeight: 44)
+                Menu("按年查看") {
+                    ForEach((2000...max(2000, currentYear)).reversed(), id: \.self) { value in
+                        Button(String(value) + "年") { filter.period = .year(value) }
+                    }
                 }
             }
-        case .last30:
-            Text("滚动 720 小时").foregroundStyle(.secondary)
-        case .custom:
-            Button { showsDates = true } label: {
-                Label("调整起止日期", systemImage: "calendar").frame(minHeight: 44)
-            }
+        } label: {
+            dropdown(periodTitle)
         }
+        .accessibilityLabel("统计区间，当前" + periodTitle)
     }
 
     private var accountMenu: some View {

@@ -3,13 +3,15 @@ import Charts
 
 @MainActor struct LedgerStatisticsView: View {
     let api: APIClient
+    var initialMode: LedgerStatisticsMode = .categories
 
     var body: some View {
-        StatisticsContent(api: api).id(api.identity)
+        StatisticsContent(api: api, initialMode: initialMode).id(api.identity)
     }
 }
 
 private struct StatisticsSnapshot {
+    let id = UUID()
     let filter: LedgerStatisticsFilter
     let report: LedgerStatisticsReport
 }
@@ -23,13 +25,23 @@ private struct StatisticsReadKey: Equatable {
     @ObservedObject var api: APIClient
     @State private var filter = LedgerStatisticsFilter()
     @State private var direction = LedgerBillKind.expense
+    @State private var mode: LedgerStatisticsMode
     @State private var allCategories = false
+    @State private var flowCategories = false
+    @State private var calendarCursor: Int64?
+    @State private var selectedDay: String?
     @StateObject private var reports = LedgerResource<StatisticsSnapshot>()
     @StateObject private var accounts = LedgerResource<[LedgerAccount]>()
+    @StateObject private var icons = LedgerResource<[String: String]>()
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(api: APIClient, initialMode: LedgerStatisticsMode) {
+        self.api = api
+        _mode = State(initialValue: initialMode)
+    }
 
     private var displayed: LedgerStatisticsReport? {
         guard let snapshot = reports.value, snapshot.filter == filter else { return nil }
@@ -44,9 +56,9 @@ private struct StatisticsReadKey: Equatable {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    AtmosphericHeaderBackdrop(height: 44, subtitle: "按账户和时间查看收支、结余与分类。")
+                    AtmosphericHeaderBackdrop(height: 4)
                         .id("statistics-top")
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         LedgerStatisticsFilters(filter: $filter, accounts: accounts.value ?? [], clock: clock)
                         if let error = accounts.error {
                             LedgerErrorView(message: "账户列表读取失败。" + error, showingPrevious: accounts.value != nil) {
@@ -58,8 +70,8 @@ private struct StatisticsReadKey: Equatable {
                         }
                         if let report = displayed {
                             if reports.loading { ProgressView("正在刷新…").font(.caption) }
+                            visualization(report, palette: palette)
                             summaryCard(report, palette: palette)
-                            categoriesCard(report, palette: palette)
                             comparisonCard(report)
                             trendCard(report.trend, palette: palette) { month in
                                 guard let month, report.trend.items.contains(where: { $0.month == month }) else { return }
@@ -81,14 +93,54 @@ private struct StatisticsReadKey: Equatable {
             .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
             .background(palette.canvas)
             .jizhangSoftScrollEdge()
+            .safeAreaInset(edge: .top, spacing: 0) {
+                StatisticsModeBar(mode: $mode, palette: palette)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial)
+            }
+            .onChange(of: mode) { _, _ in proxy.scrollTo("statistics-top", anchor: .top) }
             .navigationTitle("收支统计")
             .navigationBarTitleDisplayMode(.inline)
         }
         .task(id: StatisticsReadKey(filter: filter, revision: api.ledgerRevision)) { await loadReport() }
         .task(id: api.ledgerRevision) { await loadAccounts() }
-        .refreshable { await loadReport(); await loadAccounts() }
+        .task(id: api.ledgerRevision) { await loadIcons() }
+        .refreshable { await loadReport(); await loadAccounts(); await loadIcons() }
         .onChange(of: direction) { _, _ in allCategories = false }
-        .onChange(of: filter) { _, _ in allCategories = false }
+        .onChange(of: filter) { _, _ in
+            allCategories = false
+            flowCategories = false
+            calendarCursor = nil
+            selectedDay = nil
+        }
+    }
+
+    @ViewBuilder private func visualization(_ report: LedgerStatisticsReport, palette: AppThemePalette) -> some View {
+        switch mode {
+        case .categories:
+            categoriesCard(report, palette: palette)
+        case .flow:
+            StatisticsFlowChart(api: api, report: report, palette: palette, icons: icons.value ?? [:], expanded: $flowCategories)
+            if flowCategories {
+                LedgerCard {
+                    ranking(report.expenseCategories, report: report, kind: .expense, palette: palette)
+                    Button("收起分类") { flowCategories = false }.buttonStyle(.jizhangSecondary)
+                }
+            }
+        case .calendar:
+            StatisticsCalendar(api: api, report: report, palette: palette,
+                               cursor: $calendarCursor, selection: $selectedDay)
+                .id(reports.value?.id)
+        }
+    }
+
+    // The report carries category IDs and amounts. Missing icons must never block the report.
+    private func loadIcons() async {
+        await icons.load {
+            let page: LedgerPage<LedgerCategory> = try await api.request("/categories?includeDeleted=true")
+            return Dictionary(page.items.map { ($0.id, $0.icon) }, uniquingKeysWith: { first, _ in first })
+        }
     }
 
     private func loadAccounts() async {
@@ -157,33 +209,51 @@ private struct StatisticsReadKey: Equatable {
         .accessibilityElement(children: .combine)
     }
 
+    private func categoryHeadline(total: Int64, count: Int, income: Bool, palette: AppThemePalette) -> some View {
+        let amount = moneyText(total, font: .system(.largeTitle, design: .rounded).bold(), color: .primary)
+        let countLabel = Text("\(count) 笔账单")
+            .font(.caption.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 7)
+            .foregroundStyle(palette.pillActiveForeground)
+            .background(palette.pillActiveBackground, in: Capsule())
+        return VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    amount.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    countLabel.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) { amount; countLabel }
+            }
+            if income {
+                Text("收入分类含退款，不含独立工资。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func categoriesCard(_ report: LedgerStatisticsReport, palette: AppThemePalette) -> some View {
         let income = direction == .income
         let items = income ? report.incomeCategories : report.expenseCategories
         let count = income ? report.summary.incomeCount : report.summary.expenseCount
         let total = income ? report.summary.categorizedIncomeCents : report.summary.expenseCents
-        let rows = Array(items.prefix(allCategories ? items.count : 5).enumerated())
-        let segments = items.enumerated().map { index, item in
-            RatioSegment(id: item.id, label: item.categoryName, value: Double(item.amountCents),
-                         detail: LedgerFormat.money(item.amountCents), color: palette.chartColor(at: index))
-        }
+        let listOnly = dynamicTypeSize.isAccessibilitySize || total == 0
         return LedgerCard {
             SlidingFilterBar(
-                options: [SlidingFilterOption(value: LedgerBillKind.expense, title: "支出排行"),
-                          SlidingFilterOption(value: LedgerBillKind.income, title: "收入排行")],
+                options: [SlidingFilterOption(value: LedgerBillKind.expense, title: "支出分布"),
+                          SlidingFilterOption(value: LedgerBillKind.income, title: "收入分布")],
                 selection: $direction, style: .underline, scrollable: dynamicTypeSize.isAccessibilitySize
             )
-            LedgerSectionHeading(title: "\(count) 笔 · " + LedgerFormat.wrappingMoney(total),
-                                 subtitle: income ? "收入分类含退款，独立工资不参与排名和占比。" : "按原始支出统计，点击分类查看明细。")
+            categoryHeadline(total: total, count: count, income: income, palette: palette)
             if items.isEmpty {
                 Label(income ? "这段时间没有收入账单" : "这段时间没有支出账单", systemImage: "chart.pie")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
-                SegmentedRatioBar(segments: segments, barHeight: 10, showLegend: false)
-                ForEach(rows, id: \.element.id) { index, item in
-                    categoryLink(item, index: index, report: report, palette: palette)
+                if !listOnly {
+                    StatisticsTreemap(api: api, report: report, kind: direction, palette: palette, icons: icons.value ?? [:], expanded: $allCategories)
                 }
-                if items.count > 5 {
+                if allCategories || listOnly {
+                    ranking(items, report: report, kind: direction, palette: palette)
+                }
+                if !listOnly {
                     Button(allCategories ? "收起分类" : "查看全部 \(items.count) 个分类") { allCategories.toggle() }
                         .buttonStyle(.jizhangSecondary)
                 }
@@ -191,12 +261,19 @@ private struct StatisticsReadKey: Equatable {
         }
     }
 
+    private func ranking(_ items: [LedgerStatisticsReport.Category], report: LedgerStatisticsReport,
+                         kind: LedgerBillKind, palette: AppThemePalette) -> some View {
+        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            categoryLink(item, index: index, report: report, kind: kind, palette: palette)
+        }
+    }
+
     private func categoryLink(_ item: LedgerStatisticsReport.Category, index: Int,
-                              report: LedgerStatisticsReport, palette: AppThemePalette) -> some View {
-        let query = report.billQuery(categoryID: item.id, kind: direction)
+                              report: LedgerStatisticsReport, kind: LedgerBillKind, palette: AppThemePalette) -> some View {
+        let query = report.billQuery(categoryID: item.id, kind: kind)
         let amount = LedgerFormat.money(item.amountCents)
         let percent = item.ratio.formatted(.percent.precision(.fractionLength(1)))
-        let label = "\(item.categoryName)，\(amount)，\(percent)，查看\(direction.title)明细"
+        let label = "\(item.categoryName)，\(amount)，\(percent)，查看\(kind.title)明细"
         return NavigationLink {
             BillsView(api: api, initialQuery: query)
         } label: {
@@ -378,4 +455,45 @@ private struct StatisticsReadKey: Equatable {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+}
+
+@MainActor private struct StatisticsModeBar: View {
+    @Binding var mode: LedgerStatisticsMode
+    let palette: AppThemePalette
+    @Namespace private var slide
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(LedgerStatisticsMode.allCases, id: \.self) { item in
+                let selected = mode == item
+                Button { mode = item } label: {
+                    HStack(spacing: 5) {
+                        if typeSize <= .xLarge {
+                            Image(systemName: item.symbol).accessibilityHidden(true)
+                        }
+                        Text(item.rawValue).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(selected ? palette.pillActiveForeground : palette.headerInk)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background {
+                        if selected {
+                            Capsule().fill(palette.pillActiveBackground)
+                                .matchedGeometryEffect(id: "statistics-mode", in: slide)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(palette.cardSurface, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.75))
+        .animation(AppMotion.resolveMotion(AppMotion.snappy, reduceMotion: reduceMotion), value: mode)
+        .sensoryFeedback(.selection, trigger: mode)
+    }
 }

@@ -1,16 +1,19 @@
 # 1. 当前总目标与验收标准
 
-查明并消除 GitHub Actions 第 67 次 iOS 构建的 AI 助手窄屏截图测试失败，验收时应在 Xcode 26 看到模拟轨迹 GET、32 步深色大字列表的首尾截图、完整 XCTest 通过并成功打包 IPA，同时保留 App 的后台暂停和前台恢复行为。
+解决用户在 Windows 用 Sideloadly 安装第 68 版 `widgets/Jizhang-widgets.ipa` 后「主 App 无法访问共享容器」的问题，以真机主 App 显示已连接、同步成功且桌面小组件显示当前账号的正确汇总为准。
 
 # 2. 已完成改动清单
 
+- 第 68 次构建修复已验收。当前新问题在真机签名安装后出现。用户确认使用的是小组件包和 Sideloadly。签名账号类型、桌面能否搜到扩展及最终描述文件的授权情况尚未确认。
+- 在 `clients/ios/build/downloads/51944910417/` 放了两版 IPA、校验文件、构建信息和截图。`widgets/小组件安装说明.txt` 是为用户填写的 Windows 排查和 AltStore Classic 安装步骤，副本为 `/mnt/data/ios-68/widgets/widget-install.txt`。这些构建产物受 git 忽略。没有为此问题改动 App 源码或重新打包。
+- 核对 `clients/ios/Jizhang/Features/My/LedgerWidgetStatusView.swift`、`clients/ios/Shared/LedgerWidgetSnapshot.swift` 的 `sharedGroup` 和 `resolveGroup`、`clients/ios/Jizhang/Core/LedgerWidgetSync.swift` 和 `clients/ios/JizhangWidgets/LedgerWidgetProvider.swift`。主 App 无容器时界面显示项目默认组名，同步在联网前就返回。
 - 用户已将 AI 执行步骤和收支统计升级推送至 `9d9e3b7`。相关服务端、iOS 和测试文件清单见 `git diff --stat a039921 9d9e3b7`，功能和约束见 `PROJECT.md`，AI 验收计划见 `PLAN.md`。
 - 第 66 次构建曾在 `clients/ios/Jizhang/Features/My/LedgerStatisticsView.swift` 的分类排行链接处编译超时。本会话已拆出 `categoryLink`，分开计算明细查询、金额、占比与旁白，更新 `PROJECT.md`。用户已推送 `e65df1665e45b854627036f9f7b327a384f0a3e3`。第 67 次已通过该处编译和统计测试。
-- 最新用户要求为「检查远程构建失败原因」。已完成诊断，尚未更改第 67 次涉及的测试或 App 代码。除本交接文档外没有新增仓库修改。已从第 67 次的 xcresult 提取 `/mnt/data/ios-67-assistant-trace.png` 和 `/mnt/data/ios-67-diagnostics.txt`，临时文件可能不跨会话保留。
+- `e4073c6` 已推送至 `main`。`clients/ios/JizhangTests/ScreenPreviewTests.swift` 的 `testAssistantExecutionStepsAtCompactWidth` 仅为预览中的 `AssistantTraceView` 指定前台场景，通过 `progressChanged` 等待视图收到步骤，核对 GET 次数和 `ledgerRevision`。第 68 次通过后更新了 `PROJECT.md`、`PLAN.md` 和本交接记录。
 
 # 3. 已运行验证与真实结果
 
-- `git ls-remote --exit-code origin refs/heads/main` 与本地 HEAD 同为 `e65df16`。已核验 GitHub Actions 运行 `51940177142`、作业 `160588720358` 和诊断包 `ios-diagnostics-67`（附件 `17908688869`）。下载文件的 SHA-256 与 GitHub 一致，为 `c0ddabd9c80161ef753dc1e1c90ea17df34ac13bc3e278b335bd4b50629d7782`。
+- 第 67 次构建时，`git ls-remote --exit-code origin refs/heads/main` 与本地 HEAD 同为 `e65df16`。已核验 GitHub Actions 运行 `51940177142`、作业 `160588720358` 和诊断包 `ios-diagnostics-67`（附件 `17908688869`）。下载文件的 SHA-256 与 GitHub 一致，为 `c0ddabd9c80161ef753dc1e1c90ea17df34ac13bc3e278b335bd4b50629d7782`。
 - 远端 `bash clients/ios/scripts/ci-build.sh` 使用 Xcode 26.6（17F113），538 个测试中 537 个通过，唯一失败的 `ScreenPreviewTests.testAssistantExecutionStepsAtCompactWidth` 产生两条错误，退出码 65，未生成 IPA。日志原文如下。
 
 ```text
@@ -18,16 +21,23 @@ ScreenPreviewTests.swift:517: Asynchronous wait failed: Exceeded timeout of 10 s
 ScreenPreviewTests.swift:546: XCTUnwrap failed: expected non-nil value of type "UIScrollView" - Expected scrollable content in assistant-trace-large-dark
 ```
 
-- 模拟器附件仅显示「正在等待 AI 回复…」。`AssistantTraceTests` 15 项、`AssistantWorkspaceTests` 23 项（含模拟轨迹 GET）、`PlanAssistantAuditTests` 41 项、`LedgerStatisticsTests` 7 项和收支统计截图测试均通过。上次统计修复在 Linux 用 `swiftc -frontend -parse -swift-version 5` 普通及 DEBUG 验证 152 份源码，临时 SwiftPM 包用 `swift test -j 2` 在上海、UTC、洛杉矶各 12 项通过，色板 5 项通过。第 67 次尚未修复或复跑。
+- 模拟器附件仅显示「正在等待 AI 回复…」。`AssistantTraceTests` 15 项、`AssistantWorkspaceTests` 23 项（含模拟轨迹 GET）、`PlanAssistantAuditTests` 41 项、`LedgerStatisticsTests` 7 项和收支统计截图测试均通过。上次统计修复在 Linux 用 `swiftc -frontend -parse -swift-version 5` 普通及 DEBUG 验证 152 份源码，临时 SwiftPM 包用 `swift test -j 2` 在上海、UTC、洛杉矶各 12 项通过，色板 5 项通过。上述结果来自修复前的构建。
+
+- 第 68 次构建（`e4073c6`，运行 `51944910417`，作业 `160603575360`）执行 `bash clients/ios/scripts/ci-build.sh` 成功。Xcode 26.6 的 538 项测试全部通过，原失败用例耗时 2.029 秒。已核对 iPhone Air 模拟器的首尾截图，首屏显示 32 步，末行「账单 · 查询」显示预设的失败状态。
+- 已按 GitHub 的摘要核验 `Jizhang-ios-68` 与 `ios-diagnostics-68`，两个 IPA 的 `sha256sum --check` 均通过。主 App 和 Widget 均为 arm64、构建号 68，小组件重签包两端均声明 `group.com.yansuu1.jizhang.ios`。日志中还有 OCR 弃用和 Swift 并发警告。
+
+- 本次复核在 `clients/ios/build/downloads/51944910417/widgets/` 执行 `sha256sum -c SHA256SUMS.txt` 返回 `Jizhang-widgets.ipa: OK`。用 Python 的 zipfile、struct 和 plistlib 读取两个 Mach-O 签名的权限声明，均含 `group.com.yansuu1.jizhang.ios`，CI 包没有最终设备描述文件。无法据此推断 Sideloadly 重签后的实际权限。
+- 依据 AltStore 官方源文件 `AltStore/Operations/FetchProvisioningProfilesOperation.swift` 的团队后缀规则核对两个包名。临时 SwiftPM 包在 Linux 用 `swift test -j 2` 运行 `clients/ios/JizhangTests/LedgerWidgetTests.swift` 中快照和共享组解析测试，8 项通过。使用注入目录，未验证 iOS 实际授权。
 
 # 4. 未完成事项与下一步第一条指令
 
-1. 若用户要求继续修复，先检查 `clients/ios/JizhangTests/ScreenPreviewTests.swift` 第 10–41 行及 `captureJizhangPreview`，和 `clients/ios/Jizhang/Features/Assistant/AssistantTraceView.swift` 的 `TraceWatch`、`.task(id: watch)`。优先只在这个截图用例的 `AssistantTraceView` 上显式设置 `.environment(\.scenePhase, .active)`，保留真实模拟 GET、32 步响应和滚动到底断言。当前日志没有记录实际 scenePhase，后台判断是待验证的推断。
-2. 在 Xcode 26 先单跑该用例，确认收到一次轨迹 GET 和两张截图。若仍失败，区分任务未启动、提前取消、URLProtocol 未拦截，检查 `clients/ios/JizhangTests/CoreAPIClientTests.swift` 中的 `CoreMockURLProtocol` 及 `clients/ios/Jizhang/Core/APIClient.swift`。随后运行完整 `bash clients/ios/scripts/ci-build.sh` 并核对 IPA。修复时同步更新 `PROJECT.md`。
-3. 保留 `PLAN.md` 的真机与服务端联调事项，含停止、断网恢复、切换对话、历史重开。小组件仍待双端签名和真机共享验证。
+1. 先读用户对签名账号和扩展是否可见的最新回复。确认 Sideloadly 没有移除 `JizhangWidgets.appex`。若有日志，只看已脱敏的扩展、App Group 和描述文件相关错误行。不要要求账号密码、私钥、验证码或完整描述文件。
+2. 若保留扩展仍无权限，建议保留原安装和登录信息，在 Windows 上按同目录安装说明，用 AltStore Classic 导入原版 `Jizhang-widgets.ipa`，选择保留扩展。若要求撤销其他签名证书，先确认影响。核实主 App 的实际连接状态，再验证桌面汇总。不要将模拟测试当成真机验收。
+3. 如果有授权组名不匹配的具体证据，再针对两端的组名解析补最小修复与测试。`PLAN.md` 中真实 AI 对话的联调项目仍保留。
 
 # 5. 关键约束与已排雷结论
 
-- `ready.fulfill()` 在模拟处理器内部且位于 JSON 序列化之前。10 秒内未到达该处，首屏一直等待，无法找到有足够内容的滚动区域是后续症状。测试传入的 `active: true` 代表生成活跃，与 SwiftUI 场景状态不同。后台会在第 285 行直接返回。不要删除后台保护、延长超时掩盖故障或跳过滚动断言。该测试不连接真实模型，不能据此判断线上服务故障。
+- 「项目默认 App Group」仅为预期值。第 68 版支持原组和主包名、组名同时追加 10 位团队 ID。iOS 必须实际授权主 App 和扩展访问相同容器。不要硬编码猜测组名、使用私有 API、向小组件写入登录凭证或在无容器时请求汇总。不要删除用户旧安装、代签、撤销证书、推送或部署。
+- 第 67 次的日志没有记录实际场景状态，无法单独确认触发原因。旧测试的 `ready.fulfill()` 在模拟处理器内部且位于 JSON 序列化之前。10 秒内未到达该处，首屏一直等待，无法找到有足够内容的滚动区域是后续症状。测试传入的 `active: true` 代表生成活跃，与 SwiftUI 场景状态不同。后台会在第 285 行直接返回。不要删除后台保护、延长超时掩盖故障或跳过滚动断言。该测试不连接真实模型，不能据此判断线上服务故障。
 - 轨迹只展示安全元数据，不暴露私有推理、参数、账单或密钥。重试只能读取元数据，不能重发模型请求、写账或更改 `ledgerRevision`。继续保持 API 身份、对话和生成隔离。
-- 当前 Linux 没有 Xcode。GitHub 公共 API 曾限流，已通过公开 Actions 页面和校验过摘要的公开诊断包完成排查。工作区存在换行差异和本机 `.claude/settings.local.json`，使用 `git diff --ignore-cr-at-eol` 核对，避免批量暂存。上次试推送环境未配置 GitHub 写入凭据，用户自行推送成功。当前仅要求检查，不自行推送或部署。
+- 当前 Linux 没有 Xcode。GitHub 公共 API 曾限流，已通过公开 Actions 页面和校验过摘要的公开诊断包完成排查。工作区存在换行差异和本机 `.claude/settings.local.json`，使用 `git diff --ignore-cr-at-eol` 核对，避免批量暂存。上次试推送环境未配置 GitHub 写入凭据，用户自行推送成功。本次验收未推送或部署。

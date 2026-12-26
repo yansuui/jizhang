@@ -118,3 +118,128 @@ final class LedgerStatisticsTests: XCTestCase {
         XCTAssertTrue(Change(deltaCents: -5, rate: -0.001).description.hasPrefix("减少 ¥0.05 · "))
     }
 }
+
+extension LedgerStatisticsTests {
+    func testStatisticsModesKeepReportScopeSeparateFromPresentation() throws {
+        XCTAssertEqual(LedgerStatisticsMode.allCases, [.categories, .flow, .calendar])
+        let filter = LedgerStatisticsFilter(period: .month("2026-09"), accountID: "card")
+        let window = try LedgerStatisticsFixture.report().window
+        let month = StatisticsMonth(window: window, accountID: filter.accountID, cursor: nil)
+        XCTAssertEqual(month.title, "2026年9月")
+        XCTAssertEqual(month.days.count, 30)
+        XCTAssertEqual(month.firstWeekday, 1)
+        XCTAssertNil(month.previous)
+        XCTAssertNil(month.next)
+        XCTAssertTrue(month.path.contains("accountId=card"))
+        XCTAssertTrue(month.path.contains("type=0"))
+        XCTAssertTrue(month.path.contains("timeZone=Asia/Shanghai") || month.path.contains("timeZone=Asia%2FShanghai"))
+        let day = month.days[1]
+        XCTAssertEqual(day.id, "2026-09-02")
+        XCTAssertEqual(month.query(for: day), LedgerBillQuery(type: 0, accountId: "card",
+                                                             from: 1_788_278_400_000, to: 1_788_364_800_000))
+        XCTAssertEqual(filter.path, "/stats/report?kind=month&month=2026-09&accountId=card")
+    }
+
+    func testCompactLabelsKeepExactCentsAndGroupThousands() {
+        XCTAssertEqual(StatisticsSlice.compactAmount(0), "¥0")
+        XCTAssertEqual(StatisticsSlice.compactAmount(1), "¥0.01")
+        XCTAssertEqual(StatisticsSlice.compactAmount(100_000), "¥1,000")
+        XCTAssertEqual(StatisticsSlice.compactAmount(100_010), "¥1,000.10")
+        XCTAssertEqual(StatisticsSlice.compactAmount(9_007_199_254_740_991), "¥90,071,992,547,409.91")
+    }
+
+    func testTreemapUsesActualSharesAndGroupsOnlyTail() throws {
+        let shares = [0.4, 0.2, 0.16, 0.1, 0.08, 0.05, 0.01]
+        let items = shares.enumerated().map { index, ratio in
+            LedgerStatisticsReport.Category(categoryId: String(index), categoryName: "项目",
+                                            amountCents: Int64((ratio * 100).rounded()), ratio: ratio)
+        }
+        let slices = StatisticsSlice.make(items)
+        XCTAssertEqual(slices.count, 5)
+        XCTAssertEqual(slices.compactMap { $0.category?.id }, ["0", "1", "2", "3"])
+        XCTAssertEqual(slices[4].share, 0.14, accuracy: 1e-12)
+        for count in 0...7 {
+            let group = StatisticsSlice.make(Array(items.prefix(count)))
+            let rects = StatisticsSlice.rectangles(group, size: CGSize(width: 300, height: 200))
+            XCTAssertEqual(rects.count, min(count, 5))
+            let total = group.reduce(0.0) { $0 + $1.share }
+            for (index, rect) in rects.enumerated() {
+                XCTAssertEqual(Double(rect.width * rect.height / 60_000), group[index].share / total, accuracy: 1e-10)
+                XCTAssertLessThanOrEqual(rect.maxX, 300.0001)
+                XCTAssertLessThanOrEqual(rect.maxY, 200.0001)
+            }
+        }
+    }
+
+    func testFlowZeroSurplusAndShortfall() throws {
+        func flow(_ income: Int64, _ expense: Int64) -> StatisticsFlow {
+            StatisticsFlow(.init(incomeCents: income, expenseCents: expense, surplusCents: income - expense,
+                                 salaryIncomeCents: 0, refundIncomeCents: 0, categorizedIncomeCents: income,
+                                 incomeCount: 0, expenseCount: 0))
+        }
+        XCTAssertNil(flow(0, 0).rate)
+        XCTAssertEqual(flow(0, 0).firstShare, 0)
+        XCTAssertNil(flow(0, 500).rate)
+        XCTAssertTrue(flow(0, 500).deficit)
+        XCTAssertEqual(flow(0, 500).firstShare, 0)
+        XCTAssertEqual(flow(250, 500).firstShare, 0.5)
+        XCTAssertEqual(flow(250, 500).rate, -1)
+        XCTAssertEqual(flow(500, 500).firstShare, 0)
+        XCTAssertFalse(flow(500, 500).deficit)
+        XCTAssertEqual(flow(500, 0).firstShare, 1)
+        XCTAssertEqual(flow(500, 100).firstShare, 0.8)
+        let actual = StatisticsFlow(try LedgerStatisticsFixture.report().summary)
+        XCTAssertEqual(actual.income, 995_000)
+        XCTAssertEqual(actual.expense, 15_500)
+        XCTAssertEqual(actual.surplus, 979_500)
+    }
+
+    func testCalendarCanPagePastTrendLimitAndIncludesLeapDay() throws {
+        let start = try XCTUnwrap(LedgerDaySummaryPage.dayStart("2023-01-29"))
+        let end = try XCTUnwrap(LedgerDaySummaryPage.dayStart("2024-03-02"))
+        let window = LedgerStatsWindow(kind: "custom", from: start, to: end,
+                                       timeZone: "Asia/Shanghai", label: "跨年", calculatedAt: end)
+        var month = StatisticsMonth(window: window, accountID: "bank", cursor: nil)
+        XCTAssertEqual(month.days.filter(\.included).count, 1)
+        XCTAssertNil(month.next)
+        var count = 1
+        while let prev = month.previous, count < 20 {
+            let boundary = month.from
+            month = StatisticsMonth(window: window, accountID: "bank", cursor: prev)
+            XCTAssertEqual(month.to, boundary)
+            XCTAssertEqual(month.next, boundary)
+            XCTAssertLessThanOrEqual(month.to - month.from, LedgerBillDates.maximumSummarySpan)
+            if count == 1 {
+                XCTAssertEqual(month.days.count, 29)
+                XCTAssertEqual(month.days.last?.id, "2024-02-29")
+            }
+            count += 1
+        }
+        XCTAssertEqual(count, 15)
+        XCTAssertEqual(month.from, start)
+        XCTAssertEqual(month.days.filter(\.included).count, 3)
+    }
+
+    func testRollingCalendarKeepsPartialDaysAndRejectsUnrelatedBuckets() throws {
+        let start = try XCTUnwrap(LedgerDaySummaryPage.dayStart("2026-08-31")) + 12_345
+        let end = start + 30 * 86_400_000
+        let window = LedgerStatsWindow(kind: "last30", from: start, to: end, timeZone: "Asia/Shanghai",
+                                       label: "近30天", calculatedAt: end)
+        let last = StatisticsMonth(window: window, accountID: "card", cursor: nil)
+        let first = StatisticsMonth(window: window, accountID: "card", cursor: last.previous)
+        XCTAssertEqual(first.from, start)
+        XCTAssertEqual(first.to, last.from)
+        XCTAssertEqual(first.days.last?.from, start)
+        XCTAssertEqual(last.days.last?.to, end)
+        XCTAssertEqual(first.days.filter(\.included).count, 1)
+        XCTAssertEqual(last.to - (try XCTUnwrap(last.days.last)).from, 12_345)
+        XCTAssertTrue(first.path.contains("from=\(start)"))
+        let item = LedgerDaySummaryPage.Item(day: "2026-08-31", expenseCents: 900, incomeCents: 0, count: 1)
+        let page = LedgerDaySummaryPage(items: [item], searchVersion: nil, searchRevision: nil)
+        XCTAssertEqual(try first.summaries(page)[item.day]?.expenseCents, 900)
+        XCTAssertThrowsError(try last.summaries(page))
+        XCTAssertThrowsError(try first.summaries(.init(items: [item, item], searchVersion: nil, searchRevision: nil)))
+        let income = LedgerDaySummaryPage.Item(day: item.day, expenseCents: 0, incomeCents: 1, count: 1)
+        XCTAssertThrowsError(try first.summaries(.init(items: [income], searchVersion: nil, searchRevision: nil)))
+    }
+}
