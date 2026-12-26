@@ -1,273 +1,339 @@
 import SwiftUI
 import Charts
-import Combine
-
-struct LedgerStatisticsData {
-    let window: LedgerStatsWindow
-    let share: LedgerCategoryShare
-
-    func isCurrent(kind: String) -> Bool { window.kind == kind }
-
-    /// Drill into the exact interval that produced the displayed server amounts, not a new local date.
-    func billQuery(categoryID: String) -> LedgerBillQuery {
-        LedgerBillQuery(type: 0, categoryId: categoryID, from: window.from, to: window.to)
-    }
-}
-
-extension LedgerTrend {
-    /// Use the returned month keys, including when the requested range crosses New Year.
-    var displayRange: String? {
-        guard let first = items.first?.month, let last = items.last?.month else { return nil }
-        if first == last { return LedgerFormat.monthDisplay(first) }
-        return LedgerFormat.monthDisplay(first) + " 至 " + LedgerFormat.monthDisplay(last)
-    }
-}
-
-struct LedgerStatisticsSelection: Equatable {
-    private(set) var month: String?
-
-    mutating func select(_ proposed: String?, in points: [LedgerTrendPoint]) {
-        guard let proposed, points.contains(where: { $0.month == proposed }) else { return }
-        month = proposed
-    }
-
-    func highlighted(in points: [LedgerTrendPoint]) -> LedgerTrendPoint? {
-        points.first(where: { $0.month == month }) ?? points.last
-    }
-}
 
 @MainActor struct LedgerStatisticsView: View {
     let api: APIClient
-    @State private var kind = "month"
-    @State private var selection = LedgerStatisticsSelection()
-    @StateObject private var category = LedgerResource<LedgerStatisticsData>()
-    @StateObject private var trend = LedgerResource<LedgerTrend>()
+
+    var body: some View {
+        StatisticsContent(api: api).id(api.identity)
+    }
+}
+
+private struct StatisticsSnapshot {
+    let filter: LedgerStatisticsFilter
+    let report: LedgerStatisticsReport
+}
+
+private struct StatisticsReadKey: Equatable {
+    let filter: LedgerStatisticsFilter
+    let revision: Int
+}
+
+@MainActor private struct StatisticsContent: View {
+    @ObservedObject var api: APIClient
+    @State private var filter = LedgerStatisticsFilter()
+    @State private var direction = LedgerBillKind.expense
+    @State private var allCategories = false
+    @StateObject private var reports = LedgerResource<StatisticsSnapshot>()
+    @StateObject private var accounts = LedgerResource<[LedgerAccount]>()
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var displayed: LedgerStatisticsReport? {
+        guard let snapshot = reports.value, snapshot.filter == filter else { return nil }
+        return snapshot.report
+    }
+
     var body: some View {
         let palette = preset.palette(for: colorScheme)
-        ScrollView {
-            VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 44, subtitle: "查看分类结构与月度收支趋势。")
-                VStack(alignment: .leading, spacing: 16) {
-                    SlidingFilterBar(
-                        options: [SlidingFilterOption(value: "month", title: "本月"),
-                                  SlidingFilterOption(value: "last30", title: "近 30 天")],
-                        selection: $kind, style: .blackPill, scrollable: false
-                    )
-                    .padding(6)
-                    .background(palette.cardSurface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.75))
-
-                    if let value = category.value {
-                        // Keep the last valid cards and heights while the next interval is loading.
-                        if category.loading || !value.isCurrent(kind: kind) {
-                            HStack(spacing: 8) {
-                                if category.loading { ProgressView().controlSize(.small) }
-                                Text(category.loading ? "正在更新区间，暂显示「\(value.window.label)」。" : "当前仍显示「\(value.window.label)」，请重试更新区间。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }.accessibilityElement(children: .combine)
+        let clock = reports.value?.report.window.calculatedAt.map {
+            Date(timeIntervalSince1970: Double($0) / 1_000)
+        } ?? Date()
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    AtmosphericHeaderBackdrop(height: 44, subtitle: "按账户和时间查看收支、结余与分类。")
+                        .id("statistics-top")
+                    VStack(alignment: .leading, spacing: 14) {
+                        LedgerStatisticsFilters(filter: $filter, accounts: accounts.value ?? [], clock: clock)
+                        if let error = accounts.error {
+                            LedgerErrorView(message: "账户列表读取失败。" + error, showingPrevious: accounts.value != nil) {
+                                Task { await loadAccounts() }
+                            }
                         }
-                        summaryAndStructureCard(value, palette: palette)
-                        categoriesCard(value, palette: palette)
-                    } else if category.loading {
-                        LedgerLoadingView(title: "正在读取分类统计…")
+                        if let error = reports.error {
+                            LedgerErrorView(message: error, showingPrevious: displayed != nil) { Task { await loadReport() } }
+                        }
+                        if let report = displayed {
+                            if reports.loading { ProgressView("正在刷新…").font(.caption) }
+                            summaryCard(report, palette: palette)
+                            categoriesCard(report, palette: palette)
+                            comparisonCard(report)
+                            trendCard(report.trend, palette: palette) { month in
+                                guard let month, report.trend.items.contains(where: { $0.month == month }) else { return }
+                                filter.selectMonth(month, in: report.trend.items)
+                                withAnimation(AppMotion.resolve(AppMotion.snappy, reduceMotion: reduceMotion)) {
+                                    proxy.scrollTo("statistics-top", anchor: .top)
+                                }
+                            }
+                            Text("收入含工资和退款，退款不抵扣原始支出。结余为收入减支出，账户间转账不计入收支。")
+                                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4)
+                        } else if reports.error == nil {
+                            LedgerLoadingView(title: "正在读取收支统计…")
+                        }
                     }
-                    if let error = category.error {
-                        LedgerErrorView(message: error, showingPrevious: category.value != nil) { Task { await loadCategories() } }
-                    }
-
-                    if let value = trend.value {
-                        trendCard(value, palette: palette)
-                    } else if trend.loading {
-                        LedgerLoadingView(title: "正在读取收支趋势…")
-                    }
-                    if let error = trend.error {
-                        LedgerErrorView(message: error, showingPrevious: trend.value != nil) { Task { await loadTrend() } }
-                    }
-                    Text("收入包含工资与退款；普通支出按原始金额统计，退款单独记为收入。转账不计入收支。")
-                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 28)
             }
+            .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
+            .background(palette.canvas)
+            .jizhangSoftScrollEdge()
+            .navigationTitle("收支统计")
+            .navigationBarTitleDisplayMode(.inline)
         }
-        .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
-        .background(palette.canvas)
-        .jizhangSoftScrollEdge()
-        .navigationTitle("收支统计")
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: kind) { await loadCategories() }
-        .task { await loadTrend() }
-        .refreshable { await loadCategories(); await loadTrend() }
-        .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await loadCategories(); await loadTrend() } }
+        .task(id: StatisticsReadKey(filter: filter, revision: api.ledgerRevision)) { await loadReport() }
+        .task(id: api.ledgerRevision) { await loadAccounts() }
+        .refreshable { await loadReport(); await loadAccounts() }
+        .onChange(of: direction) { _, _ in allCategories = false }
+        .onChange(of: filter) { _, _ in allCategories = false }
     }
 
-    private func summaryAndStructureCard(_ value: LedgerStatisticsData, palette: AppThemePalette) -> some View {
-        HeroOverviewCard {
-            LedgerSectionHeading(title: value.window.label, subtitle: "按账本服务的统计区间展示")
-            StatusBadgePill(title: "\(value.share.expenseCount) 笔支出", color: palette.accent)
-            amountPair(firstTitle: "原始支出", firstCents: value.share.expenseCents, firstTint: palette.expenseTint,
-                       secondTitle: "退款收入", secondCents: value.share.refundIncomeCents, secondTint: palette.incomeTint,
+    private func loadAccounts() async {
+        await accounts.load {
+            let page: LedgerPage<LedgerAccount> = try await api.request("/accounts?includeDeleted=true")
+            return page.items
+        }
+    }
+
+    private func loadReport() async {
+        let requested = filter
+        await reports.load {
+            do {
+                let value: LedgerStatisticsReport = try await api.request(requested.path)
+                return StatisticsSnapshot(filter: requested, report: try value.validated(for: requested))
+            } catch let error as APIError where error.status == 404 {
+                throw APIError(status: 404, code: "STATS_UNAVAILABLE", message: "当前服务器尚未提供收支报表，请升级服务端后重试。")
+            }
+        }
+    }
+
+    private func summaryCard(_ report: LedgerStatisticsReport, palette: AppThemePalette) -> some View {
+        let totals = report.summary
+        return HeroOverviewCard {
+            LedgerSectionHeading(title: report.window.label, subtitle: "收支结余")
+            moneyText(totals.surplusCents, font: .system(.largeTitle, design: .rounded).weight(.bold),
+                      color: totals.surplusCents < 0 ? palette.readableTint(palette.expenseTint, minimumContrast: 4.5) : .primary)
+            amountPair(firstTitle: "收入", firstCents: totals.incomeCents, firstTint: palette.incomeTint,
+                       secondTitle: "支出", secondCents: totals.expenseCents, secondTint: palette.expenseTint,
                        palette: palette, background: palette.cardSurface)
-            if !value.share.items.isEmpty {
-                Divider().overlay(palette.cardBorder)
-                SegmentedRatioBar(
-                    segments: structureSegments(value.share.items, palette: palette),
-                    barHeight: 12, showLegend: value.share.items.count <= 4
-                )
+            Divider().overlay(palette.cardBorder)
+            Text("收入中含工资 " + LedgerFormat.wrappingMoney(totals.salaryIncomeCents)
+                 + "、退款 " + LedgerFormat.wrappingMoney(totals.refundIncomeCents))
+                .font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func comparisonCard(_ report: LedgerStatisticsReport) -> some View {
+        LedgerCard {
+            LedgerSectionHeading(title: filter.period.comparisonTitle, subtitle: "对比 " + report.previousWindow.label)
+            comparisonRow("收入", previous: report.previous.incomeCents, change: report.changes.income)
+            Divider()
+            comparisonRow("支出", previous: report.previous.expenseCents, change: report.changes.expense)
+            Divider()
+            comparisonRow("结余", previous: report.previous.surplusCents, change: report.changes.surplus)
+            if report.previous.incomeCents == 0 || report.previous.expenseCents == 0 || report.previous.surplusCents <= 0 {
+                Text("上期为零或负数时只显示金额变化。").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
-    private func structureSegments(_ items: [LedgerCategoryShare.Item], palette: AppThemePalette) -> [RatioSegment] {
-        // Every segment copies a server category amount. No client aggregate substitutes for a total.
-        items.enumerated().map { index, item in
+    private func comparisonRow(_ title: String, previous: Int64, change: LedgerStatisticsReport.Change) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
+            Text(title).font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(change.description).font(.subheadline.weight(.semibold))
+                Text("上期 " + LedgerFormat.wrappingMoney(previous)).font(.caption).foregroundStyle(.secondary)
+            }
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func categoriesCard(_ report: LedgerStatisticsReport, palette: AppThemePalette) -> some View {
+        let income = direction == .income
+        let items = income ? report.incomeCategories : report.expenseCategories
+        let count = income ? report.summary.incomeCount : report.summary.expenseCount
+        let total = income ? report.summary.categorizedIncomeCents : report.summary.expenseCents
+        let rows = Array(items.prefix(allCategories ? items.count : 5).enumerated())
+        let segments = items.enumerated().map { index, item in
             RatioSegment(id: item.id, label: item.categoryName, value: Double(item.amountCents),
                          detail: LedgerFormat.money(item.amountCents), color: palette.chartColor(at: index))
         }
-    }
-
-    private func categoriesCard(_ value: LedgerStatisticsData, palette: AppThemePalette) -> some View {
-        LedgerCard {
-            LedgerSectionHeading(title: "支出分类排行", subtitle: "占比按原始支出统计 · 点击查看账单")
-            if value.share.items.isEmpty {
-                Label("这段时间还没有支出", systemImage: "chart.pie").foregroundStyle(.secondary)
-                Text("新增的支出会按分类展示在这里。").font(.footnote).foregroundStyle(.secondary)
+        return LedgerCard {
+            SlidingFilterBar(
+                options: [SlidingFilterOption(value: LedgerBillKind.expense, title: "支出排行"),
+                          SlidingFilterOption(value: LedgerBillKind.income, title: "收入排行")],
+                selection: $direction, style: .underline, scrollable: dynamicTypeSize.isAccessibilitySize
+            )
+            LedgerSectionHeading(title: "\(count) 笔 · " + LedgerFormat.wrappingMoney(total),
+                                 subtitle: income ? "收入分类含退款，独立工资不参与排名和占比。" : "按原始支出统计，点击分类查看明细。")
+            if items.isEmpty {
+                Label(income ? "这段时间没有收入账单" : "这段时间没有支出账单", systemImage: "chart.pie")
+                    .font(.subheadline).foregroundStyle(.secondary)
             } else {
-                VStack(spacing: 12) {
-                    ForEach(Array(value.share.items.enumerated()), id: \.element.id) { index, item in
-                        let color = palette.readableTint(palette.chartColor(at: index), on: palette.elevatedRow)
-                        NavigationLink {
-                            BillsView(api: api, initialQuery: value.billQuery(categoryID: item.categoryId))
-                        } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Circle().fill(color).frame(width: 8, height: 8)
-                                    Text(item.categoryName).font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary).lineLimit(2)
-                                    Spacer(minLength: 4)
-                                    Text(LedgerFormat.money(item.amountCents))
-                                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                                        .monospacedDigit().foregroundStyle(.primary)
-                                        .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
-                                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                                }
-                                HStack(spacing: 10) {
-                                    CursorProgressBar(progress: item.ratio, tint: color, height: 6, showCursor: false)
-                                    Text(item.ratio.formatted(.percent.precision(.fractionLength(1))))
-                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
-                                }
-                            }
-                            .frame(minHeight: 44)
-                            .padding(12)
-                            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 14))
-                        }
-                        .buttonStyle(SpringCardButtonStyle(scale: 0.985))
-                        .accessibilityLabel(item.categoryName + "，" + LedgerFormat.money(item.amountCents) + "，查看该区间支出账单")
+                SegmentedRatioBar(segments: segments, barHeight: 10, showLegend: false)
+                ForEach(rows, id: \.element.id) { index, item in
+                    NavigationLink {
+                        BillsView(api: api, initialQuery: report.billQuery(categoryID: item.id, kind: direction))
+                    } label: {
+                        categoryRow(item, index: index, palette: palette)
                     }
+                    .buttonStyle(SpringCardButtonStyle(scale: 0.985))
+                    .accessibilityLabel(item.categoryName + "，" + LedgerFormat.money(item.amountCents) + "，"
+                                        + item.ratio.formatted(.percent.precision(.fractionLength(1))) + "，查看" + direction.title + "明细")
+                }
+                if items.count > 5 {
+                    Button(allCategories ? "收起分类" : "查看全部 \(items.count) 个分类") { allCategories.toggle() }
+                        .buttonStyle(.jizhangSecondary)
                 }
             }
         }
     }
 
-    private func trendCard(_ value: LedgerTrend, palette: AppThemePalette) -> some View {
-        let highlighted = selection.highlighted(in: value.items)
-        return LedgerCard {
-            LedgerSectionHeading(title: "近六个月收支", subtitle: value.displayRange)
-            if value.items.isEmpty {
-                Label("暂无趋势数据", systemImage: "chart.bar").foregroundStyle(.secondary)
-            } else {
-                if let point = highlighted {
-                    VStack(alignment: .leading, spacing: 10) {
-                        StatusBadgePill(title: LedgerFormat.monthDisplay(point.month), color: palette.accent)
-                        amountPair(firstTitle: "收入", firstCents: point.incomeCents, firstTint: palette.incomeTint,
-                                   secondTitle: "支出", secondCents: point.netExpenseCents, secondTint: palette.expenseTint,
-                                   palette: palette, background: palette.elevatedRow)
-                    }
-                    .padding(12)
-                    .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    private func categoryRow(_ item: LedgerStatisticsReport.Category, index: Int, palette: AppThemePalette) -> some View {
+        let color = palette.readableTint(palette.chartColor(at: index), on: palette.elevatedRow)
+        return VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text(item.categoryName).fixedSize()
+                    Spacer(minLength: 4)
+                    Text(LedgerFormat.money(item.amountCents)).monospacedDigit().fixedSize()
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }
-                Chart {
-                    ForEach(value.items) { point in
-                        // Vary width rather than fading unselected amounts below the contrast floor.
-                        let width = MarkDimension.ratio(highlighted?.month == point.month ? 0.94 : 0.68)
-                        BarMark(x: .value("月份", point.month), y: .value("金额", Double(point.incomeCents) / 100), width: width)
-                            .foregroundStyle(by: .value("类型", "收入"))
-                            .position(by: .value("类型", "收入"))
-                            .cornerRadius(5)
-                            .accessibilityLabel(Text(LedgerFormat.monthDisplay(point.month) + "收入"))
-                            .accessibilityValue(Text(LedgerFormat.money(point.incomeCents)))
-                        BarMark(x: .value("月份", point.month), y: .value("金额", Double(point.netExpenseCents) / 100), width: width)
-                            .foregroundStyle(by: .value("类型", "支出"))
-                            .position(by: .value("类型", "支出"))
-                            .cornerRadius(5)
-                            .accessibilityLabel(Text(LedgerFormat.monthDisplay(point.month) + "支出"))
-                            .accessibilityValue(Text(LedgerFormat.money(point.netExpenseCents)))
-                    }
-                    if let point = highlighted {
-                        RuleMark(x: .value("所选月份", point.month))
-                            .foregroundStyle(palette.readableTint(palette.accent))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.categoryName)
+                    Text(LedgerFormat.wrappingMoney(item.amountCents)).monospacedDigit()
                 }
-                .chartForegroundStyleScale([
-                    "收入": palette.readableTint(palette.incomeTint),
-                    "支出": palette.readableTint(palette.expenseTint)
-                ])
-                .chartXSelection(value: Binding(get: { selection.highlighted(in: value.items)?.month }, set: { selection.select($0, in: value.items) }))
-                .chartXAxis {
-                    AxisMarks(values: value.items.map(\.month)) { axis in
-                        AxisGridLine().foregroundStyle(palette.cardBorder)
-                        AxisTick()
-                        AxisValueLabel {
-                            if let month = axis.as(String.self) {
-                                Text(LedgerFormat.shortMonthDisplay(month)).font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .chartYAxisLabel("元")
-                .frame(height: 220)
-                .accessibilityLabel("近六个月收支柱状图，可选择月份；准确金额列在下方")
+            }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            HStack(spacing: 10) {
+                CursorProgressBar(progress: item.ratio, tint: color, height: 6, showCursor: false)
+                Text(item.ratio.formatted(.percent.precision(.fractionLength(1))))
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+            }
+        }
+        .frame(minHeight: 44)
+        .padding(12)
+        .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
 
-                VStack(spacing: 8) {
-                    ForEach(value.items.reversed()) { point in
-                        let isSelected = highlighted?.month == point.month
-                        Button {
-                            withAnimation(AppMotion.resolve(AppMotion.snappy, reduceMotion: reduceMotion)) {
-                                selection.select(point.month, in: value.items)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text(LedgerFormat.monthDisplay(point.month)).font(.subheadline.weight(.bold)).foregroundStyle(.primary)
-                                    Spacer(minLength: 4)
-                                    if isSelected { Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5)) }
-                                }
-                                amountPair(firstTitle: "收入", firstCents: point.incomeCents, firstTint: palette.incomeTint,
-                                           secondTitle: "支出", secondCents: point.netExpenseCents, secondTint: palette.expenseTint,
-                                           palette: palette, background: palette.elevatedRow)
-                                if let salary = point.salaryIncomeCents, let refund = point.refundIncomeCents {
-                                    Text("工资 " + LedgerFormat.money(salary) + " · 退款 " + LedgerFormat.money(refund))
-                                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .padding(12)
-                            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(isSelected ? palette.readableTint(palette.accent).opacity(0.6) : .clear, lineWidth: 1))
-                            .contentShape(RoundedRectangle(cornerRadius: 14))
-                        }
-                        .buttonStyle(SpringCardButtonStyle(scale: 0.985))
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    private func trendCard(_ value: LedgerTrend, palette: AppThemePalette, select: @escaping (String?) -> Void) -> some View {
+        let highlighted = filter.highlighted(in: value.items)
+        let title = filter.period.kind == "year" ? "全年月度收支" : "月度收支趋势"
+        return LedgerCard {
+            LedgerSectionHeading(title: title, subtitle: value.displayRange)
+            if value.truncated == true {
+                Text("图表仅列区间最后 12 个月，汇总、排行和对比涵盖完整区间。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if filter.period.kind == "custom" || filter.period.kind == "last30" {
+                Text("仅统计区间内的收支。点击月份查看整月统计。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("点击柱形或月份查看当月结余、排行和环比。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            trendChart(value.items, highlighted: highlighted?.month, palette: palette, select: select)
+            ForEach(value.items.reversed()) { point in
+                let selected = highlighted?.month == point.month
+                Button { select(point.month) } label: {
+                    trendRow(point, selected: selected, palette: palette)
+                }
+                .buttonStyle(SpringCardButtonStyle(scale: 0.985))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityHint("查看该月完整收支与分类排行")
+            }
+        }
+    }
+
+    private func trendRow(_ point: LedgerTrendPoint, selected: Bool, palette: AppThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(LedgerFormat.monthDisplay(point.month)).font(.subheadline.weight(.bold)).foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                Image(systemName: selected ? "checkmark.circle.fill" : "chevron.right")
+                    .foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
+            }
+            amountPair(firstTitle: "收入", firstCents: point.incomeCents, firstTint: palette.incomeTint,
+                       secondTitle: "支出", secondCents: point.netExpenseCents, secondTint: palette.expenseTint,
+                       palette: palette, background: palette.elevatedRow)
+            if let surplus = point.surplusCents {
+                Text("结余 " + LedgerFormat.wrappingMoney(surplus))
+                    .font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(.primary)
+            }
+            if let salary = point.salaryIncomeCents, let refund = point.refundIncomeCents {
+                Text("工资 " + LedgerFormat.wrappingMoney(salary) + " · 退款 " + LedgerFormat.wrappingMoney(refund))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? palette.readableTint(palette.accent) : .clear, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func trendChart(_ items: [LedgerTrendPoint], highlighted: String?, palette: AppThemePalette,
+                            select: @escaping (String?) -> Void) -> some View {
+        let stride = items.count > 6 ? 2 : 1
+        let labels = items.enumerated().compactMap { index, point in index % stride == 0 ? point.month : nil }
+        return Chart {
+            ForEach(items) { point in
+                let width = MarkDimension.ratio(highlighted == point.month ? 0.94 : 0.68)
+                BarMark(x: .value("月份", point.month), y: .value("金额", Double(point.incomeCents) / 100), width: width)
+                    .foregroundStyle(by: .value("类型", "收入"))
+                    .position(by: .value("类型", "收入"))
+                    .cornerRadius(4)
+                    .accessibilityLabel(Text(LedgerFormat.monthDisplay(point.month) + "收入"))
+                    .accessibilityValue(Text(LedgerFormat.money(point.incomeCents)))
+                BarMark(x: .value("月份", point.month), y: .value("金额", Double(point.netExpenseCents) / 100), width: width)
+                    .foregroundStyle(by: .value("类型", "支出"))
+                    .position(by: .value("类型", "支出"))
+                    .cornerRadius(4)
+                    .accessibilityLabel(Text(LedgerFormat.monthDisplay(point.month) + "支出"))
+                    .accessibilityValue(Text(LedgerFormat.money(point.netExpenseCents)))
+            }
+            if let highlighted {
+                RuleMark(x: .value("所选月份", highlighted))
+                    .foregroundStyle(palette.readableTint(palette.accent))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+        }
+        .chartForegroundStyleScale([
+            "收入": palette.readableTint(palette.incomeTint),
+            "支出": palette.readableTint(palette.expenseTint)
+        ])
+        .chartXSelection(value: Binding<String?>(get: { highlighted }, set: select))
+        .chartXAxis {
+            AxisMarks(values: labels) { axis in
+                AxisGridLine().foregroundStyle(palette.cardBorder)
+                AxisTick()
+                AxisValueLabel {
+                    if let month = axis.as(String.self) {
+                        Text(LedgerFormat.shortMonthDisplay(month)).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }
+        }
+        .chartYAxisLabel("元")
+        .frame(height: 220)
+        .accessibilityLabel("月度收支柱状图，可选择月份。准确金额列在下方。")
+    }
+
+    private func moneyText(_ cents: Int64, font: Font, color: Color) -> some View {
+        ViewThatFits(in: .horizontal) {
+            RollingMoneyText(text: LedgerFormat.money(cents), font: font, color: color)
+                .fixedSize(horizontal: true, vertical: false)
+            Text(LedgerFormat.wrappingMoney(cents)).font(font).foregroundStyle(color)
+                .monospacedDigit().fixedSize(horizontal: false, vertical: true).privacySensitive()
         }
     }
 
@@ -299,26 +365,9 @@ struct LedgerStatisticsSelection: Equatable {
                               palette: AppThemePalette, background: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            RollingMoneyText(text: LedgerFormat.money(cents), font: .system(.headline, design: .rounded).weight(.bold),
-                             color: palette.readableTint(tint, on: background, minimumContrast: 4.5), minimumScaleFactor: 0.75)
+            moneyText(cents, font: .system(.headline, design: .rounded).weight(.bold),
+                      color: palette.readableTint(tint, on: background, minimumContrast: 4.5))
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func loadCategories() async {
-        let requestedKind = kind
-        await category.load {
-            let window: LedgerStatsWindow = try await api.request(LedgerURL.path("/stats/window", [("kind", requestedKind)]))
-            guard window.kind == requestedKind, window.to > window.from, TimeZone(identifier: window.timeZone) != nil else {
-                throw LedgerDataError.invalidResponse
-            }
-            let share: LedgerCategoryShare = try await api.request(LedgerURL.path("/stats/category-share", [("from", String(window.from)), ("to", String(window.to))]))
-            guard share.from == window.from, share.to == window.to,
-                  share.items.allSatisfy({ $0.ratio.isFinite && $0.ratio >= 0 && $0.ratio <= 1 && $0.amountCents >= 0 }) else {
-                throw LedgerDataError.invalidResponse
-            }
-            return LedgerStatisticsData(window: window, share: share)
-        }
-    }
-
-    private func loadTrend() async { await trend.load { try await api.request("/stats/monthly-trend?months=6") } }
 }

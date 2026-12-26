@@ -14,6 +14,7 @@ import {
   StatsWindowInputError,
   parseStatsMonth,
   resolveStatsWindow,
+  resolveStatsReportWindows,
   type StatsWindow,
   type StatsWindowKind,
 } from '../src/stats-window.js';
@@ -304,5 +305,59 @@ describe('parseStatsMonth', () => {
     for (const value of ['2026-1', '2026-13', '', 'x', null, undefined, 202610]) {
       expect(errorCode(() => parseStatsMonth(value)), String(value)).toBe('INVALID_MONTH');
     }
+  });
+});
+
+describe('ledger report windows', () => {
+  const now = Date.parse('2027-01-01T00:30:00+08:00');
+  const midnight = (day: string) => Date.parse(day + 'T00:00:00+08:00');
+
+  it('resolves the default month in Shanghai and keeps the chart stable for a recent month', () => {
+    const current = resolveStatsReportWindows({ kind: 'month' }, now);
+    expect(current.window).toMatchObject({ from: midnight('2027-01-01'), to: midnight('2027-02-01'), label: '2027年1月' });
+    expect(current.previousWindow).toMatchObject({ from: midnight('2026-12-01'), to: current.window.from });
+    const prior = resolveStatsReportWindows({ kind: 'month', month: '2026-12' }, now);
+    expect(prior.window).toEqual(current.previousWindow);
+    expect(prior.months).toEqual(current.months);
+    const old = resolveStatsReportWindows({ kind: 'month', month: '2024-03' }, now);
+    expect(old.previousWindow.from).toBe(midnight('2024-02-01'));
+    expect(old.months.at(-1)?.month).toBe('2024-03');
+  });
+
+  it('compares calendar years even when their lengths differ', () => {
+    const report = resolveStatsReportWindows({ kind: 'year', year: '2024' }, now);
+    expect(report.window).toMatchObject({ from: midnight('2024-01-01'), to: midnight('2025-01-01') });
+    expect(report.previousWindow).toMatchObject({ from: midnight('2023-01-01'), to: report.window.from });
+    expect(report.months).toHaveLength(12);
+    expect(report.months[1]?.to).toBe(midnight('2024-03-01'));
+    expect(resolveStatsReportWindows({ kind: 'year' }, now).window.label).toBe('2027年');
+  });
+
+  it('includes both custom dates and clips the two chart buckets to the same bounds', () => {
+    const report = resolveStatsReportWindows({ kind: 'custom', start: '2024-02-29', end: '2024-03-01' }, now);
+    expect(report.window).toMatchObject({ from: midnight('2024-02-29'), to: midnight('2024-03-02') });
+    expect(report.previousWindow).toMatchObject({ from: midnight('2024-02-27'), to: report.window.from });
+    expect(report.months.map(m => [m.from, m.to])).toEqual([
+      [report.window.from, midnight('2024-03-01')], [midnight('2024-03-01'), report.window.to],
+    ]);
+    const oneDay = resolveStatsReportWindows({ kind: 'custom', start: '2024-01-01', end: '2024-01-01' }, now);
+    expect(oneDay.previousWindow.label).toBe('2023-12-31 至 2023-12-31');
+    expect(oneDay.months).toHaveLength(1);
+  });
+
+  it('compares two adjacent 720-hour periods with millisecond precision', () => {
+    const report = resolveStatsReportWindows({ kind: 'last30' }, now + 123);
+    expect(report.window).toEqual(resolveStatsWindow('last30', null, now + 123, SHANGHAI));
+    expect(report.previousWindow.from).toBe(now + 123 - 2 * LAST_30_DAYS_MS);
+    expect(report.previousWindow.to).toBe(report.window.from);
+    expect(report.months.at(-1)?.to).toBe(now + 123);
+  });
+
+  it('bounds only the chart for a long custom period', () => {
+    const report = resolveStatsReportWindows({ kind: 'custom', start: '2022-03-01', end: '2026-03-30' }, now);
+    expect(report.window.from).toBe(midnight('2022-03-01'));
+    expect(report.trendTruncated).toBe(true);
+    expect(report.months).toHaveLength(12);
+    expect(report.months[0]?.month).toBe('2025-04');
   });
 });

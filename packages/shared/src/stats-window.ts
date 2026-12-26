@@ -48,6 +48,7 @@ export interface StatsWindow {
 export type StatsWindowErrorCode =
   | 'INVALID_WINDOW_KIND'
   | 'INVALID_MONTH'
+  | 'INVALID_RANGE'
   | 'INVALID_TIME_ZONE'
   | 'INVALID_NOW';
 
@@ -244,13 +245,12 @@ function monthOrdinal(year: number, month: number): number {
   return year * 12 + (month - 1);
 }
 
-function monthOrdinalAt(epochMs: number, timeZone: string): number {
-  const parts = zonedCivilAt(epochMs, timeZone);
-  return monthOrdinal(parts.year, parts.month);
+function civilDay(parts: ZonedCivil): number {
+  return civilUtcMs(parts.year, parts.month, parts.day);
 }
 
 /**
- * 显式时区中某个月 1 日 00:00 的**最早有效瞬间**。
+ * 显式时区中给定日期 00:00 的**最早有效瞬间**。
  *
  * ## 历史时区回拨与跳跃处理策略
  *
@@ -262,16 +262,15 @@ function monthOrdinalAt(epochMs: number, timeZone: string): number {
  * 因此本算法采用有界候选午夜搜索与单调局部区间二分结合：
  * 1. 在 `[utcMidnight - 24h, utcMidnight + 24h]` 有界窗口内按步长采样收集本地时区所有可能的有效偏移量；
  * 2. 对每个可能偏移，反向构造候选午夜 `cand = utcMidnight - offset`，并通过含秒的显式时区 civil parts
- *    进行严格回验（必须精确满足目标年、月、1 日 00:00:00）；
+ *    进行严格回验（必须精确满足目标年、月、日 00:00:00）；
  * 3. 若存在精确午夜（包括回拨产生多个午夜）：按 epoch 升序排序，严格选取最早有效值（如 02:30Z）；
  * 4. 若午夜被跳过（如春季夏令时 America/Asuncion 2017-10 跳过 00:00 直接跳到 01:00）：此时不存在
  *    00:00:00，在已确认单调的跨月局部区间 `[lastBeforeSample, firstAtOrAfterSample]` 内精确二分，
  *    定位偏移转换后的首个有效边界；
  * 5. 保持返回单个半开区间 `[from, to)`，确保相邻两月在分界点严格衔接无缝隙。
  */
-function zonedMonthStart(year: number, month: number, timeZone: string): number {
-  const target = monthOrdinal(year, month);
-  const utcMidnight = civilUtcMs(year, month, 1);
+function zonedDateStart(year: number, month: number, timeZone: string, day = 1): number {
+  const utcMidnight = civilUtcMs(year, month, day);
 
   // 1. 在 UTC 月初 ±24h 范围内以 30 分钟步长采样，收集回拨前后可能存在的所有有效时区偏移量，
   //    并定位跨月前后已确认单调的采样边界。
@@ -284,18 +283,18 @@ function zonedMonthStart(year: number, month: number, timeZone: string): number 
   for (let offsetMinutes = -24 * 60; offsetMinutes <= 24 * 60; offsetMinutes += 30) {
     const t = utcMidnight + offsetMinutes * 60_000;
     const parts = zonedCivilAt(t, timeZone);
+    const ord = civilDay(parts);
     const localUtc =
-      civilUtcMs(parts.year, parts.month, parts.day) +
+      ord +
       parts.hour * HOUR_MS +
       parts.minute * 60_000 +
       parts.second * 1000;
     offsets.add(localUtc - t);
 
-    const ord = monthOrdinal(parts.year, parts.month);
-    if (ord < target) {
+    if (ord < utcMidnight) {
       lastBeforeSample = t;
       foundBefore = true;
-    } else if (!foundAfter && ord >= target) {
+    } else if (!foundAfter && ord >= utcMidnight) {
       firstAtOrAfterSample = t;
       foundAfter = true;
     }
@@ -309,7 +308,7 @@ function zonedMonthStart(year: number, month: number, timeZone: string): number 
     if (
       parts.year === year &&
       parts.month === month &&
-      parts.day === 1 &&
+      parts.day === day &&
       parts.hour === 0 &&
       parts.minute === 0 &&
       parts.second === 0
@@ -328,14 +327,14 @@ function zonedMonthStart(year: number, month: number, timeZone: string): number 
   // 3. 跳过午夜（如 America/Asuncion 2017-10 缺午夜）：使用偏移转换后首个有效边界。
   //    在已确认单调的局部区间 [lastBeforeSample, firstAtOrAfterSample] 内精确二分。
   if (!foundBefore || !foundAfter) {
-    fail('INVALID_TIME_ZONE', 'timeZone produced a non-monotonic month boundary.');
+    fail('INVALID_TIME_ZONE', 'timeZone produced a non-monotonic day boundary.');
   }
 
   let low = lastBeforeSample;
   let high = firstAtOrAfterSample;
   while (high - low > 1) {
     const mid = Math.floor((low + high) / 2);
-    if (monthOrdinalAt(mid, timeZone) >= target) {
+    if (civilDay(zonedCivilAt(mid, timeZone)) >= utcMidnight) {
       high = mid;
     } else {
       low = mid;
@@ -343,8 +342,8 @@ function zonedMonthStart(year: number, month: number, timeZone: string): number 
   }
 
   const boundaryParts = zonedCivilAt(high, timeZone);
-  if (boundaryParts.year !== year || boundaryParts.month !== month || boundaryParts.day !== 1) {
-    fail('INVALID_TIME_ZONE', 'timeZone failed to resolve the earliest instant of the month.');
+  if (boundaryParts.year !== year || boundaryParts.month !== month || boundaryParts.day !== day) {
+    fail('INVALID_TIME_ZONE', 'timeZone failed to resolve the earliest instant of the day.');
   }
 
   return high;
@@ -363,11 +362,11 @@ function formatInstant(parts: ZonedCivil, withYear: boolean): string {
 }
 
 /** 滚动区间的文案，例如 `近30天 09-29 12:00 – 10-29 12:00`。 */
-function rollingRangeLabel(from: number, to: number, timeZone: string): string {
+function rollingRangeLabel(from: number, to: number, timeZone: string, title = '近30天'): string {
   const start = zonedCivilAt(from, timeZone);
   const end = zonedCivilAt(to, timeZone);
   const withYear = start.year !== end.year;
-  return `近30天 ${formatInstant(start, withYear)} – ${formatInstant(end, withYear)}`;
+  return `${title} ${formatInstant(start, withYear)} – ${formatInstant(end, withYear)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -406,8 +405,8 @@ export function resolveStatsWindow(
         : { year: parsedMonth.year, month: parsedMonth.month + 1 };
     return {
       kind: 'month',
-      from: zonedMonthStart(parsedMonth.year, parsedMonth.month, resolvedZone),
-      to: zonedMonthStart(next.year, next.month, resolvedZone),
+      from: zonedDateStart(parsedMonth.year, parsedMonth.month, resolvedZone),
+      to: zonedDateStart(next.year, next.month, resolvedZone),
       timeZone: resolvedZone,
       label: `${parsedMonth.year}年${parsedMonth.month}月`,
       calculatedAt: capturedNow,
@@ -424,4 +423,111 @@ export function resolveStatsWindow(
     label: rollingRangeLabel(from, capturedNow, resolvedZone),
     calculatedAt: capturedNow,
   };
+}
+
+/** Fiscal reports use the same calendar as ledger dates, including for users abroad. */
+export type StatsReportPeriod =
+  | { kind: 'month'; month?: string }
+  | { kind: 'year'; year?: string }
+  | { kind: 'last30' }
+  | { kind: 'custom'; start: string; end: string };
+
+export interface StatsReportWindow extends Omit<StatsWindow, 'kind'> {
+  readonly kind: StatsReportPeriod['kind'];
+}
+
+const LEDGER_ZONE = 'Asia/Shanghai';
+const CIVIL_DAY_MS = 86_400_000;
+
+// Use UTC only for Gregorian date arithmetic. Resolve real instants in the ledger zone.
+function parseReportDay(raw: string): number {
+  if (typeof raw === 'string' && /^[2-9]\d{3}-\d{2}-\d{2}$/.test(raw)) {
+    const date = Date.parse(raw + 'T00:00:00Z');
+    if (Number.isFinite(date) && new Date(date).toISOString().slice(0, 10) === raw) return date;
+  }
+  fail('INVALID_RANGE', 'start and end must be real YYYY-MM-DD dates from 2000 onwards.');
+}
+
+function reportDateStart(day: number): number {
+  const date = new Date(day);
+  if (date.getUTCFullYear() < 1) fail('INVALID_RANGE', 'The comparison period is out of range.');
+  return zonedDateStart(date.getUTCFullYear(), date.getUTCMonth() + 1, LEDGER_ZONE, date.getUTCDate());
+}
+
+/** Adjacent, half-open periods and chart buckets from one captured clock. */
+export function resolveStatsReportWindows(period: StatsReportPeriod, now: number) {
+  const calculatedAt = requireInstant(now, 'now');
+  const today = zonedCivilAt(calculatedAt, LEDGER_ZONE);
+  const current = monthOrdinal(today.year, today.month);
+  const starts = new Map<number, number>();
+  function monthStart(index: number): number {
+    const cached = starts.get(index);
+    if (cached !== undefined) return cached;
+    const start = zonedDateStart(Math.floor(index / 12), index % 12 + 1, LEDGER_ZONE);
+    starts.set(index, start);
+    return start;
+  }
+
+  const makeWindow = (from: number, to: number, label: string): StatsReportWindow =>
+    ({ kind: period.kind, from, to, label, timeZone: LEDGER_ZONE, calculatedAt });
+  let window: StatsReportWindow;
+  let previousWindow: StatsReportWindow;
+  switch (period.kind) {
+    case 'month': {
+      const { year, month } = period.month === undefined ? today : parseStatsMonth(period.month);
+      const index = monthOrdinal(year, month);
+      window = makeWindow(monthStart(index), monthStart(index + 1), `${year}年${month}月`);
+      previousWindow = makeWindow(monthStart(index - 1), window.from,
+        `${Math.floor((index - 1) / 12)}年${(index - 1) % 12 + 1}月`);
+      break;
+    }
+    case 'year': {
+      const year = period.year === undefined ? today.year : parseStatsMonth(period.year + '-01').year;
+      const index = monthOrdinal(year, 1);
+      window = makeWindow(monthStart(index), monthStart(index + 12), `${year}年`);
+      previousWindow = makeWindow(monthStart(index - 12), window.from, `${year - 1}年`);
+      break;
+    }
+    case 'last30': {
+      window = resolveStatsWindow('last30', null, calculatedAt, LEDGER_ZONE);
+      const start = window.from - LAST_30_DAYS_MS;
+      previousWindow = makeWindow(start, window.from,
+        rollingRangeLabel(start, window.from, LEDGER_ZONE, '前30天'));
+      break;
+    }
+    case 'custom': {
+      const first = parseReportDay(period.start);
+      const afterLast = parseReportDay(period.end) + CIVIL_DAY_MS;
+      if (afterLast <= first) fail('INVALID_RANGE', 'end must not precede start.');
+      const previous = first - (afterLast - first);
+      const dayLabel = (day: number) => new Date(day).toISOString().slice(0, 10);
+      window = makeWindow(reportDateStart(first), reportDateStart(afterLast), `${period.start} 至 ${period.end}`);
+      previousWindow = makeWindow(reportDateStart(previous), window.from,
+        `${dayLabel(previous)} 至 ${dayLabel(first - CIVIL_DAY_MS)}`);
+      break;
+    }
+    default: fail('INVALID_WINDOW_KIND', 'Unsupported report kind.');
+  }
+
+  // Monthly drilldown keeps the six recent columns stable. Other modes clip both
+  // outer buckets to the requested instants. Long ranges only bound the chart.
+  const first = zonedCivilAt(window.from, LEDGER_ZONE);
+  const last = zonedCivilAt(window.to - 1, LEDGER_ZONE);
+  const firstMonth = monthOrdinal(first.year, first.month);
+  const lastMonth = monthOrdinal(last.year, last.month);
+  const monthly = period.kind === 'month';
+  const end = monthly && lastMonth <= current && lastMonth > current - 6 ? current : lastMonth;
+  const begin = monthly ? Math.max(MIN_SUPPORTED_YEAR * 12, end - 5) : Math.max(firstMonth, end - 11);
+  const months = [];
+  for (let index = begin; index <= end; index++) {
+    const start = monthStart(index);
+    const next = monthStart(index + 1);
+    months.push({
+      month: `${Math.floor(index / 12)}-${pad2(index % 12 + 1)}`,
+      monthStart: start,
+      from: monthly ? start : Math.max(start, window.from),
+      to: monthly ? next : Math.min(next, window.to),
+    });
+  }
+  return { window, previousWindow, months, trendTruncated: !monthly && begin > firstMonth };
 }

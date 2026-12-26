@@ -460,10 +460,6 @@ private struct AssistantChatView: View {
                 DisclosureGroup("当前任务") { Text(request).font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 6)
             }
-            if let generation = state.generation, state.isGenerating {
-                AssistantTraceView(api: store.api, conversationID: conversation.id, generationID: generation.id,
-                    autoExpand: false, active: true).padding(.horizontal, 20).padding(.vertical, 8)
-            }
             timeline
         }
         .background(preset.palette(for: colorScheme).canvas)
@@ -567,7 +563,10 @@ private struct AssistantChatView: View {
                         }
                         ForEach(state.messages) { message in
                             AssistantMessageBubble(api: store.api, assistant: store, message: message,
-                                showsTrace: !(state.isGenerating && message.content.generationId == state.generation?.id) && message.id == state.messages.last(where: { $0.content.generationId == message.content.generationId })?.id,
+                                showsTrace: message.role == "assistant" && message.content.generationId != state.generation?.id
+                                    && message.id == state.messages.last(where: {
+                                        $0.role == "assistant" && $0.content.generationId == message.content.generationId
+                                    })?.id,
                                 mayAnswer: store.canAnswer(message, in: conversation.id),
                                 mayConfirm: message.content.card.map { store.canAct(on: $0, in: conversation.id) } ?? false,
                                 mayCancel: message.content.card.map { store.canAct(on: $0, in: conversation.id, confirm: false) } ?? false,
@@ -586,12 +585,13 @@ private struct AssistantChatView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }.padding(16).background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 20))
                         }
-                        if state.isGenerating && state.generation?.partials.isEmpty != false {
-                            HStack(spacing: 10) {
-                                ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
-                                Text(state.generation?.delivery == .buffered ? "正在准备回复…" : "正在思考…")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            }.padding(16).background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 20))
+                        // Keep one mounted trace through the live → terminal transition, even without a reply bubble.
+                        if let generation = state.generation {
+                            AssistantTraceView(api: store.api, conversationID: conversation.id, generationID: generation.id,
+                                               autoExpand: state.isGenerating || generation.error != nil,
+                                               active: state.isGenerating, progressChanged: { followChange(proxy) })
+                                .id(AssistantTraceIdentity(api: store.api.identity, conversation: conversation.id, generation: generation.id))
+                                .padding(.horizontal, 12)
                         }
                         if let error = state.generation?.error, !state.messages.contains(where: { $0.content.error != nil && $0.content.generationId == state.generation?.id }) {
                             Label(error.displayMessage, systemImage: "exclamationmark.circle")
@@ -970,7 +970,7 @@ private struct AssistantMessageBubble: View {
                     AssistantTraceView(api: api, conversationID: message.conversationId,
                                        generationID: generationID,
                                        autoExpand: message.content.error != nil)
-                        .id("\(api.identity):\(generationID)")
+                        .id(AssistantTraceIdentity(api: api.identity, conversation: message.conversationId, generation: generationID))
                 }
                 if let clarification = message.content.clarification, clarification.isValid {
                     Text(clarification.question).font(.headline)

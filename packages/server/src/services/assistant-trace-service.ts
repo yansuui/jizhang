@@ -146,7 +146,7 @@ export class AssistantTraceStore {
           `SELECT id, step, kind, tool_name, argument_summary, status, started_at, finished_at
              FROM assistant_generation_trace
             WHERE generation_id = ?
-            ORDER BY step, created_at`,
+            ORDER BY step, created_at, rowid`,
         )
         .all(generationId) as TraceRow[];
     } catch {

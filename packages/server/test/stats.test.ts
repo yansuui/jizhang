@@ -1069,3 +1069,127 @@ describe('stats routes are protected', () => {
     }
   });
 });
+
+describe('GET /stats/report', () => {
+  const path = '/api/v1/stats/report';
+  const other = 'other+account';
+  const midnight = (day: string) => Date.parse(day + 'T00:00:00+08:00');
+
+  it('keeps an exact account scope across comparison, income and expense rankings, salaries and all 12 months', async () => {
+    const start = midnight('2024-01-01');
+    const end = midnight('2025-01-01');
+    db.prepare("INSERT INTO accounts (id, name, type, updated_at) VALUES (?, 'Other', 0, ?)").run(other, NOW);
+    db.prepare("INSERT INTO transfers (id, from_account_id, to_account_id, amount_cents, date, updated_at) VALUES ('transfer', ?, ?, 3000, ?, ?)")
+      .run(ACCOUNT, other, start, NOW);
+    await recordSalary(500, start - 1);
+    await recordSalary(1200, start);
+    await recordSalary(300, midnight('2024-02-29'));
+    await recordSalary(6000, end);
+    seedHistoricalSalary(db, { amountCents: 350, date: start, accountId: other });
+    const removed = seedHistoricalSalary(db, { amountCents: 15000, date: start, accountId: ACCOUNT });
+    db.prepare('UPDATE salary_records SET deleted=1 WHERE id=?').run(removed.id);
+    await addTransaction({ type: 0, categoryId: FOOD, date: start - 1, amountCents: 200 });
+    await addTransaction({ type: 0, categoryId: FOOD, date: start, amountCents: 1000 });
+    await addTransaction({ type: 0, categoryId: TRANSPORT, date: end - 1, amountCents: 500 });
+    await addTransaction({ type: 1, categoryId: REFUND, isRefund: true, date: start, amountCents: 100 });
+    await addTransaction({ type: 1, categoryId: SALARY, date: end - 1, amountCents: 400 });
+    await addTransaction({ type: 0, categoryId: FOOD, date: start, amountCents: 765, accountId: other });
+    await addTransaction({ type: 1, categoryId: SALARY, date: start - 1, amountCents: 432, accountId: other });
+    await addTransaction({ type: 1, categoryId: SALARY, date: end, amountCents: 100 });
+    db.prepare('UPDATE categories SET deleted=1 WHERE id=?').run(FOOD);
+    db.prepare('UPDATE accounts SET deleted=1 WHERE id=?').run(ACCOUNT);
+
+    const report = await get(`${path}?kind=year&year=2024&accountId=${ACCOUNT}`);
+    expect(report.accountId).toBe(ACCOUNT);
+    expect(report.summary).toEqual({
+      incomeCents: 2000, expenseCents: 1500, surplusCents: 500, salaryIncomeCents: 1500,
+      refundIncomeCents: 100, categorizedIncomeCents: 500, expenseCount: 2, incomeCount: 2,
+    });
+    expect(report.previous).toMatchObject({ incomeCents: 500, expenseCents: 200, surplusCents: 300 });
+    expect(report.changes.income).toEqual({ deltaCents: 1500, rate: 3 });
+    expect(report.changes.expense).toEqual({ deltaCents: 1300, rate: 6.5 });
+    expect(report.changes.surplus).toEqual({ deltaCents: 200, rate: 200 / 300 });
+    expect(report.incomeCategories).toMatchObject([
+      { categoryId: SALARY, amountCents: 400, ratio: 0.8 }, { categoryId: REFUND, amountCents: 100, ratio: 0.2 },
+    ]);
+    expect(report.expenseCategories).toMatchObject([
+      { categoryId: FOOD, amountCents: 1000, categoryName: '餐饮' }, { categoryId: TRANSPORT, amountCents: 500 },
+    ]);
+    expect(report.trend.items).toHaveLength(12);
+    expect(report.trend.items[0]).toMatchObject({ month: '2024-01', incomeCents: 1300, netExpenseCents: 1000 });
+    expect(report.trend.items[1]).toMatchObject({ month: '2024-02', salaryIncomeCents: 300, surplusCents: 300 });
+    expect(report.trend.items[2]).toMatchObject({ month: '2024-03', incomeCents: 0, netExpenseCents: 0, surplusCents: 0 });
+    expect(report.trend.items[11]).toMatchObject({ month: '2024-12', surplusCents: -100 });
+    const month = await get(`${path}?kind=month&month=2024-12&accountId=${ACCOUNT}`);
+    expect(month.summary).toMatchObject({ incomeCents: 400, expenseCents: 500, surplusCents: -100 });
+    expect(month.expenseCategories).toMatchObject([{ categoryId: TRANSPORT, ratio: 1 }]);
+    const bills = await get(`/api/v1/transactions?type=1&accountId=${ACCOUNT}&categoryId=${SALARY}&from=${month.window.from}&to=${month.window.to}`);
+    expect(bills.items).toHaveLength(1);
+    expect(bills.items[0].amountCents).toBe(month.incomeCategories[0].amountCents);
+    const filtered = await get(`${path}?kind=year&year=2024&accountId=other%2Baccount`);
+    expect(filtered.summary).toMatchObject({ incomeCents: 350, expenseCents: 765 });
+    expect(filtered.incomeCategories).toEqual([]);
+    expect((await get(`${path}?kind=year&year=2024`)).summary).toMatchObject({ incomeCents: 2350, expenseCents: 2265 });
+  });
+
+  it('includes the final custom millisecond and handles zero and negative baselines', async () => {
+    const start = midnight('2026-05-31');
+    const end = midnight('2026-06-02');
+    await addTransaction({ type: 0, categoryId: FOOD, date: start - 1, amountCents: 240 });
+    await addTransaction({ type: 0, categoryId: FOOD, date: start, amountCents: 120 });
+    await addTransaction({ type: 1, categoryId: SALARY, date: end - 1, amountCents: 80 });
+    await recordSalary(9999, end);
+    const report = await get(path + '?kind=custom&start=2026-05-31&end=2026-06-01');
+    expect(report.summary).toMatchObject({ incomeCents: 80, expenseCents: 120, surplusCents: -40 });
+    expect(report.changes).toEqual({
+      income: { deltaCents: 80, rate: null }, expense: { deltaCents: -120, rate: -0.5 },
+      surplus: { deltaCents: 200, rate: null },
+    });
+    expect(report.trend.items).toMatchObject([
+      { month: '2026-05', netExpenseCents: 120 }, { month: '2026-06', incomeCents: 80 },
+    ]);
+  });
+
+  it('uses every live row and excludes the upper bound of a rolling period', async () => {
+    const from = NOW - 30 * 86400000;
+    const insert = db.prepare(`INSERT INTO transactions
+      (id, type, amount_cents, category_id, account_id, date, deleted, updated_at) VALUES (?,1,123,?,?,?,?,?)`);
+    for (let i = 0; i < 505; i++) insert.run(String(i), SALARY, ACCOUNT, from + i, 0, NOW);
+    insert.run('removed', SALARY, ACCOUNT, from, 1, NOW);
+    insert.run('upper', SALARY, ACCOUNT, NOW, 0, NOW);
+    for (let i = 0; i < 205; i++) await recordSalary(50, from + i);
+    const report = await get(path + '?kind=last30');
+    expect(report.summary).toMatchObject({ incomeCount: 505, incomeCents: 505 * 123 + 205 * 50, expenseCents: 0 });
+    expect(report.incomeCategories).toMatchObject([{ amountCents: 505 * 123, ratio: 1 }]);
+  });
+
+  it('keeps older amounts in the totals and rankings even outside a long range chart', async () => {
+    await addTransaction({ type: 0, categoryId: TRANSPORT, date: midnight('2020-03-01'), amountCents: 321 });
+    await recordSalary(1000, midnight('2020-01-01'));
+    await addTransaction({ type: 0, categoryId: FOOD, date: midnight('2026-01-01'), amountCents: 200 });
+    const report = await get(path + '?kind=custom&start=2020-01-01&end=2026-01-01');
+    expect(report.trend.truncated).toBe(true);
+    expect(report.trend.items).toHaveLength(12);
+    expect(report.trend.items[11]).toMatchObject({ netExpenseCents: 200 });
+    expect(report.summary).toMatchObject({ expenseCents: 521, incomeCents: 1000, surplusCents: 479 });
+    expect(report.expenseCategories[0]).toMatchObject({ categoryId: TRANSPORT, amountCents: 321 });
+  });
+
+  it('rejects unsafe cent totals instead of rounding them', async () => {
+    await recordSalary(Number.MAX_SAFE_INTEGER, NOW - 100);
+    await recordSalary(1, NOW - 10);
+    expect((await app.inject({ url: path + '?kind=last30', headers: authed() })).statusCode).toBe(400);
+  });
+
+  it('requires authentication and rejects ambiguous or invalid filters', async () => {
+    expect((await app.inject({ url: path + '?kind=month' })).statusCode).toBe(401);
+    for (const query of [
+      'kind=month&month=2026-13', 'kind=month&month=', 'kind=month&accountId=',
+      'kind=year&accountId=a&accountId=b', 'kind=year&year=1999', 'kind=year&year=2026-01',
+      'kind=custom&start=2026-02-29&end=2026-03-02', 'kind=custom&start=2026-03-03&end=2026-03-02',
+      'kind=custom&start=2026-01-01', 'kind=last30&year=2026', 'kind=month&kind=year', 'kind=week',
+    ]) {
+      expect((await app.inject({ url: path + '?' + query, headers: authed() })).statusCode, query).toBe(400);
+    }
+  });
+});

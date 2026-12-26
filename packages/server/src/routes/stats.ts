@@ -2,6 +2,7 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
 /**
  * Statistics routes (T8 PRD R1, C3 F06/F07):
  *
+ *   GET /api/v1/stats/report          `?kind=month|last30|year|custom&accountId=`  scoped report
  *   GET /api/v1/stats/window          `?kind=month|last30&month=&timeZone=`  the real range
  *   GET /api/v1/stats/category-share  `?from=&to=`   per-category gross expense + refund income
  *   GET /api/v1/stats/monthly-trend   `?months=&endMonth=`  income + gross expense per month
@@ -16,7 +17,7 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  *
  * Registered inside the auth module, so the guard covers all of it.
  */
-import { StatsWindowInputError, resolveStatsWindow } from '@jizhang/shared';
+import { StatsWindowInputError, resolveStatsWindow, type StatsReportPeriod } from '@jizhang/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
 import { StatsService } from '../services/stats-service.js';
@@ -73,6 +74,34 @@ export async function registerStatsRoutes(
     // cannot disagree. Invalid input is a 400 — never a silent fallback to a guessed range.
 
     return { service, options };
+  });
+
+  app.get('/api/v1/stats/report', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { service } = getServices(request);
+    const query = (request.query ?? {}) as Record<string, unknown>;
+    const kind = query['kind'];
+    if (kind !== 'month' && kind !== 'last30' && kind !== 'custom' && kind !== 'year') {
+      throw new ValidationError('kind must be month, last30, custom or year.');
+    }
+    const fields = { month: ['month'], year: ['year'], last30: [], custom: ['start', 'end'] };
+    const allowed = new Set(['kind', 'accountId', ...fields[kind]]);
+    for (const [field, value] of Object.entries(query)) {
+      if (!allowed.has(field) || typeof value !== 'string' || value.trim() === '') {
+        throw new ValidationError('Unexpected, empty or repeated statistics filter.');
+      }
+    }
+    const accountId = optionalString(query['accountId'], 'accountId');
+    const period: StatsReportPeriod = kind === 'custom'
+      ? { kind, start: optionalString(query['start'], 'start') ?? '', end: optionalString(query['end'], 'end') ?? '' }
+      : kind === 'month' ? { kind, month: optionalString(query['month'], 'month') }
+      : kind === 'year' ? { kind, year: optionalString(query['year'], 'year') }
+      : { kind };
+    try {
+      return reply.send(service.report(period, accountId));
+    } catch (error) {
+      if (error instanceof StatsWindowInputError) throw new ValidationError(error.message);
+      throw error;
+    }
   });
 
   app.get('/api/v1/stats/window', async (request: FastifyRequest, reply: FastifyReply) => {

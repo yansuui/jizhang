@@ -592,34 +592,31 @@ final class MyAuditRegressionTests: XCTestCase {
     func testChartAndMonthRowsResolveTheSameSelectionWithoutChangingAmounts() throws {
         let points = [point("2026-11", income: 12_345, expense: 8_765),
                       point("2026-12", income: 22_222, expense: 9_999)]
-        var selection = LedgerStatisticsSelection()
+        var selection = LedgerStatisticsFilter()
         XCTAssertEqual(selection.highlighted(in: points)?.month, "2026-12")
-        selection.select("2026-11", in: points)
+        selection.selectMonth("2026-11", in: points)
         XCTAssertEqual(selection.highlighted(in: points)?.incomeCents, 12_345)
-        selection.select(nil, in: points) // Ending a chart gesture must keep its selected month.
+        selection.selectMonth(nil, in: points) // Ending a chart gesture must keep its selected month.
         XCTAssertEqual(selection.highlighted(in: points)?.month, "2026-11")
-        selection.select("2026-12", in: points)
+        selection.selectMonth("2026-12", in: points)
         XCTAssertEqual(selection.highlighted(in: points)?.netExpenseCents, 9_999)
-        selection.select("unknown", in: points)
+        selection.selectMonth("unknown", in: points)
         XCTAssertEqual(selection.highlighted(in: points)?.month, "2026-12")
-        XCTAssertEqual(selection.highlighted(in: [points[0]])?.month, "2026-11")
+        XCTAssertNil(selection.highlighted(in: [points[0]])) // Never highlight another month for a missing selection.
         XCTAssertNil(selection.highlighted(in: []))
     }
 
     func testCategoryDrilldownUsesTheDisplayedServerWindowAndExpenseType() throws {
-        let window = LedgerStatsWindow(kind: "last30", from: 1_700_000_000_001, to: 1_702_592_000_001,
-                                       timeZone: "Asia/Shanghai", label: "近 30 天")
-        let share = LedgerCategoryShare(items: [], totalCents: 777, expenseCents: 987,
-                                       expenseCount: 3, refundIncomeCents: 210, from: window.from, to: window.to)
-        let data = LedgerStatisticsData(window: window, share: share)
-        let query = data.billQuery(categoryID: "category/one")
+        let data = try LedgerStatisticsFixture.report()
+        let window = data.window
+        let query = data.billQuery(categoryID: "category/one", kind: .expense)
         XCTAssertEqual(query.categoryId, "category/one")
         XCTAssertEqual(query.type, 0)
         XCTAssertEqual(query.from, window.from)
         XCTAssertEqual(query.to, window.to)
-        XCTAssertEqual(data.share.expenseCents, 987) // Do not replace gross server expense with total/net.
-        XCTAssertTrue(data.isCurrent(kind: "last30"))
-        XCTAssertFalse(data.isCurrent(kind: "month"))
+        XCTAssertEqual(data.summary.expenseCents, 15_500)
+        XCTAssertTrue(LedgerStatisticsPeriod.month("2026-09").matches(window))
+        XCTAssertFalse(LedgerStatisticsPeriod.last30.matches(window))
         let components = try XCTUnwrap(URLComponents(string: "https://example.com" + query.path()))
         let parameters = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(parameters["categoryId"], "category/one")

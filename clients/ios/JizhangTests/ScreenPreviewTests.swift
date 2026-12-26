@@ -7,6 +7,76 @@ import XCTest
 /// They support visual review; they do not claim live-provider or physical-device acceptance.
 final class ScreenPreviewTests: XCTestCase {
     @MainActor
+    func testAssistantExecutionStepsAtCompactWidth() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        let rows: [[String: Any]] = (0..<32).map { index in
+            let start = 1_000 * index
+            return ["id": "step-\(index)", "step": index / 2, "kind": index.isMultiple(of: 2) ? "thinking" : "tool",
+                    "toolName": "transactions.query", "status": index == 31 ? "failed" : "ok",
+                    "startedAt": start, "finishedAt": start + 750, "argumentSummary": "不可展示的旧参数"]
+        }
+        let ready = expectation(description: "Execution steps received")
+        CoreMockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/api/v1/assistant/conversations/chat/generations/g/trace")
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                         headerFields: ["Content-Type": "application/json"]))
+            ready.fulfill()
+            let payload: [String: Any] = ["generationStatus": "failed", "items": rows]
+            return (response, try JSONSerialization.data(withJSONObject: payload))
+        }
+        try await captureJizhangPreview("assistant-trace-large-dark", ready: ready, appearance: .dark, captureBottom: true) {
+            ScrollView {
+                AssistantTraceView(api: api, conversationID: "chat", generationID: "g", autoExpand: true, active: true)
+                    .padding()
+            }
+            .environment(\.dynamicTypeSize, .accessibility1)
+            .navigationTitle("AI 助手")
+        }
+    }
+
+    @MainActor
+    func testStatisticsFiltersAndReportAtCompactWidth() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        for large in [false, true] {
+            let ready = expectation(description: "Statistics report and account filter loaded")
+            ready.expectedFulfillmentCount = 2
+            CoreMockURLProtocol.setHandler { request in
+                let url = try XCTUnwrap(request.url)
+                let json: String
+                switch url.path {
+                case "/api/v1/accounts":
+                    XCTAssertEqual(url.query, "includeDeleted=true")
+                    json = #"{"items":[{"id":"cash","name":"日常开销","type":0,"initialBalanceCents":0,"isBuiltin":false}]}"#
+                case "/api/v1/stats/report":
+                    XCTAssertEqual(url.query, "kind=month")
+                    json = LedgerStatisticsFixture.json
+                default:
+                    XCTFail("Unexpected statistics request")
+                    throw URLError(.badURL)
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                             headerFields: ["Content-Type": "application/json"]))
+                ready.fulfill()
+                return (response, Data(json.utf8))
+            }
+            try await captureJizhangPreview(large ? "statistics-large-dark" : "statistics-compact", ready: ready,
+                                            appearance: large ? .dark : .light, captureBottom: true) {
+                LedgerStatisticsView(api: api).environment(\.dynamicTypeSize, large ? .accessibility1 : .large)
+            }
+        }
+    }
+
+    @MainActor
     func testProfileAndSettingsAtCompactWidth() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CoreMockURLProtocol.self]

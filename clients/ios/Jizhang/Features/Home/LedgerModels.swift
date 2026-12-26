@@ -129,6 +129,7 @@ struct LedgerTrendPoint: Decodable, Identifiable {
     let netExpenseCents: Int64
     let salaryIncomeCents: Int64?
     let refundIncomeCents: Int64?
+    var surplusCents: Int64?
     var id: String { month }
 }
 
@@ -143,6 +144,7 @@ struct LedgerTrendRange: Decodable {
 struct LedgerTrend: Decodable {
     let items: [LedgerTrendPoint]
     let range: LedgerTrendRange?
+    var truncated: Bool?
 }
 
 struct LedgerStatsWindow: Decodable {
@@ -151,23 +153,7 @@ struct LedgerStatsWindow: Decodable {
     let to: Int64
     let timeZone: String
     let label: String
-}
-
-struct LedgerCategoryShare: Decodable {
-    struct Item: Decodable, Identifiable {
-        let categoryId: String
-        let categoryName: String
-        let amountCents: Int64
-        let ratio: Double
-        var id: String { categoryId }
-    }
-    let items: [Item]
-    let totalCents: Int64
-    let expenseCents: Int64
-    let expenseCount: Int
-    let refundIncomeCents: Int64
-    let from: Int64
-    let to: Int64
+    var calculatedAt: Int64?
 }
 
 struct LedgerBillQuery: Equatable, Hashable {

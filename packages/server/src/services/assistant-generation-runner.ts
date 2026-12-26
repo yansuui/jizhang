@@ -345,14 +345,13 @@ export class AssistantGenerationRunner {
   }
 
   private finalizeFailed(conversationId: string, generationId: string, error: unknown): void {
+    if (!this.isLive(conversationId, generationId)) return;
     const mapped = toStreamError(error);
     // Record the failure itself so the trace explains *why* the turn ended, not only which
     // tool ran last. The mapped sentence is a fixed server-owned string, never a provider body.
     const failureStep = this.trace.begin({ generationId, conversationId, step: MAX_GENERATION_STEPS, kind: 'error',
       argumentSummary: mapped.code });
     this.trace.finish(failureStep, 'failed');
-    // Any step still open (a Stop mid-tool, an unexpected throw) must not claim to be in flight.
-    this.trace.closeOpenSteps(generationId, 'failed');
     // `persistTurn` refuses a generation that already reached a terminal status, so this
     // can never resurrect a cancelled or archived turn.
     this.generations.finalize(conversationId, generationId, {
@@ -475,6 +474,8 @@ export class AssistantGenerationRunner {
       let streamError: unknown = null;
       let partial: { messageId: string; text: string } | null = null;
 
+      // Record only the duration of the actual provider request, including time to first token.
+      const providerStep = this.trace.begin({ generationId, conversationId, step, kind: 'thinking' });
       try {
         if (row.delivery === 'stream') {
           turn = await this.runStreamedStep(
@@ -504,6 +505,8 @@ export class AssistantGenerationRunner {
         }
       } catch (error) {
         streamError = error;
+      } finally {
+        this.trace.finish(providerStep, turn === null || streamError !== null ? 'failed' : 'ok');
       }
 
       if (streamError !== null) {
@@ -542,6 +545,7 @@ export class AssistantGenerationRunner {
         );
         if (tool.definition.access === 'write') {
           if (daily !== undefined) {
+            this.trace.finish(toolStep, 'failed');
             this.finishTextTurn(conversationId, generationId, { message: '每日复盘只读取账本，不会生成或执行修改。', toolCall: null, clarification: null }, null, partial);
             return;
           }

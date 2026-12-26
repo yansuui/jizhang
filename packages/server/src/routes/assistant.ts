@@ -401,8 +401,8 @@ export async function registerAssistantRoutes(app: FastifyInstance, options: Ass
       const { generations, trace } = getServices(request);
       reply.header('Cache-Control', 'no-store');
       const { generationId } = request.params;
-      generations.get(request.params.conversationId, generationId);
-      return { items: trace.list(generationId) };
+      const generation = generations.get(request.params.conversationId, generationId);
+      return { items: trace.list(generationId), generationStatus: generation.status };
     },
   );
 

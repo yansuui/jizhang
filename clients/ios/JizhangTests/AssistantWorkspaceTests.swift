@@ -391,6 +391,27 @@ final class AssistantWorkspaceTests: XCTestCase {
         XCTAssertEqual(api.ledgerRevision, 0)
     }
 
+    @MainActor func testTraceReadsRunningAndFinalStepsWithoutResendingTheTurn() async throws {
+        let requests = WorkspaceRequestCapture()
+        CoreMockURLProtocol.setHandler { request in
+            requests.record(request)
+            let read = requests.count
+            let row: [String: Any] = ["id": "tool", "step": 0, "kind": "tool", "toolName": "stats.query",
+                                      "startedAt": 10, "status": read == 2 ? "running" : "ok"]
+            let result: [String: Any] = ["id": "result", "step": 1, "kind": "result", "startedAt": 30, "status": "ok"]
+            let rows = read == 1 ? [] : (read >= 4 ? [row, result] : [row])
+            return try Self.reply(request, ["generationStatus": read < 4 ? "running" : "completed", "items": rows])
+        }
+        let api = try client(); defer { api.invalidate() }
+        let trace = AssistantTraceStore(api: api, conversationID: "chat", generationID: "generation")
+        await trace.observe(active: true, interval: .zero, maximumReads: 6)
+        XCTAssertEqual(requests.count, 4)
+        XCTAssertEqual(trace.entries.map(\.id), ["tool", "result"])
+        XCTAssertTrue(requests.paths.allSatisfy { $0 == "/api/v1/assistant/conversations/chat/generations/generation/trace" })
+        XCTAssertTrue(requests.methods.allSatisfy { $0 == "GET" })
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
     @MainActor func testTraceLiveObservationUsesBoundedReadOnlyRequests() async throws {
         let requests = WorkspaceRequestCapture()
         CoreMockURLProtocol.setHandler { request in requests.record(request); return try Self.reply(request, ["items": []]) }

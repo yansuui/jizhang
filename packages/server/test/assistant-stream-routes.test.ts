@@ -843,13 +843,20 @@ describe('streamed generation lifecycle', () => {
       responsePath: 'choices[0].message.content',
       secret: 'test-only-provider-secret',
     });
-    turns.push(bufferedEnvelope({ message: '完整回复模式', toolCall: null, clarification: null }));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    turns.push({ kind: 'gated-envelope', gate, value: { message: '完整回复模式', toolCall: null, clarification: null } });
     const created = await createGeneration(conversationId, {
       version: 1,
       clientRequestId: 'req_buffered',
       input: { type: 'text', text: 'hi' },
     });
-    expect(created.generation?.delivery).toBe('buffered');
+    try {
+      expect(created.generation?.delivery).toBe('buffered');
+      await waitFor(async () => providerBodies.length ? true : null);
+      const live = await inject('GET', `/api/v1/assistant/conversations/${conversationId}/generations/${created.generation!.id}/trace`);
+      expect(live.json()).toMatchObject({ generationStatus: 'running', items: [{ kind: 'thinking', status: 'running' }] });
+    } finally { release(); }
     const finished = await waitForTerminal(conversationId, created.generation!.id);
     expect(finished.status).toBe('completed');
     expect(finished.messages.length).toBe(1);
@@ -904,6 +911,11 @@ describe('streamed generation lifecycle', () => {
     expect(again.statusCode).toBe(200);
     expect((again.json() as { generation: AssistantGenerationSnapshot }).generation.status).toBe('cancelled');
     release();
+    const trace = await inject('GET', `/api/v1/assistant/conversations/${conversationId}/generations/${created.generation!.id}/trace`);
+    expect(trace.json()).toMatchObject({
+      generationStatus: 'cancelled',
+      items: [{ kind: 'thinking', status: 'failed', finishedAt: currentNow }],
+    });
     const ledgerAfter = (db.prepare('SELECT COUNT(*) AS c FROM transactions').get() as { c: number }).c;
     expect(ledgerAfter).toBe(ledgerBefore);
     // A cancelled generation never grows a result message.
@@ -1270,6 +1282,7 @@ describe('archival and restart recovery', () => {
     });
     await waitForStatus(conversationId, created.generation!.id, 'running');
 
+    await waitFor(async () => providerBodies.length ? true : null);
     const archived = await inject('DELETE', `/api/v1/assistant/conversations/${conversationId}`);
     expect(archived.statusCode).toBe(200);
     const row = db
@@ -1277,6 +1290,8 @@ describe('archival and restart recovery', () => {
       .get(created.generation!.id) as { status: string; outcome: string | null };
     expect(row.status).toBe('interrupted');
     expect(row.outcome).toBeNull();
+    expect(db.prepare('SELECT status FROM assistant_generation_trace WHERE generation_id=?')
+      .all(created.generation!.id)).toEqual([{ status: 'failed' }]);
 
     // Late provider output must not resurrect the generation or persist a message.
     release();
@@ -1304,6 +1319,10 @@ describe('archival and restart recovery', () => {
     // Simulate a crash mid-generation: force the row back to running, then boot again.
     db.prepare("UPDATE assistant_generations SET status = 'running', outcome = NULL WHERE id = ?")
       .run(created.generation!.id);
+    db.prepare(`INSERT INTO assistant_generation_trace
+      (id, generation_id, conversation_id, step, kind, status, started_at, created_at)
+      VALUES ('unfinished-tool', ?, ?, 2, 'tool', 'running', ?, ?)`)
+      .run(created.generation!.id, conversationId, NOW, NOW);
     const before = providerBodies.length;
     const second = buildApp({
       config: loadConfig({
@@ -1329,6 +1348,8 @@ describe('archival and restart recovery', () => {
     expect(recovered.status).toBe('interrupted');
     expect(recovered.error_code).toBe('ASSISTANT_GENERATION_INTERRUPTED');
     expect(providerBodies.length).toBe(before);
+    expect(db.prepare("SELECT status, finished_at FROM assistant_generation_trace WHERE id='unfinished-tool'").get())
+      .toMatchObject({ status: 'failed', finished_at: currentNow });
     await second.close();
   });
 });
@@ -1510,6 +1531,11 @@ describe('streamed tool steps, wrong-conversation cancel and dedup', () => {
     const finished = await waitForTerminal(conversationId, created.generation!.id);
     expect(finished.status).toBe('completed');
     expect(finished.outcome).toBe('answer');
+    const trace = await inject('GET', `/api/v1/assistant/conversations/${conversationId}/generations/${created.generation!.id}/trace`);
+    expect(trace.json().items).toMatchObject([
+      { kind: 'thinking', status: 'ok' }, { kind: 'tool', status: 'ok', toolName: 'transactions.recent' },
+      { kind: 'thinking', status: 'ok' }, { kind: 'result', status: 'ok' },
+    ]);
     // Each successful read is durable before the next provider decision. Its separate
     // result card survives later failures and is available in subsequent prompt history.
     expect(finished.messageIds.length).toBe(3);
@@ -2258,5 +2284,36 @@ describe('chained clarification choices', () => {
 
     const ledgerAfter = (db.prepare('SELECT COUNT(*) AS c FROM transactions').get() as { c: number }).c;
     expect(ledgerAfter).toBe(ledgerBefore);
+  });
+});
+
+describe('live execution trace', () => {
+  it('exposes the provider wait before the first token and finishes the same step before the result', async () => {
+    const conversationId = await createConversation();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    turns.push({ kind: 'sse', chunks: sseEnvelope('mock private response'), gate });
+    const created = await createGeneration(conversationId, {
+      version: 1, clientRequestId: 'trace_visibility', input: { type: 'text', text: 'mock private prompt' },
+    });
+    const id = created.generation!.id;
+    const url = `/api/v1/assistant/conversations/${conversationId}/generations/${id}/trace`;
+    let live: Awaited<ReturnType<typeof inject>>;
+    try {
+      await waitFor(async () => providerBodies.length ? true : null);
+      live = await inject('GET', url);
+    } finally { release(); }
+    await waitForTerminal(conversationId, id);
+    const final = await inject('GET', url);
+    expect(live.statusCode).toBe(200);
+    expect(live.json().generationStatus).toBe('running');
+    expect(final.json().generationStatus).toBe('completed');
+    expect(live.json().items).toMatchObject([{ kind: 'thinking', status: 'running', finishedAt: null }]);
+    expect(final.json().items).toMatchObject([
+      { id: live.json().items[0].id, kind: 'thinking', status: 'ok' },
+      { kind: 'result', status: 'ok' },
+    ]);
+    expect(final.body).not.toContain('mock private');
+    expect(providerBodies).toHaveLength(1);
   });
 });

@@ -37,6 +37,8 @@ import {
   expenseContribution,
   incomeContribution,
   parseStatsMonth,
+  resolveStatsReportWindows,
+  type StatsReportPeriod,
   type BudgetAllocation,
   type CycleConfig,
   type Transaction,
@@ -50,9 +52,9 @@ export interface CategoryShareItem {
   readonly categoryId: string;
   readonly categoryName: string;
   readonly color: number;
-  /** Gross expense in cents; historical name kept for wire compatibility. */
+  /** Category amount in cents, including refunds in the income ranking. */
   readonly amountCents: number;
-  /** Share of the expense total, 0..1 (0 when the total is 0). */
+  /** Share of the respective category total, 0..1 (0 when the total is 0). */
   readonly ratio: number;
 }
 
@@ -180,6 +182,49 @@ function resolveTrendAnchor(now: number, endMonth: string | null): number {
   return new Date(parsed.year, parsed.month - 1, 1).getTime();
 }
 
+function safeCents(value: number): number {
+  if (!Number.isSafeInteger(value)) throw new ValidationError('统计金额超出安全范围，请缩小区间或选择单个账户。');
+  return value;
+}
+
+class ReportTotals {
+  incomeCents = 0;
+  expenseCents = 0;
+  refundIncomeCents = 0;
+  salaryIncomeCents = 0;
+
+  get surplusCents(): number { return this.incomeCents - this.expenseCents; }
+
+  add(income: number, expense: number, refund: number, salary: number) {
+    this.incomeCents = safeCents(this.incomeCents + income);
+    this.expenseCents = safeCents(this.expenseCents + expense);
+    this.refundIncomeCents = safeCents(this.refundIncomeCents + refund);
+    this.salaryIncomeCents = safeCents(this.salaryIncomeCents + salary);
+  }
+}
+
+function change(current: number, previous: number) {
+  const deltaCents = safeCents(current - previous);
+  // A zero or negative baseline has no meaningful percentage growth.
+  return { deltaCents, rate: previous > 0 ? deltaCents / previous : null };
+}
+
+function rankedCategories(
+  totals: Map<string, number>, totalCents: number, meta: Map<string, { name: string; color: number }>,
+): CategoryShareItem[] {
+  return [...totals].map(([categoryId, amountCents]) => {
+    const info = meta.get(categoryId);
+    return {
+      categoryId,
+      categoryName: info?.name ?? categoryId,
+      color: info?.color ?? FALLBACK_CATEGORY_COLOR,
+      amountCents,
+      ratio: totalCents === 0 ? 0 : amountCents / totalCents,
+    };
+  }).sort((a, b) => b.amountCents - a.amountCents || a.categoryName.localeCompare(b.categoryName)
+    || a.categoryId.localeCompare(b.categoryId));
+}
+
 export class StatsService {
   private readonly db: Db;
   private readonly now: () => number;
@@ -189,8 +234,8 @@ export class StatsService {
     this.now = options.now ?? (() => Date.now());
   }
 
-  /** Live transactions in the shared engine's input shape. */
-  private loadTransactions(from?: number, to?: number, accountId?: string, categoryId?: string): Transaction[] {
+  /** Keep long reports bounded by the number of categories, not the number of bills. */
+  private *loadTransactions(from?: number, to?: number, accountId?: string, categoryId?: string): IterableIterator<Transaction> {
     const where: string[] = ['deleted = 0'];
     const params: (number | string)[] = [];
     if (accountId !== undefined) { where.push('account_id = ?'); params.push(accountId); }
@@ -211,9 +256,9 @@ export class StatsService {
           WHERE ${where.join(' AND ')}
           ORDER BY date`,
       )
-      .all(...params) as LedgerTransactionRow[];
+      .iterate(...params) as IterableIterator<LedgerTransactionRow>;
 
-    return rows.map(mapLedgerTransactionRow);
+    for (const row of rows) yield mapLedgerTransactionRow(row);
   }
 
   private categoryParentMap(): Map<string, string> {
@@ -258,7 +303,6 @@ export class StatsService {
 
     const transactions = this.loadTransactions(from, to, accountId, categoryId);
     const totals = new Map<string, number>();
-    const touched = new Set<string>();
     let refundIncomeCents = 0;
     let expenseCount = 0;
 
@@ -270,33 +314,85 @@ export class StatsService {
         continue;
       }
       expenseCount += 1;
-      touched.add(txn.categoryId);
       totals.set(txn.categoryId, (totals.get(txn.categoryId) ?? 0) + expenseContribution(txn));
     }
 
     const meta = this.categoryMeta();
     const totalCents = [...totals.values()].reduce((sum, value) => sum + value, 0);
 
-    const items: CategoryShareItem[] = [...touched]
-      .map((categoryId) => {
-        const amountCents = totals.get(categoryId) ?? 0;
-        const info = meta.get(categoryId);
-        return {
-          categoryId,
-          categoryName: info?.name ?? categoryId,
-          // A hard-deleted category still has transactions; it renders in the "other" slot.
-          color: info?.color ?? FALLBACK_CATEGORY_COLOR,
-          amountCents,
-          ratio: totalCents === 0 ? 0 : amountCents / totalCents,
-        };
-      })
-      // Largest spend first; ties broken by name so the order is stable.
-      .sort(
-        (a, b) => b.amountCents - a.amountCents || a.categoryName.localeCompare(b.categoryName),
-      );
+    const items = rankedCategories(totals, totalCents, meta);
 
     return { items, totalCents, expenseCents: totalCents, expenseCount, refundIncomeCents, from, to,
       accountId: accountId ?? null, categoryId: categoryId ?? null };
+  }
+
+  /** One SQLite snapshot for the two periods, both rankings and all chart columns. */
+  report(period: StatsReportPeriod, accountId?: string) {
+    if (accountId !== undefined && (accountId.trim() === '' || accountId.length > 128)) {
+      throw new ValidationError('accountId must be a single non-empty exact ID.');
+    }
+    const { window, previousWindow, months, trendTruncated } = resolveStatsReportWindows(period, this.now());
+    return this.db.transaction(() => {
+      const current = new ReportTotals();
+      const previous = new ReportTotals();
+      const buckets = months.map((month) => ({ ...month, totals: new ReportTotals() }));
+      const expenses = new Map<string, number>();
+      const incomes = new Map<string, number>();
+      const from = Math.min(previousWindow.from, buckets[0]?.from ?? window.from);
+      const to = Math.max(window.to, buckets.at(-1)?.to ?? window.to);
+
+      function record(date: number, income: number, expense: number, refund: number, salary: number) {
+        if (date >= window.from && date < window.to) {
+          current.add(income, expense, refund, salary);
+        } else if (date >= previousWindow.from && date < previousWindow.to) {
+          previous.add(income, expense, refund, salary);
+        }
+        const bucket = buckets.find((point) => date >= point.from && date < point.to);
+        bucket?.totals.add(income, expense, refund, salary);
+      }
+
+      let expenseCount = 0;
+      let incomeCount = 0;
+      for (const txn of this.loadTransactions(from, to, accountId)) {
+        const income = incomeContribution(txn);
+        const expense = expenseContribution(txn);
+        record(txn.date, income, expense, txn.isRefund ? income : 0, 0);
+        if (txn.date < window.from || txn.date >= window.to) continue;
+        if (txn.type === 0) {
+          expenseCount++;
+          expenses.set(txn.categoryId, (expenses.get(txn.categoryId) ?? 0) + expense);
+        } else {
+          incomeCount++;
+          incomes.set(txn.categoryId, (incomes.get(txn.categoryId) ?? 0) + income);
+        }
+      }
+      for (const salary of this.salaries().listInWindow(from, to, accountId)) {
+        record(salary.date, salary.amountCents, 0, 0, salary.amountCents);
+      }
+
+      const meta = this.categoryMeta();
+      const categorizedIncomeCents = current.incomeCents - current.salaryIncomeCents;
+      return {
+        accountId: accountId ?? null, window, previousWindow,
+        summary: { ...current, surplusCents: current.surplusCents, expenseCount, incomeCount, categorizedIncomeCents },
+        previous: { ...previous, surplusCents: previous.surplusCents },
+        changes: {
+          income: change(current.incomeCents, previous.incomeCents),
+          expense: change(current.expenseCents, previous.expenseCents),
+          surplus: change(current.surplusCents, previous.surplusCents),
+        },
+        expenseCategories: rankedCategories(expenses, current.expenseCents, meta),
+        incomeCategories: rankedCategories(incomes, categorizedIncomeCents, meta),
+        trend: {
+          truncated: trendTruncated,
+          items: buckets.map(({ totals, ...point }) => ({
+            ...point, incomeCents: totals.incomeCents, netExpenseCents: totals.expenseCents,
+            salaryIncomeCents: totals.salaryIncomeCents, refundIncomeCents: totals.refundIncomeCents,
+            surplusCents: totals.surplusCents,
+          })),
+        },
+      };
+    })();
   }
 
   /**
@@ -449,7 +545,7 @@ export class StatsService {
     cycle: CycleConfig;
   } {
     const allocations = this.loadAllocations();
-    const transactions = this.loadTransactions();
+    const transactions = [...this.loadTransactions()];
     const cycle = this.cycleConfig();
     const parentByCategoryId = this.categoryParentMap();
 

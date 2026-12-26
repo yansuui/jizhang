@@ -268,15 +268,15 @@ export class SalaryService {
    * its output over a long chart range would silently truncate history and under-report
    * income.
    */
-  listInWindow(from: number, to: number): { amountCents: number; date: number }[] {
+  listInWindow(from: number, to: number, accountId?: string): { amountCents: number; date: number }[] {
     const rows = this.db
       .prepare(
         `SELECT amount_cents, date
            FROM salary_records
-          WHERE deleted = 0 AND date >= ? AND date < ?
+          WHERE deleted = 0 AND date >= ? AND date < ?${accountId === undefined ? '' : ' AND account_id = ?'}
           ORDER BY date`,
       )
-      .all(from, to) as { amount_cents: number; date: number }[];
+      .all(from, to, ...(accountId === undefined ? [] : [accountId])) as { amount_cents: number; date: number }[];
 
     return rows.map((row) => ({ amountCents: row.amount_cents, date: row.date }));
   }

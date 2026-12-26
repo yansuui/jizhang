@@ -14,6 +14,7 @@
  * provider, so a status read or a reconnect can never start model work.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { AssistantTraceStore } from './assistant-trace-service.js';
 import type { Db } from '../db/index.js';
 import { AssistantConversationService, type ConversationWriteLock, type CreatePendingActionInput } from './assistant-conversation-service.js';
 import {
@@ -911,6 +912,12 @@ export class AssistantGenerationService {
                 : { code: current.error_code, message: current.error_message ?? '本次生成未能完成。' },
           });
           return true;
+        }
+        // Cancel, archival and boot recovery can terminate a generation without the runner.
+        // Close abandoned steps before publishing the terminal event. Already finished steps
+        // keep their original result, including if a late provider callback arrives.
+        if (transition.status !== 'completed') {
+          new AssistantTraceStore(this.db, this.now).closeOpenSteps(generationId, 'failed');
         }
         this.appendEventWithin(generationId, {
           type: 'terminal',

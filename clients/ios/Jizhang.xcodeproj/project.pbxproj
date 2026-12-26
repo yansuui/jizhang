@@ -775,6 +775,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "1A3BC6CCDB22598FC3D6F720";
 		};
+		"022AABFAF45B38F52A8A48F0" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/My/LedgerStatisticsFilters.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"908207C7E7B9ADFABF57D692" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "022AABFAF45B38F52A8A48F0";
+		};
+		"323F62CA7E13C5C147451442" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/My/LedgerStatisticsModels.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"838756783DD2B4DB2773ED97" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "323F62CA7E13C5C147451442";
+		};
 		"B6DEF06A349F2D385F1D2F78" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1413,6 +1433,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "FB66042220C4A9F702D5A838";
 		};
+		"D83B05755FB367A33F4567A7" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "JizhangTests/LedgerStatisticsTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"91B0CCA1A128CF10BB8A9242" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "D83B05755FB367A33F4567A7";
+		};
 		"32F4D6066FFA662257AC445F" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1668,6 +1698,8 @@
 				"824397E7818C0F3FB99681AB",
 				"83F79C1C868F6E0DB3CD9F2B",
 				"1A3BC6CCDB22598FC3D6F720",
+				"022AABFAF45B38F52A8A48F0",
+				"323F62CA7E13C5C147451442",
 				"B6DEF06A349F2D385F1D2F78",
 				"27C7A5456ACA9F590C8780CA",
 				"2E1B3859CA01F231143F6B4B",
@@ -1752,6 +1784,7 @@
 				"9CF388E4CB51230F09FACF8E",
 				"0B4D4B5305653ECA9BADF138",
 				"FB66042220C4A9F702D5A838",
+				"D83B05755FB367A33F4567A7",
 				"32F4D6066FFA662257AC445F",
 				"BD5FE578CA71BAB79FB2383B",
 				"FC77BAB16FBEC07F04663E10",
@@ -1881,6 +1914,8 @@
 				"5EA91F2746657FC61F48568A",
 				"DD87AC483AF77CEABD67E639",
 				"0A043368260E5743BC003557",
+				"908207C7E7B9ADFABF57D692",
+				"838756783DD2B4DB2773ED97",
 				"51E2E68743B05F0BCD6D59FB",
 				"1BC64E0E748795AF283C935D",
 				"7B3297427F7C1462B18E6F1D",
@@ -1963,6 +1998,7 @@
 				"DA384E7C340730541A8D6252",
 				"205AB4523599A411D37879AE",
 				"51E7CA8058E31EECD3A7538B",
+				"91B0CCA1A128CF10BB8A9242",
 				"1B61B353E9B12B3AE49C8DC4",
 				"E7C80A7E2045A2D8F58537BC",
 				"3B1FA72A539BBE98FC062E3C",

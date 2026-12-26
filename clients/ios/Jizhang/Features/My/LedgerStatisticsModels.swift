@@ -1,0 +1,193 @@
+import Foundation
+
+enum LedgerStatisticsPeriod: Hashable {
+    case month(String?)
+    case year(Int?)
+    case last30
+    case custom(start: String, end: String)
+
+    var kind: String {
+        switch self {
+        case .month: return "month"
+        case .year: return "year"
+        case .last30: return "last30"
+        case .custom: return "custom"
+        }
+    }
+
+    var fields: [(String, String)] {
+        switch self {
+        case .month(let key?): return [("month", key)]
+        case .year(let year?): return [("year", String(year))]
+        case .custom(let start, let end): return [("start", start), ("end", end)]
+        default: return []
+        }
+    }
+
+    var comparisonTitle: String {
+        switch self {
+        case .month: return "月度环比"
+        case .year: return "年度同比"
+        case .last30: return "与前 30 天对比"
+        case .custom: return "与上一等长区间对比"
+        }
+    }
+
+    static func range(start: Date, end: Date) -> Self? {
+        guard let bounds = LedgerBillDates.range(start: start, end: end) else { return nil }
+        return .custom(start: LedgerFormat.dayKey(bounds.from), end: LedgerFormat.dayKey(bounds.to - 1))
+    }
+
+    func matches(_ window: LedgerStatsWindow) -> Bool {
+        guard window.kind == kind, window.timeZone == "Asia/Shanghai", window.to > window.from,
+              window.from >= 0, window.to <= 253_402_300_800_000,
+              let clock = window.calculatedAt, (0...253_402_300_800_000).contains(clock) else { return false }
+        let first = LedgerFormat.dayKey(window.from)
+        let last = LedgerFormat.dayKey(window.to - 1)
+        let today = LedgerFormat.dayKey(clock)
+        let date = Date(timeIntervalSince1970: Double(window.from) / 1_000)
+        switch self {
+        case .month(let key):
+            let month = LedgerBillDates.month(containing: date)
+            return String(first.prefix(7)) == (key ?? String(today.prefix(7))) &&
+                month.from == window.from && month.to == window.to
+        case .year(let selected):
+            let year = selected.map { String($0) } ?? String(today.prefix(4))
+            return first == year + "-01-01" && last == year + "-12-31" && isWholeDays(window)
+        case .last30:
+            return window.to == clock && window.from == clock - 2_592_000_000
+        case .custom(let start, let end):
+            return first == start && last == end && isWholeDays(window)
+        }
+    }
+
+    private func isWholeDays(_ window: LedgerStatsWindow) -> Bool {
+        let bounds = LedgerBillDates.range(start: Date(timeIntervalSince1970: Double(window.from) / 1_000),
+                                           end: Date(timeIntervalSince1970: Double(window.to - 1) / 1_000))
+        return bounds?.from == window.from && bounds?.to == window.to
+    }
+}
+
+struct LedgerStatisticsFilter: Hashable {
+    var period: LedgerStatisticsPeriod = .month(nil)
+    var accountID: String?
+
+    var path: String {
+        var fields = [("kind", period.kind)] + period.fields
+        if let accountID { fields.append(("accountId", accountID)) }
+        return LedgerURL.path("/stats/report", fields)
+    }
+
+    /// A chart gesture may finish with nil. Never clear the last valid selection on release.
+    mutating func selectMonth(_ proposed: String?, in points: [LedgerTrendPoint]) {
+        guard let proposed, points.contains(where: { $0.month == proposed }) else { return }
+        period = .month(proposed)
+    }
+
+    func highlighted(in points: [LedgerTrendPoint]) -> LedgerTrendPoint? {
+        guard case .month(let key) = period else { return nil }
+        return key == nil ? points.last : points.first { $0.month == key }
+    }
+}
+
+extension LedgerTrend {
+    var displayRange: String? {
+        guard let first = items.first?.month, let last = items.last?.month else { return nil }
+        if first == last { return LedgerFormat.monthDisplay(first) }
+        return LedgerFormat.monthDisplay(first) + " 至 " + LedgerFormat.monthDisplay(last)
+    }
+}
+
+struct LedgerStatisticsReport: Decodable {
+    struct Category: Decodable, Identifiable {
+        let categoryId: String
+        let categoryName: String
+        let amountCents: Int64
+        let ratio: Double
+        var id: String { categoryId }
+    }
+
+    struct Summary: Decodable {
+        let incomeCents: Int64
+        let expenseCents: Int64
+        let surplusCents: Int64
+        let salaryIncomeCents: Int64
+        let refundIncomeCents: Int64
+        let categorizedIncomeCents: Int64
+        let incomeCount: Int
+        let expenseCount: Int
+    }
+
+    struct Previous: Decodable {
+        let incomeCents: Int64
+        let expenseCents: Int64
+        let surplusCents: Int64
+    }
+
+    struct Change: Decodable {
+        let deltaCents: Int64
+        let rate: Double?
+
+        var description: String {
+            guard deltaCents != 0 else { return "持平" }
+            let prefix = deltaCents > 0 ? "增加 " : "减少 "
+            let amount = LedgerFormat.wrappingMoney(deltaCents).replacingOccurrences(of: "-", with: "")
+            guard let rate else { return prefix + amount }
+            let percent = abs(rate) < 0.001 ? "不足 0.1%" : abs(rate).formatted(.percent.precision(.fractionLength(1)))
+            return prefix + amount + " · " + percent
+        }
+    }
+
+    struct Changes: Decodable {
+        let income: Change
+        let expense: Change
+        let surplus: Change
+    }
+
+    let window: LedgerStatsWindow
+    let previousWindow: LedgerStatsWindow
+    let accountId: String?
+    let summary: Summary
+    let previous: Previous
+    let changes: Changes
+    let expenseCategories: [Category]
+    let incomeCategories: [Category]
+    let trend: LedgerTrend
+
+    func validated(for filter: LedgerStatisticsFilter) throws -> Self {
+        guard filter.accountID == accountId, filter.period.matches(window),
+              previousWindow.timeZone == window.timeZone, previousWindow.kind == window.kind,
+              previousWindow.from < previousWindow.to, previousWindow.to == window.from,
+              previousWindow.calculatedAt == window.calculatedAt,
+              !trend.items.isEmpty, trend.items.count <= 12,
+              Set(trend.items.map(\.month)).count == trend.items.count,
+              trend.items.allSatisfy({ point in
+                  point.incomeCents >= 0 && point.netExpenseCents >= 0 && point.surplusCents != nil &&
+                  point.monthStart >= 0 && point.monthStart < 253_402_300_800_000 &&
+                  LedgerFormat.dayKey(point.monthStart) == point.month + "-01"
+              }),
+              summary.expenseCount >= 0, summary.incomeCount >= 0,
+              summary.incomeCents >= 0, summary.expenseCents >= 0,
+              summary.categorizedIncomeCents >= 0, summary.salaryIncomeCents >= 0, summary.refundIncomeCents >= 0
+        else { throw LedgerDataError.invalidResponse }
+        if case .month = filter.period, filter.highlighted(in: trend.items)?.monthStart != window.from {
+            throw LedgerDataError.invalidResponse
+        }
+        if case .year = filter.period {
+            let year = LedgerFormat.dayKey(window.from).prefix(4)
+            let months = (1...12).map { String(year) + String(format: "-%02d", $0) }
+            guard trend.items.map(\.month) == months else { throw LedgerDataError.invalidResponse }
+        }
+        for items in [incomeCategories, expenseCategories] {
+            guard Set(items.map(\.id)).count == items.count, items.allSatisfy({
+                !$0.id.isEmpty && $0.amountCents >= 0 && (0...1).contains($0.ratio)
+            }) else { throw LedgerDataError.invalidResponse }
+        }
+        return self
+    }
+
+    /// Use the displayed snapshot even when the user has just changed filters.
+    func billQuery(categoryID: String, kind: LedgerBillKind) -> LedgerBillQuery {
+        LedgerBillQuery(type: kind.rawValue, accountId: accountId, categoryId: categoryID, from: window.from, to: window.to)
+    }
+}
