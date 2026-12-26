@@ -54,6 +54,23 @@ struct NativeBillFile: Identifiable, Equatable {
     }
 }
 
+/// Standalone imports remain resumable only within their owning API session.
+/// Keep uncertain confirmations visible until the original request has a receipt.
+enum ProfileImport: Hashable {
+    case platform, csv
+
+    @MainActor static func pending(platform: NativeBatchImportStore, csv: NativeCSVImportStore) -> [Self] {
+        var result: [Self] = []
+        if platform.batchID != nil && !platform.terminal && platform.result == nil {
+            result.append(.platform)
+        }
+        if csv.preview != nil && csv.result == nil {
+            result.append(.csv)
+        }
+        return result
+    }
+}
+
 /// Pending files and uncertain receipts survive sheet reopening within one API owner.
 /// The authenticated feature tree clears this cache on disappearance/account replacement.
 @MainActor enum NativeWorkspaceSessions {

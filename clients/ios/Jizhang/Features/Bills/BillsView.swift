@@ -170,6 +170,9 @@ struct LedgerTransactionPage: Decodable {
         }
     }
 
+    private enum BillTool: Hashable { case recurring, pending }
+    @State private var tool: BillTool?
+
     /// 默认进入「本月」；显式传入查询（账户/分类/标签入口）保留其自己的日期范围。
     init(
         api: APIClient,
@@ -197,6 +200,19 @@ struct LedgerTransactionPage: Decodable {
                     billOCRToolbarButton
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { tool = .recurring } label: {
+                            Label("周期账单", systemImage: "repeat")
+                        }
+                        Button { tool = .pending } label: {
+                            Label("待确认账单", systemImage: "clock")
+                        }
+                    } label: {
+                        Label("更多", systemImage: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("更多账单工具")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button(action: onRecord) {
                         Label("记一笔", systemImage: "plus.circle.fill")
                     }
@@ -206,6 +222,12 @@ struct LedgerTransactionPage: Decodable {
                 ToolbarItem(placement: .topBarTrailing) {
                     billOCRToolbarButton
                 }
+            }
+        }
+        .navigationDestination(item: $tool) { destination in
+            switch destination {
+            case .recurring: LedgerRecurringView(api: api)
+            case .pending: LedgerPendingView(api: api)
             }
         }
         .searchable(text: $query.text, prompt: "搜索备注、分类或标签")

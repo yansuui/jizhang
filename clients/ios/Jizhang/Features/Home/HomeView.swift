@@ -58,6 +58,7 @@ enum HomePrivacyPresentation {
 
 @MainActor struct HomeView: View {
     @ObservedObject var api: APIClient
+    let username: String
     var onRecord: (() -> Void)? = nil
     /// Lets sibling one-level entries（全部账单 / 四用途）switch the root tab instead of
     /// pushing a second copy of the tab page inside Home's navigation stack.
@@ -80,13 +81,18 @@ enum HomePrivacyPresentation {
             .navigationTitle("首页")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    // One Home image-import entry; the quick grid instead routes to the bills root.
+                    NavigationLink(value: HomeDestination.profile) {
+                        ProfileAvatar(username: username, diameter: 32)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("我的")
+                    .accessibilityHint("打开账本工具和设置")
+                    .accessibilityIdentifier("home.profile")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { showingBillOCR = true } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.text.viewfinder")
-                            Text("识图")
-                        }
-                        .font(.subheadline.weight(.medium))
+                        Label("图片识账", systemImage: "doc.text.viewfinder")
                     }
                     .accessibilityLabel("图片识账")
                 }

@@ -1,144 +1,94 @@
 import SwiftUI
 import Combine
 
-@MainActor struct MyView: View {
-    let api: APIClient
-    let user: AuthenticatedUser
-    let onLogout: () -> Void
-    @State private var confirmingLogout = false
-    @ObservedObject private var themeStore = ThemeStore.shared
-    @ObservedObject private var styleStore = BookkeepingStyleStore.shared
-
+struct ProfileAvatar: View {
+    let username: String
+    let diameter: CGFloat
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
+        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        ZStack {
+            Circle().fill(palette.accent)
+            if let first = name.first {
+                Text(String(first)).font(.system(size: diameter * 0.46, weight: .semibold))
+            } else {
+                Image(systemName: "person.fill").font(.system(size: diameter * 0.45))
+            }
+        }
+        .foregroundStyle(palette.onAccent)
+        .frame(width: diameter, height: diameter)
+    }
+}
+
+@MainActor struct MyView: View {
+    let api: APIClient
+    let user: AuthenticatedUser
+    let onLogout: () -> Void
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var resumedImport: ProfileImport?
+
+    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
+    private var security: some View {
+        ProfileSecurityView(api: api, user: user, onLogout: onLogout)
+    }
+
+    var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 44, subtitle: "个性化主题、账本资料与数据工具。")
-
+                AtmosphericHeaderBackdrop(height: 16)
                 VStack(alignment: .leading, spacing: 16) {
-                    profileHeroCard(palette: palette)
-                        .staggeredAppear(index: 0)
+                    HeroOverviewCard {
+                        NavigationLink { security } label: {
+                            HStack(spacing: 12) {
+                                ProfileAvatar(username: user.username, diameter: 52)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(user.username)
+                                        .font(.title3.bold()).foregroundStyle(.primary)
+                                        .lineLimit(2).truncationMode(.middle)
+                                    Text(user.canManageInvitations ? "管理员 · 账号与安全" : "账号与安全")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                chevron
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        Divider()
+                        shortcuts
+                    }
+                    .staggeredAppear(index: 0)
 
-                    menuGroup(title: "AI 助手", palette: palette) {
-                        NavigationLink { ProviderSettingsView(api: api) } label: {
-                            menuRow("AI 配置", subtitle: "服务地址、密钥与模型", symbol: "sparkles", color: palette.chartPalette[0], palette: palette)
+                    ProfileImportReminders(api: api, selection: $resumedImport)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("账本工具").font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary).padding(.horizontal, 6)
+                        VStack(spacing: 0) {
+                            NavigationLink { ImportOptionsView(api: api) } label: {
+                                row("导入账单", "square.and.arrow.down.fill", palette.chartPalette[4],
+                                    detail: "微信、支付宝、账本 CSV、图片识账")
+                            }
+                            Divider().padding(.leading, 66)
+                            NavigationLink { ExportOptionsView(api: api) } label: {
+                                row("导出与备份", "externaldrive.fill", palette.accent)
+                            }
+                            Divider().padding(.leading, 66)
+                            NavigationLink { LedgerTrashView(api: api) } label: {
+                                row("回收站", "trash.fill", palette.expenseTint)
+                            }
                         }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { DailyReminderSettingsView() } label: {
-                            menuRow("每日提醒", subtitle: "记账与复盘时间", symbol: "bell.fill", color: palette.chartPalette[1], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { NativePasswordView(api: api, onLogout: onLogout) } label: {
-                            menuRow("修改密码", symbol: "key.fill", color: palette.chartPalette[2], palette: palette)
-                        }
+                        .padding(.vertical, 4)
+                        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     }
                     .staggeredAppear(index: 1)
-
-                    if user.canManageInvitations {
-                        menuGroup(title: "账号管理", palette: palette) {
-                            NavigationLink { InvitationManagementView(api: api, user: user) } label: {
-                                menuRow("邀请码管理", subtitle: "邀请新用户，账本各自独立", symbol: "person.badge.plus", color: palette.accent, palette: palette)
-                            }
-                        }.staggeredAppear(index: 2)
-                    }
-
-                    menuGroup(title: "账本资料", palette: palette) {
-                        NavigationLink { LedgerAccountsView(api: api) } label: {
-                            menuRow("账户", subtitle: "余额与资金流向", symbol: "creditcard.fill", color: palette.chartPalette[0], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerCategoriesView(api: api) } label: {
-                            menuRow("分类", subtitle: "收入与支出分类", symbol: "square.grid.2x2.fill", color: palette.chartPalette[1], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerTagsView(api: api) } label: {
-                            menuRow("标签", subtitle: "记录分类，可查关联账单", symbol: "tag.fill", color: palette.chartPalette[2], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerStatisticsView(api: api) } label: {
-                            menuRow("收支统计", subtitle: "趋势与分类占比", symbol: "chart.bar.xaxis", color: palette.chartPalette[3], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerItemsView(api: api) } label: {
-                            menuRow("物品", subtitle: "持有状态、日均成本与贴纸柜", symbol: "shippingbox.fill", color: palette.chartPalette[4], palette: palette)
-                        }
-                    }
-                    .staggeredAppear(index: 3)
-
-                    menuGroup(title: "计划与记录", palette: palette) {
-                        NavigationLink { LedgerSalariesView(api: api) } label: {
-                            menuRow("工资记录", symbol: "banknote.fill", color: palette.incomeTint, palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerRecurringView(api: api) } label: {
-                            menuRow("周期账单", symbol: "repeat", color: palette.chartPalette[2], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerPendingView(api: api) } label: {
-                            menuRow("待确认账单", symbol: "clock.fill", color: palette.warningTint, palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerTransfersView(api: api) } label: {
-                            menuRow("账户转账", symbol: "arrow.left.arrow.right", color: palette.chartPalette[4], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { LedgerTrashView(api: api) } label: {
-                            menuRow("回收站", symbol: "trash.fill", color: palette.expenseTint, palette: palette)
-                        }
-                    }
-                    .staggeredAppear(index: 4)
-
-                    menuGroup(
-                        title: "数据管理",
-                        footer: "可通过 AI 对话查询和准备修改，确认后执行。文件与照片在专用页面核对。",
-                        palette: palette
-                    ) {
-                        NavigationLink { NativeCSVImportView(api: api) } label: {
-                            menuRow("导入账本 CSV", symbol: "square.and.arrow.down", color: palette.chartPalette[0], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { NativeBatchImportView(api: api, conversationID: nil, batchID: nil) } label: {
-                            menuRow("微信 / 支付宝导入", subtitle: "多文件融合与审核", symbol: "doc.on.doc.fill", color: palette.chartPalette[2], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { BillImageImportView(api: api) } label: {
-                            menuRow("图片识账", subtitle: "微信 / 支付宝 / 银行卡多图识别", symbol: "doc.text.viewfinder", color: palette.chartPalette[3], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { NativeExportView(api: api) } label: {
-                            menuRow("导出账本", symbol: "square.and.arrow.up", color: palette.chartPalette[1], palette: palette)
-                        }
-                        Divider().overlay(palette.cardBorder).padding(.leading, 60)
-                        NavigationLink { NativeBackupView(api: api) } label: {
-                            menuRow("备份", symbol: "externaldrive.fill", color: palette.chartPalette[4], palette: palette)
-                        }
-                    }
-                    .staggeredAppear(index: 5)
-
-                    menuGroup(title: "手机", palette: palette) {
-                        NavigationLink { LedgerWidgetStatusView(api: api, userID: user.id ?? "") } label: {
-                            menuRow("桌面小组件", subtitle: "余额与四用途金额", symbol: "rectangle.3.group.fill", color: palette.accent, palette: palette)
-                        }
-                    }.staggeredAppear(index: 6)
-
-                    Button(role: .destructive) { confirmingLogout = true } label: {
-                        Text("退出登录")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                    .strokeBorder(palette.expenseTint.opacity(0.22), lineWidth: 0.75)
-                            )
-                    }
-                    .buttonStyle(SpringCardButtonStyle(scale: 0.98))
-                    .staggeredAppear(index: 7)
                 }
+                .buttonStyle(SpringCardButtonStyle(scale: 0.98))
                 .padding(.horizontal, 18)
                 .padding(.bottom, 28)
                 .zIndex(1)
@@ -148,135 +98,232 @@ import Combine
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("我的")
-        .confirmationDialog("退出当前账本？", isPresented: $confirmingLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive, action: onLogout)
-            Button("取消", role: .cancel) {}
-        } message: { Text("服务器上的账本和对话会保留。") }
-    }
-
-    private func profileHeroCard(palette: AppThemePalette) -> some View {
-        HeroOverviewCard {
-            HStack(spacing: 14) {
-                LedgerSymbol(name: "person.crop.circle.fill", color: palette.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(user.username)
-                            .font(.title3.weight(.bold))
-                        if user.canManageInvitations {
-                            StatusBadgePill(title: "管理员", color: palette.accent)
-                        }
-                    }
-                    Text(api.baseURL.host ?? "已连接记账服务")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { ProfileSettingsView(api: api, user: user, onLogout: onLogout) } label: {
+                    Label("设置", systemImage: "gearshape")
                 }
-                Spacer(minLength: 0)
+                .accessibilityIdentifier("profile.settings")
             }
-
-            Divider().opacity(0.6)
-
-            NavigationLink { ThemeSettingsView(theme: themeStore) } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "paintpalette.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("主题与外观")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text("\(themeStore.preset.displayName) · \(themeStore.appearance.title)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    HStack(spacing: 4) {
-                        ForEach(Array(palette.chartPalette.prefix(4).enumerated()), id: \.offset) { _, color in
-                            Circle().fill(color).frame(width: 10, height: 10)
-                        }
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(12)
-                .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            .buttonStyle(SpringCardButtonStyle(scale: 0.98))
-
-            NavigationLink { BookkeepingStyleSettingsView(store: styleStore) } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: styleStore.style.symbol)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.readableTint(palette.chartPalette[1], on: palette.elevatedRow, minimumContrast: 4.5))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("记账界面风格")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(styleStore.style.title)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    StatusBadgePill(title: styleStore.style == .keypad ? "键盘" : "卡片", color: palette.accent)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(12)
-                .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            .buttonStyle(SpringCardButtonStyle(scale: 0.98))
         }
-    }
-
-    private func menuGroup<Content: View>(
-        title: String,
-        footer: String? = nil,
-        palette: AppThemePalette,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-            VStack(spacing: 0) {
-                content()
-            }
-            .buttonStyle(SpringCardButtonStyle(scale: 0.98))
-            .padding(10)
-            .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(palette.cardBorder, lineWidth: 0.75)
-            )
-            .shadow(color: Color.black.opacity(palette.isDark ? 0.20 : 0.04), radius: 12, y: 5)
-            if let footer {
-                Text(footer)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+        // Keep the destination mounted when confirmation removes the last reminder.
+        .navigationDestination(item: $resumedImport) { source in
+            switch source {
+            case .platform: NativeBatchImportView(api: api, conversationID: nil, batchID: nil)
+            case .csv: NativeCSVImportView(api: api)
             }
         }
     }
 
-    private func menuRow(_ title: String, subtitle: String? = nil, symbol: String, color: Color, palette: AppThemePalette) -> some View {
+    private var shortcuts: some View {
+        let count = dynamicTypeSize.isAccessibilitySize ? 2 : 4
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: count), spacing: 16) {
+            NavigationLink { LedgerAccountsView(api: api) } label: {
+                shortcut("账户", "creditcard.fill", palette.accent)
+            }
+            NavigationLink { LedgerTransfersView(api: api) } label: {
+                shortcut("转账", "arrow.left.arrow.right", palette.chartPalette[4])
+            }
+            NavigationLink { LedgerCategoriesView(api: api) } label: {
+                shortcut("分类", "square.grid.2x2.fill", palette.chartPalette[1])
+            }
+            NavigationLink { LedgerTagsView(api: api) } label: {
+                shortcut("标签", "tag.fill", palette.chartPalette[2])
+            }
+        }
+    }
+
+    private func shortcut(_ title: String, _ symbol: String, _ color: Color) -> some View {
+        VStack(spacing: 8) {
+            LedgerSymbol(name: symbol, color: color)
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+            .foregroundStyle(.tertiary).accessibilityHidden(true)
+    }
+
+    private func row(_ title: String, _ symbol: String, _ color: Color, detail: String? = nil) -> some View {
         HStack(spacing: 12) {
             LedgerSymbol(name: symbol, color: color)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            Spacer(minLength: 4)
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
+            chevron
         }
-        .frame(minHeight: 44)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
+    }
+}
+
+/// Observes the same standalone stores as the import pages. Opening the profile starts no requests.
+@MainActor private struct ProfileImportReminders: View {
+    @ObservedObject private var batch: NativeBatchImportStore
+    @ObservedObject private var csv: NativeCSVImportStore
+    @Binding var selection: ProfileImport?
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(api: APIClient, selection: Binding<ProfileImport?>) {
+        batch = NativeWorkspaceSessions.batch(api, conversationID: nil, batchID: nil)
+        csv = NativeWorkspaceSessions.csv(api)
+        _selection = selection
+    }
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        ForEach(ProfileImport.pending(platform: batch, csv: csv), id: \.self) { source in
+            Button { selection = source } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "checklist").font(.title2).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("继续核对导入账单").font(.headline)
+                        Text(subtitle(source)).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+                }
+                .foregroundStyle(palette.onAccent)
+                .padding(16)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .contentShape(Rectangle())
+            }
+        }
+    }
+
+    private func subtitle(_ source: ProfileImport) -> String {
+        switch source {
+        case .csv: return csv.uncertain ? "账本 CSV · 导入结果待核对" : "账本 CSV · 已生成预览"
+        case .platform:
+            if batch.uncertain { return "微信 / 支付宝 · 导入结果待核对" }
+            if batch.analysisRunning { return "微信 / 支付宝 · 正在分析" }
+            return "微信 / 支付宝 · 查看当前批次"
+        }
+    }
+}
+
+@MainActor private struct ImportOptionsView: View {
+    let api: APIClient
+
+    var body: some View {
+        List {
+            Section("从文件导入") {
+                NavigationLink { NativeBatchImportView(api: api, conversationID: nil, batchID: nil) } label: {
+                    Label("微信 / 支付宝导入", systemImage: "doc.on.doc")
+                }
+                NavigationLink { NativeCSVImportView(api: api) } label: {
+                    Label("账本 CSV 导入", systemImage: "doc.text")
+                }
+            }.jizhangThemedRow()
+            Section("从截图导入") {
+                NavigationLink { BillImageImportView(api: api) } label: {
+                    Label("图片识账", systemImage: "doc.text.viewfinder")
+                }
+            }.jizhangThemedRow()
+        }
+        .jizhangThemedList().navigationTitle("导入账单").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+@MainActor private struct ExportOptionsView: View {
+    let api: APIClient
+
+    var body: some View {
+        List {
+            Section {
+                NavigationLink { NativeExportView(api: api) } label: {
+                    Label("导出账本", systemImage: "square.and.arrow.up")
+                }
+                NavigationLink { NativeBackupView(api: api) } label: {
+                    Label("账本备份", systemImage: "externaldrive")
+                }
+            }.jizhangThemedRow()
+        }
+        .jizhangThemedList().navigationTitle("导出与备份").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+@MainActor struct ProfileSettingsView: View {
+    let api: APIClient
+    let user: AuthenticatedUser
+    let onLogout: () -> Void
+    @ObservedObject private var theme = ThemeStore.shared
+    @ObservedObject private var style = BookkeepingStyleStore.shared
+
+    var body: some View {
+        List {
+            Section("个性化") {
+                NavigationLink { ThemeSettingsView(theme: theme) } label: {
+                    LabeledContent("主题与外观", value: theme.preset.displayName + " · " + theme.appearance.title)
+                }
+                NavigationLink { BookkeepingStyleSettingsView(store: style) } label: {
+                    LabeledContent("记账方式", value: style.style.title)
+                }
+            }.jizhangThemedRow()
+            Section("提醒与桌面") {
+                NavigationLink { DailyReminderSettingsView() } label: { Label("每日提醒", systemImage: "bell") }
+                NavigationLink { LedgerWidgetStatusView(api: api, userID: user.id ?? "") } label: {
+                    Label("桌面小组件", systemImage: "rectangle.3.group")
+                }
+            }.jizhangThemedRow()
+            Section {
+                NavigationLink { ProviderSettingsView(api: api) } label: { Label("AI 配置", systemImage: "sparkles") }
+                NavigationLink { ProfileSecurityView(api: api, user: user, onLogout: onLogout) } label: {
+                    Label("账号与安全", systemImage: "person.badge.key")
+                }
+            }.jizhangThemedRow()
+        }
+        .jizhangThemedList().navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+@MainActor struct ProfileSecurityView: View {
+    let api: APIClient
+    let user: AuthenticatedUser
+    let onLogout: () -> Void
+    @State private var confirmingLogout = false
+    @Environment(\.jizhangThemePreset) private var preset
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = preset.palette(for: colorScheme)
+        List {
+            Section {
+                LabeledContent("用户名", value: user.username)
+                LabeledContent("服务器", value: api.baseURL.host ?? "已连接记账服务").textSelection(.enabled)
+            }.jizhangThemedRow()
+            Section {
+                NavigationLink { NativePasswordView(api: api, onLogout: onLogout) } label: {
+                    Label("修改密码", systemImage: "key")
+                }
+                if user.canManageInvitations {
+                    NavigationLink { InvitationManagementView(api: api, user: user) } label: {
+                        Label("邀请码管理", systemImage: "person.badge.plus")
+                    }
+                }
+            }.jizhangThemedRow()
+            Section {
+                Button("退出登录", role: .destructive) { confirmingLogout = true }
+                    .foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .confirmationDialog("退出当前账本？", isPresented: $confirmingLogout, titleVisibility: .visible) {
+                        Button("退出登录", role: .destructive, action: onLogout)
+                        Button("取消", role: .cancel) {}
+                    } message: { Text("服务器上的账本和对话会保留。") }
+            }.jizhangThemedRow()
+        }
+        .jizhangThemedList().navigationTitle("账号与安全").navigationBarTitleDisplayMode(.inline)
     }
 }
 

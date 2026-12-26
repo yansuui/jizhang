@@ -75,20 +75,26 @@ final class NativeWorkspaceTests: XCTestCase {
             return try Self.json(request, ["result": ["inserted": 1, "skipped": 0]])
         }
         let api = try client(); defer { api.invalidate() }
-        let store = NativeCSVImportStore(api: api)
+        defer { NativeWorkspaceSessions.clear(apiIdentity: api.identity) }
+        let store = NativeWorkspaceSessions.csv(api)
+        let platform = NativeWorkspaceSessions.batch(api, conversationID: nil, batchID: nil)
+        XCTAssertTrue(ProfileImport.pending(platform: platform, csv: store).isEmpty)
         let file = NativeBillFile(name: "source.csv", bytes: Data("id\none\n".utf8))
         store.choose(file)
         await store.prepare()
         XCTAssertNotNil(store.preview)
+        XCTAssertEqual(ProfileImport.pending(platform: platform, csv: store), [.csv])
         XCTAssertEqual(calls.count("confirm"), 0)
         XCTAssertEqual(api.ledgerRevision, 0)
         await store.confirm()
         XCTAssertTrue(store.uncertain)
+        XCTAssertEqual(ProfileImport.pending(platform: platform, csv: store), [.csv])
         store.choose(NativeBillFile(name: "different.csv", bytes: Data("changed".utf8)))
         XCTAssertEqual(store.file, file)
         await store.confirm()
         XCTAssertFalse(store.uncertain)
         XCTAssertEqual(store.result?["inserted"].intValue, 1)
+        XCTAssertTrue(ProfileImport.pending(platform: platform, csv: store).isEmpty)
         XCTAssertEqual(api.ledgerRevision, 1)
         XCTAssertEqual(calls.bodies("confirm").count, 2)
         XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: XCTUnwrap(calls.bodies("confirm").first)),
@@ -186,8 +192,12 @@ final class NativeWorkspaceTests: XCTestCase {
             return try Self.json(request, ["batch": confirmed, "result": ["inserted": 1]])
         }
         let api = try client(); defer { api.invalidate() }
-        let store = NativeBatchImportStore(api: api, conversationID: nil, batchID: nil)
+        defer { NativeWorkspaceSessions.clear(apiIdentity: api.identity) }
+        let store = NativeWorkspaceSessions.batch(api, conversationID: nil, batchID: nil)
+        let csv = NativeWorkspaceSessions.csv(api)
         await store.attach([file])
+        XCTAssertEqual(ProfileImport.pending(platform: store, csv: csv), [.platform])
+        XCTAssertTrue(store === NativeWorkspaceSessions.batch(api, conversationID: nil, batchID: nil))
         XCTAssertEqual(store.rows.count, 1)
         XCTAssertTrue(store.selected.isEmpty)
         XCTAssertEqual(calls.count("review"), 0)
@@ -198,10 +208,12 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(api.ledgerRevision, 0)
         await store.confirm()
         XCTAssertTrue(store.uncertain)
+        XCTAssertEqual(ProfileImport.pending(platform: store, csv: csv), [.platform])
         store.toggle(try XCTUnwrap(store.rows.first), on: false)
         XCTAssertEqual(store.selected, Set(["row-one"]))
         await store.confirm()
         XCTAssertTrue(store.terminal)
+        XCTAssertTrue(ProfileImport.pending(platform: store, csv: csv).isEmpty)
         XCTAssertEqual(api.ledgerRevision, 1)
         XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: XCTUnwrap(calls.bodies("confirm").first)),
                        try JSONDecoder().decode(JSONValue.self, from: XCTUnwrap(calls.bodies("confirm").last)))

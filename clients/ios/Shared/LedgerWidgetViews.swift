@@ -212,7 +212,7 @@ struct LedgerWidgetEmptyView: View {
                     .ledgerWidgetInk(secondary: true)
                     .accessibilityHidden(true)
             }
-            Text("尚未同步").font(.subheadline.weight(.semibold))
+            Text(sharedContainerAvailable ? "尚未同步" : "无法共享数据").font(.subheadline.weight(.semibold))
             Text(message).font(.caption2).ledgerWidgetInk(secondary: true)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 2)
@@ -226,8 +226,8 @@ struct LedgerWidgetEmptyView: View {
     var message: String {
         guard sharedContainerAvailable else {
             return size == .small
-                ? "此签名无共享权限，请在 App 内查看金额。"
-                : "当前签名没有 App Group 共享权限。仍可正常使用 App 记账，小组件暂时无法读取汇总数据。"
+                ? "共享权限异常，查看 App 首页头像 → 设置。"
+                : "小组件没有对应的共享权限。请在 App「首页头像 → 设置 → 桌面小组件」查看签名要求。"
         }
         if content == .purposes {
             return size == .small

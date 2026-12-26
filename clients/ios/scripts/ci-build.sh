@@ -29,12 +29,35 @@ lipo "$app_path/Jizhang" -verify_arch arm64
 widget_path="$app_path/PlugIns/JizhangWidgets.appex"
 test -f "$widget_path/JizhangWidgets"
 lipo "$widget_path/JizhangWidgets" -verify_arch arm64
-mkdir -p build/package/Payload
-ditto "$app_path" build/package/Payload/Jizhang.app
-ditto -c -k --keepParent build/package/Payload build/artifacts/Jizhang-unsigned.ipa
+stage="$(mktemp -d "$PWD/build/ipa.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/Payload" build/artifacts/widgets
+staged_app="$stage/Payload/Jizhang.app"
+staged_widget="$staged_app/PlugIns/JizhangWidgets.appex"
+ditto "$app_path" "$staged_app"
+ditto -c -k --keepParent "$stage/Payload" build/artifacts/Jizhang-unsigned.ipa
+
+# A completely unsigned Mach-O has no entitlements for a local signer to discover.
+# Preserve both requests in a second, ad-hoc signed copy. The installer must still
+# provision the group and sign both targets for the device using the user's team.
+codesign --force --sign - --timestamp=none --entitlements JizhangWidgets/JizhangWidgets.entitlements "$staged_widget"
+codesign --force --sign - --timestamp=none --entitlements Jizhang/Jizhang.entitlements "$staged_app"
+python3 - "$staged_app" "$staged_widget" <<'PY'
+import plistlib, subprocess, sys
+from pathlib import Path
+
+for bundle in map(Path, sys.argv[1:]):
+    data = subprocess.check_output(['codesign', '--display', '--entitlements', '-', '--xml', str(bundle)])
+    groups = plistlib.loads(data).get('com.apple.security.application-groups')
+    if groups != ['group.com.yansuu1.jizhang.ios']:
+        raise SystemExit(f'{bundle.name} has unexpected App Groups: {groups}')
+PY
+ditto -c -k --keepParent "$stage/Payload" build/artifacts/widgets/Jizhang-widgets.ipa
 (
   cd build/artifacts
   shasum -a 256 Jizhang-unsigned.ipa > SHA256SUMS.txt
+  cd widgets
+  shasum -a 256 Jizhang-widgets.ipa > SHA256SUMS.txt
 )
 python3 - <<'PY'
 import json, os, plistlib, subprocess
@@ -60,7 +83,7 @@ metadata = {
         'extensionPoint': widget['NSExtension']['NSExtensionPointIdentifier'],
         'build': widget['CFBundleVersion'],
     },
-    'signing': 'Unsigned device IPA; sign locally with Sideloadly',
+    'signing': 'Sign locally. The unsigned IPA has no entitlements. For App Groups, re-sign widgets/Jizhang-widgets.ipa with matching app and widget profiles.',
     'xcode': subprocess.check_output(['xcodebuild', '-version'], text=True).strip(),
 }
 Path('build/artifacts/build-metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')

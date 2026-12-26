@@ -7,6 +7,34 @@ import XCTest
 /// They support visual review; they do not claim live-provider or physical-device acceptance.
 final class ScreenPreviewTests: XCTestCase {
     @MainActor
+    func testProfileAndSettingsAtCompactWidth() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        defer {
+            NativeWorkspaceSessions.clear(apiIdentity: api.identity)
+            api.invalidate()
+            CoreMockURLProtocol.setHandler(nil)
+        }
+        CoreMockURLProtocol.setHandler { _ in
+            XCTFail("Opening the profile must not request ledger data")
+            throw URLError(.badURL)
+        }
+        let user = AuthenticatedUser(id: "profile-fixture", username: "小林", role: "admin",
+                                     capabilities: ["manageInvitations"], expiresAt: 4_102_444_800_000)
+        try await captureJizhangPreview("profile-compact") {
+            MyView(api: api, user: user, onLogout: { XCTFail("Unexpected sign out") })
+        }
+        try await captureJizhangPreview("profile-large-dark", appearance: .dark) {
+            MyView(api: api, user: user, onLogout: {}).environment(\.dynamicTypeSize, .accessibility1)
+        }
+        try await captureJizhangPreview("profile-settings-compact") {
+            ProfileSettingsView(api: api, user: user, onLogout: {})
+        }
+    }
+
+    @MainActor
     func testAssistantPagedAccountSelectionAtCompactWidth() async throws {
         let ready = expectation(description: "Authoritative account selection page loaded")
         let config = URLSessionConfiguration.ephemeral

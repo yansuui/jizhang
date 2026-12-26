@@ -142,6 +142,17 @@ private struct PlanFundGridLayout: Layout {
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("计划")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink { LedgerSalariesView(api: api) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "banknote")
+                        Text("工资").font(.subheadline.weight(.medium))
+                    }
+                }
+                .accessibilityLabel("工资记录")
+            }
+        }
         .task { await loadSummary() }
         .task { await loadConfiguration() }
         .refreshable { await loadSummary(); await loadConfiguration() }

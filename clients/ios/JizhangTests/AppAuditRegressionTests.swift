@@ -61,7 +61,7 @@ final class AppAuditRegressionTests: XCTestCase {
             .recording(DailyRecordingIntent(apiIdentity: owner)),
             .workspace(NativeWorkspaceRoute(destination: .reminders))
         ]
-        for tab in [JizhangTab.home, .bills, .plan, .assistant, .my] {
+        for tab in JizhangTab.allCases {
             for target in targets {
                 XCTAssertEqual(AppPresentationSelection.selectedTab(for: target, current: tab), tab)
             }

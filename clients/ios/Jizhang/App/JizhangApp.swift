@@ -10,14 +10,20 @@ struct JizhangApp: App {
     @StateObject private var themeStore = ThemeStore.shared
     @State private var selectedTab: JizhangTab = .home
     /// A widget tap can arrive before session restoration finishes; hold it until the shell exists.
-    @State private var pendingDeepLinkTab: JizhangTab?
+    @State private var pendingDeepLink: JizhangDeepLink?
+    @State private var homePath: [HomeDestination] = []
+
+    private func open(_ link: JizhangDeepLink) {
+        if link.tab == .home { homePath = link.homePath }
+        selectedTab = link.tab
+    }
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             Group {
                 if let api = session.api, let user = session.user {
-                    MainTabView(api: api, user: user, selectedTab: $selectedTab, onLogout: {
+                    MainTabView(api: api, user: user, selectedTab: $selectedTab, homePath: $homePath, onLogout: {
                         NativeWorkspaceSessions.clear(apiIdentity: api.identity)
                         ItemThumbnailCache.shared.clear()
                         reminders.deactivate()
@@ -56,9 +62,9 @@ struct JizhangApp: App {
             .onOpenURL { url in
                 guard let link = JizhangDeepLink.parse(url) else { return }
                 if session.api == nil {
-                    pendingDeepLinkTab = link.tab
+                    pendingDeepLink = link
                 } else {
-                    selectedTab = link.tab
+                    open(link)
                 }
             }
             .onChange(of: session.endedSessionCount) { _, _ in
@@ -77,19 +83,21 @@ struct JizhangApp: App {
                     // The shell is gone; a later login starts at Home instead of inheriting the tab
                     // that belonged to the ended session.
                     selectedTab = .home
-                    pendingDeepLinkTab = nil
+                    homePath = []
+                    pendingDeepLink = nil
                 }
                 if old == nil, new != nil {
                     // A widget tap may have arrived on the login/restore screen; otherwise keep the
                     // tab the shell already shows.
-                    selectedTab = pendingDeepLinkTab ?? selectedTab
-                    pendingDeepLinkTab = nil
+                    if let pendingDeepLink { open(pendingDeepLink) }
+                    pendingDeepLink = nil
                 }
                 if let old, let new, old != new {
                     // The session was replaced by another account without an intermediate logout:
                     // that account's tab and widget amounts cannot stay visible under the new one.
                     selectedTab = .home
-                    pendingDeepLinkTab = nil
+                    homePath = []
+                    pendingDeepLink = nil
                     LedgerWidgetSync.shared.clear()
                 }
             }
@@ -229,6 +237,7 @@ struct MainTabView: View {
     let api: APIClient
     let user: AuthenticatedUser
     @Binding var selectedTab: JizhangTab
+    @Binding private var homePath: [HomeDestination]
     let onLogout: () -> Void
     @EnvironmentObject private var reminders: DailyReminderStore
     @Environment(\.jizhangThemePreset) private var preset
@@ -244,8 +253,10 @@ struct MainTabView: View {
     @State private var presentedReview: UUID?
     @State private var presentationRetryCounts: [UUID: Int] = [:]
 
-    init(api: APIClient, user: AuthenticatedUser, selectedTab: Binding<JizhangTab>, onLogout: @escaping () -> Void) {
+    init(api: APIClient, user: AuthenticatedUser, selectedTab: Binding<JizhangTab>,
+         homePath: Binding<[HomeDestination]> = .constant([]), onLogout: @escaping () -> Void) {
         self.api = api; self.user = user; self._selectedTab = selectedTab; self.onLogout = onLogout
+        _homePath = homePath
         _presentation = StateObject(wrappedValue: NativePresentationQueue(ownerIdentity: api.identity))
         _workspaceCompletions = StateObject(wrappedValue: NativeWorkspaceCompletionRelay(ownerIdentity: api.identity))
     }
@@ -350,14 +361,23 @@ struct MainTabView: View {
         .task(id: presentation.observationID) { await presentWhenAvailable() }
     }
 
+    private var homeStack: some View {
+        NavigationStack(path: $homePath) {
+            HomeView(api: api, username: user.username, onRecord: triggerRecording, onSelectTab: { selectedTab = $0 })
+                .navigationDestination(for: HomeDestination.self) { destination in
+                    switch destination {
+                    case .profile: MyView(api: api, user: user, onLogout: onLogout)
+                    }
+                }
+        }
+    }
+
     @ViewBuilder
     private var tabShell: some View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
                 Tab("首页", systemImage: "house", value: JizhangTab.home) {
-                    NavigationStack {
-                        HomeView(api: api, onRecord: triggerRecording, onSelectTab: { selectedTab = $0 })
-                    }
+                    homeStack
                 }
                 Tab("账单", systemImage: "list.bullet.rectangle", value: JizhangTab.bills) {
                     NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
@@ -370,16 +390,11 @@ struct MainTabView: View {
                         .onAppear { assistantVisible = true }
                         .onDisappear { assistantVisible = false }
                 }
-                Tab("我的", systemImage: "person.crop.circle", value: JizhangTab.my) {
-                    NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
-                }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             TabView(selection: $selectedTab) {
-                NavigationStack {
-                    HomeView(api: api, onRecord: triggerRecording, onSelectTab: { selectedTab = $0 })
-                }
+                homeStack
                     .tabItem { Label("首页", systemImage: "house") }
                     .tag(JizhangTab.home)
                 NavigationStack { BillsView(api: api, onRecord: triggerRecording) }
@@ -393,9 +408,6 @@ struct MainTabView: View {
                     .onDisappear { assistantVisible = false }
                     .tabItem { Label("AI 助手", systemImage: "sparkles") }
                     .tag(JizhangTab.assistant)
-                NavigationStack { MyView(api: api, user: user, onLogout: onLogout) }
-                    .tabItem { Label("我的", systemImage: "person.crop.circle") }
-                    .tag(JizhangTab.my)
             }
         }
     }

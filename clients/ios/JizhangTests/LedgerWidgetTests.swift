@@ -52,6 +52,57 @@ final class LedgerWidgetTests: XCTestCase {
 
     // MARK: - Shared container
 
+    func testOriginalGroupTakesPriorityEvenAfterResigning() throws {
+        let directory = FileManager.default.temporaryDirectory
+        var attempts: [String] = []
+        let group = try XCTUnwrap(LedgerWidgetSnapshotStore.resolveGroup(
+            bundleIdentifier: "com.yansuu1.jizhang.ios.ABCDE12345.widgets"
+        ) { identifier in
+            attempts.append(identifier)
+            return directory
+        })
+        XCTAssertEqual(group.identifier, "group.com.yansuu1.jizhang.ios")
+        XCTAssertEqual(group.directory, directory)
+        XCTAssertEqual(attempts, [group.identifier])
+    }
+
+    func testResignedAppAndWidgetUseTheSameAuthorizedTeamGroup() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let appID = "com.yansuu1.jizhang.ios.ABCDE12345"
+        let groupID = "group." + appID
+        let lookup: (String) -> URL? = { $0 == groupID ? directory : nil }
+        let app = try XCTUnwrap(LedgerWidgetSnapshotStore.resolveGroup(
+            bundleIdentifier: appID, containerURL: lookup))
+        let widget = try XCTUnwrap(LedgerWidgetSnapshotStore.resolveGroup(
+            bundleIdentifier: appID + ".widgets", containerURL: lookup))
+        XCTAssertEqual(app.identifier, groupID)
+        XCTAssertEqual(widget.identifier, app.identifier)
+        let writer = LedgerWidgetSnapshotStore(directory: app.directory)
+        let reader = LedgerWidgetSnapshotStore(directory: widget.directory)
+        XCTAssertTrue(writer.save(.previewSample))
+        XCTAssertEqual(reader.load(), .previewSample)
+        writer.clear()
+        XCTAssertNil(reader.load())
+    }
+
+    func testNoGroupIsInferredFromAnUnrelatedOrUnauthorizedBundleID() {
+        let base = LedgerWidgetSnapshotStore.appGroupIdentifier
+        let ids: [String?] = [nil, "com.yansuu1.jizhang.ios", "com.yansuu1.jizhang.ios.widgets",
+                              "com.other.ledger.ABCDE12345", "com.yansuu1.jizhang.ios.bad-suffix",
+                              "com.yansuu1.jizhang.ios.ABCDE12345.other"]
+        for id in ids {
+            XCTAssertNil(LedgerWidgetSnapshotStore.resolveGroup(bundleIdentifier: id) { identifier in
+                XCTAssertEqual(identifier, base)
+                return nil
+            })
+        }
+        XCTAssertNil(LedgerWidgetSnapshotStore.resolveGroup(
+            bundleIdentifier: "com.yansuu1.jizhang.ios.ABCDE12345.widgets"
+        ) { _ in nil })
+    }
+
     func testStoreRoundTripsInsideAnInjectedContainer() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -281,7 +332,14 @@ final class LedgerWidgetTests: XCTestCase {
     func testWidgetLinksOpenTheirOwnTab() throws {
         XCTAssertEqual(JizhangDeepLink.parse(LedgerWidgetLink.balance)?.tab, JizhangTab.home)
         XCTAssertEqual(JizhangDeepLink.parse(LedgerWidgetLink.purposes)?.tab, JizhangTab.plan)
-        XCTAssertEqual(JizhangDeepLink.parse(try XCTUnwrap(URL(string: "jizhang://my")))?.tab, JizhangTab.my)
+        XCTAssertEqual(JizhangTab.allCases, [.home, .bills, .plan, .assistant])
+        for address in ["jizhang://my", "jizhang:///my"] {
+            let link = try XCTUnwrap(JizhangDeepLink.parse(try XCTUnwrap(URL(string: address))))
+            XCTAssertEqual(link.tab, .home)
+            XCTAssertEqual(link.homePath, [.profile])
+        }
+        XCTAssertEqual(JizhangDeepLink.parse(LedgerWidgetLink.balance)?.homePath, [])
+        XCTAssertNil(JizhangDeepLink.parse(try XCTUnwrap(URL(string: "jizhang://my/settings"))))
         XCTAssertEqual(JizhangDeepLink.parse(try XCTUnwrap(URL(string: "jizhang:///plan")))?.tab, JizhangTab.plan)
         XCTAssertNil(JizhangDeepLink.parse(try XCTUnwrap(URL(string: "jizhang://plan/extra"))))
         XCTAssertNil(JizhangDeepLink.parse(try XCTUnwrap(URL(string: "https://plan"))))

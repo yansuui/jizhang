@@ -137,8 +137,32 @@ struct LedgerWidgetSnapshotStore {
         self.directory = directory
     }
 
-    static let shared = LedgerWidgetSnapshotStore(
-        directory: FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: LedgerWidgetSnapshotStore.appGroupIdentifier))
+    static let sharedGroup = resolveGroup(bundleIdentifier: Bundle.main.bundleIdentifier) { identifier in
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
+    }
+    static let shared = LedgerWidgetSnapshotStore(directory: sharedGroup?.directory)
+
+    /// Some signers append the team ID to both the parent bundle ID and the requested group.
+    /// Only use this app's group, and only if iOS grants the current process its container.
+    static func resolveGroup(
+        bundleIdentifier: String?, containerURL: (String) -> URL?
+    ) -> (identifier: String, directory: URL)? {
+        if let directory = containerURL(appGroupIdentifier) {
+            return (appGroupIdentifier, directory)
+        }
+        guard let bundleIdentifier else { return nil }
+        let widgetSuffix = ".widgets"
+        let parentID = bundleIdentifier.hasSuffix(widgetSuffix)
+            ? String(bundleIdentifier.dropLast(widgetSuffix.count)) : bundleIdentifier
+        let candidate = "group." + parentID
+        let prefix = appGroupIdentifier + "."
+        guard candidate.hasPrefix(prefix) else { return nil }
+        let teamID = candidate.dropFirst(prefix.count)
+        guard teamID.count == 10,
+              teamID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
+              let directory = containerURL(candidate) else { return nil }
+        return (candidate, directory)
+    }
 
     var isAvailable: Bool {
         directory != nil

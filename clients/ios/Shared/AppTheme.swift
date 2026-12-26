@@ -544,10 +544,8 @@ enum AppTheme {
     }
 
     static func defaultSharedDefaults() -> UserDefaults? {
-        guard FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: LedgerWidgetSnapshotStore.appGroupIdentifier
-        ) != nil else { return nil }
-        return UserDefaults(suiteName: LedgerWidgetSnapshotStore.appGroupIdentifier)
+        guard let group = LedgerWidgetSnapshotStore.sharedGroup else { return nil }
+        return UserDefaults(suiteName: group.identifier)
     }
 
     static func sharedWidgetPreset(defaults: UserDefaults? = AppTheme.defaultSharedDefaults()) -> AppThemePreset {

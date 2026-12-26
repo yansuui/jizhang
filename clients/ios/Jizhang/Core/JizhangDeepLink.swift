@@ -2,8 +2,12 @@ import Foundation
 
 /// The tab the shell shows. It is file-scoped so the app can route a widget link into an existing
 /// tab instead of rebuilding the whole shell for one deep link.
-enum JizhangTab: Hashable {
-    case home, bills, plan, assistant, my
+enum JizhangTab: Hashable, CaseIterable {
+    case home, bills, plan, assistant
+}
+
+enum HomeDestination: Hashable {
+    case profile
 }
 
 /// Parses `jizhang://<tab>`. An unknown scheme, host or path returns nil, so a malformed URL can
@@ -12,6 +16,7 @@ struct JizhangDeepLink: Equatable {
     static let scheme = "jizhang"
 
     let tab: JizhangTab
+    var homePath: [HomeDestination] = []
 
     static func parse(_ url: URL) -> JizhangDeepLink? {
         guard url.scheme?.lowercased() == scheme else { return nil }
@@ -30,7 +35,7 @@ struct JizhangDeepLink: Equatable {
         case "bills": return JizhangDeepLink(tab: .bills)
         case "plan": return JizhangDeepLink(tab: .plan)
         case "assistant": return JizhangDeepLink(tab: .assistant)
-        case "my": return JizhangDeepLink(tab: .my)
+        case "my": return JizhangDeepLink(tab: .home, homePath: [.profile])
         default: return nil
         }
     }

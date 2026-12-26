@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][long]$RunId,
     [string]$Repository = 'yansuui/jizhang',
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../build/downloads')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../build/downloads'),
+    [switch]$Widgets
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,14 +19,17 @@ $destination = (Resolve-Path -LiteralPath $destination).Path
 & gh run download $RunId --repo $Repository --name "Jizhang-ios-$($run.number)" --dir $destination
 if ($LASTEXITCODE -ne 0) { throw 'GitHub artifact download failed.' }
 
-$ipa = Join-Path $destination 'Jizhang-unsigned.ipa'
-$checksumFile = Join-Path $destination 'SHA256SUMS.txt'
+$ipaDirectory = if ($Widgets) { Join-Path $destination 'widgets' } else { $destination }
+$ipaName = if ($Widgets) { 'Jizhang-widgets.ipa' } else { 'Jizhang-unsigned.ipa' }
+$ipa = Join-Path $ipaDirectory $ipaName
+$checksumFile = Join-Path $ipaDirectory 'SHA256SUMS.txt'
 $metadataFile = Join-Path $destination 'build-metadata.json'
 if (-not (Test-Path -LiteralPath $ipa) -or -not (Test-Path -LiteralPath $checksumFile)) {
-    throw 'The artifact does not contain the IPA and checksum.'
+    throw "The artifact is missing $ipaName or its checksum."
 }
 $checksum = (Get-Content -LiteralPath $checksumFile -Raw).Trim()
-if ($checksum -notmatch '^([0-9a-fA-F]{64})\s+\*?Jizhang-unsigned\.ipa$') {
+$pattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($ipaName) + '$'
+if ($checksum -notmatch $pattern) {
     throw 'Unexpected checksum manifest.'
 }
 $expected = $Matches[1]
@@ -39,5 +43,9 @@ if ($metadata.commit -ne $run.headSha) { throw 'Artifact commit does not match t
     SHA256 = $actual.ToLowerInvariant()
     Commit = $run.headSha
     BuildURL = $run.url
-    Signing = 'Unsigned; use local Sideloadly to sign and install.'
+    Signing = if ($Widgets) {
+        'Re-sign both the app and widget with the same App Group before installing.'
+    } else {
+        'Unsigned; use local Sideloadly to sign and install.'
+    }
 }
