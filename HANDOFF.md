@@ -4,7 +4,9 @@
 
 # 2. 已完成改动清单
 
-截至 2026-12-26 UTC，仓库 HEAD 为 `0dac4ae`。旧交接中的共享设计、应用壳、计划、识账、我的和导入等改动已进入基线。其后修正了实时活动灵动岛边距和批量草案标签组件。第 62 次原生构建已验证该提交。下面列出**仍在工作区**的续修，包含本次接手时已有的 7 个批量草案相关文件的修改。未提交、推送或部署。路径以 `clients/ios/` 为根。
+截至 2026-12-26 UTC，当前基线为 `f9e8d05`（GitHub Actions 第 63 次构建）。本轮只改了 `clients/ios/JizhangTests/LedgerEditorAuditTests.swift` 的 `testRefundSummaryWrapsBesideUnlinkAtCompactWidth` 以及仓库根目录的 `PROJECT.md` 和 `HANDOFF.md`。两处 `CGSize` 高度均显式指定为 `CGFloat.greatestFiniteMagnitude`，保留 190pt、500pt 测量宽度、布局断言和截图。没有修改应用或服务端逻辑，未提交、推送或部署。
+
+以下为已进入 `f9e8d05` 的上轮续修，路径以 `clients/ios/` 为根。第 62 次成功构建早于这些改动，第 63 次在测试目标编译时中止。
 
 - `Jizhang/Features/Assistant/AssistantView.swift`、`AssistantActions.swift`、`AssistantWorkspaceModels.swift`、`AssistantStore.swift` 接通批量预览、调整、确认、取消和完成后的历史明细。`canRevise` 拦截损坏的批量预览，保留原操作冻结重试。`AssistantBatchDraft.swift` 的 `previewRows`、`requiresCompletion`、`init(arguments:preview:)` 核对普通收支、逐行字段、条数、金额上限和重复标记。`AssistantBatchPreview.swift`、`AssistantBatchRevisionView.swift` 处理不完整预览、重复提示和加载指示色。
 - `Jizhang/Features/Bills/LedgerEditorSharedComponents.swift` 新增 `LedgerRefundSourceSummary`，窄屏下将已关联原单日期、原额、已退金额分行显示，调整大字号标题和快捷原单金额。`LedgerRefundSourcePicker.swift` 的原额、已退和剩余金额允许千分位换行。
@@ -13,7 +15,12 @@
 
 # 3. 已运行验证与真实结果
 
-- GitHub Actions 运行 `51884389511`（第 62 次，提交 `0dac4ae1b5a35fe78756d77d56c231537a5911bb`）已成功。经公共构建镜像下载，并与 GitHub API 发布的两个构建包 SHA-256 校验一致。Xcode 26.6 / iPhone Air，原生日志为 `Executed 513 tests, with 0 failures (0 unexpected)`，含全部六组审计测试，Release `** BUILD SUCCEEDED **`。独立核对 IPA 校验和、App 与 Widget 的 arm64 文件头、版本 62 和最低 iOS 17.0。该结果**不含工作区续修**。
+- 第 63 次运行 `51890332085`（`f9e8d053d7130df6f7fef023b27033e7b6939e48`，Xcode 26.6）失败。下载 `ios-diagnostics-63` 并核验其 SHA-256 与 GitHub API 一致。`logs/tests.log` 仅有两处编译错误，位于 `LedgerEditorAuditTests.swift:562:72` 和 `:563:70`，均为 `error: ambiguous use of 'greatestFiniteMagnitude'`。编译器给出 CGFloat 与 Double 两个候选，随后 `Testing cancelled because the build failed.`。该轮没有 XCTest 执行结果或 IPA。
+- 在 Linux 用 `swiftc -swift-version 5` 编译从测试中提取的两条 CGSize 表达式，修改前两处均复现原错误，修改后编译、运行及宽高断言通过。临时复现脚本为 `/tmp/ios-check-failure/probe.sh`。再次运行 `bash /tmp/jizhang-batch-swift/review/static.sh`，149 份 Swift 源码 Debug/Release 语法、5 项色板、工程引用及生成哈希、scheme、6 个 plist 和脚本检查通过。当前环境无 Xcode，尚未用原生 XCTest 复验本次修复。
+
+### 前轮验证记录
+
+- GitHub Actions 运行 `51884389511`（第 62 次，提交 `0dac4ae1b5a35fe78756d77d56c231537a5911bb`）已成功。经公共构建镜像下载，并与 GitHub API 发布的两个构建包 SHA-256 校验一致。Xcode 26.6 / iPhone Air，原生日志为 `Executed 513 tests, with 0 failures (0 unexpected)`，含全部六组审计测试，Release `** BUILD SUCCEEDED **`。独立核对 IPA 校验和、App 与 Widget 的 arm64 文件头、版本 62 和最低 iOS 17.0。该结果**不含 f9e8d05 的续修及本轮编译修复**。
 - 本机 `clients/ios/build/downloads/51884389511/` 保留了已核验的未签名 IPA、校验文件、元数据、日志和按名称整理的 29 张原生截图。该目录被 Git 忽略，换机器可能不存在。核对第 60 和第 62 次构建的四张目标附件，借助本地 OCR 和像素检查发现测试标识挤到标题处，另在 `bill-refund-editor-compact-synthetic-fixture` 发现日期、原额、已退数字被截断。首屏截图无法证明底部控件可达。
 - 当前 Linux 上执行 `bash clients/ios/scripts/ci-build.sh`，色板和工程生成成功后 Linux plutil 提示 `No files specified.`，另用 `plutil -lint --` 校验全部 6 个文件通过。`xcodebuild -version` 返回 `xcodebuild: command not found`。未在本地运行 SwiftUI 类型检查、模拟器或签名安装。没有触发远端 CI。
 - 临时目录 `/tmp/jizhang-batch-swift/review` 中 `bash static.sh` 通过，包含 149 份 Swift 源码的 Swift 5 模式 Debug/Release 语法检查、5 项色板、工程再生成哈希、源文件引用、scheme、plist 和脚本语法检查。`bash stress.sh` 使用 Swift 6.0.3 临时 SwiftPM 包，UTC、Asia/Shanghai、America/Los_Angeles 各 10 轮，每轮 49 项零失败。该包替换了 Apple 专用依赖，仅覆盖选取的模型及状态机。新增异常预览用例修复前有 8 个断言失败，修复后全通过。严格并发补查仍有旧的 OCR 引擎和进度回调的 Swift 6 告警，项目仍为 Swift 5。
@@ -21,7 +28,7 @@
 
 # 4. 未完成事项与下一步第一条指令
 
-1. 在能访问**当前工作区改动**的 macOS / Xcode 26 环境，从仓库根目录执行 `bash clients/ios/scripts/ci-build.sh`。核对完整 XCTest、SwiftUI 类型检查、arm64 构建及 IPA，不能用第 62 次构建替代。没有新的原生环境或新的构建结果时，无须重复下载第 62 次构建。
+1. 用包含两处 `CGFloat.greatestFiniteMagnitude` 修复的源码，在 macOS / Xcode 26 从仓库根目录执行 `bash clients/ios/scripts/ci-build.sh`，或核对用户推送修复后产生的新构建。先确认 `JizhangTests` 编译和 `testRefundSummaryWrapsBesideUnlinkAtCompactWidth` 通过，再核对完整 XCTest、App 与 Widget 的 arm64 构建及 IPA。重跑原提交 `f9e8d05` 不会包含修复。
 2. 按 `clients/ios/build/artifacts/previews/manifest.json` 的 `suggestedHumanReadableName` 对应到 `exportedFileName`。核对 `bill-import-review-375-accessibility-dark`、`bill-import-review-landscape`、`assistant-revise-expense-375-large-dark`、`assistant-batch-review-375-large-dark`、`batch-reopen-375-large-dark` 及各自的 `-bottom` 图。核对标题、按钮、滚动位置及草案初选，再看 `refund-linked-source-375-accessibility-dark` 和 `bill-refund-editor-compact-synthetic-fixture` 的金额是否完整。
 3. 按原生结果修正问题，更新 PROJECT.md，验收后可清理交接。未经用户指示不要自行提交、推送或部署。
 

@@ -559,8 +559,8 @@ final class LedgerEditorAuditTests: XCTestCase {
         let original = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
         let summary = LedgerRefundSourceSummary(transaction: original, refundTint: .primary)
         let host = UIHostingController(rootView: summary.environment(\.dynamicTypeSize, .large))
-        let narrow = host.sizeThatFits(in: CGSize(width: 190, height: .greatestFiniteMagnitude))
-        let wide = host.sizeThatFits(in: CGSize(width: 500, height: .greatestFiniteMagnitude))
+        let narrow = host.sizeThatFits(in: CGSize(width: 190, height: CGFloat.greatestFiniteMagnitude))
+        let wide = host.sizeThatFits(in: CGSize(width: 500, height: CGFloat.greatestFiniteMagnitude))
         XCTAssertLessThanOrEqual(narrow.width, 190.5)
         XCTAssertGreaterThan(narrow.height, wide.height * 2, "Date, original and refunded amounts need separate lines")
 
