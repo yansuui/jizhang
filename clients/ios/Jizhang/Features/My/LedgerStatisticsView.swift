@@ -181,14 +181,7 @@ private struct StatisticsReadKey: Equatable {
             } else {
                 SegmentedRatioBar(segments: segments, barHeight: 10, showLegend: false)
                 ForEach(rows, id: \.element.id) { index, item in
-                    NavigationLink {
-                        BillsView(api: api, initialQuery: report.billQuery(categoryID: item.id, kind: direction))
-                    } label: {
-                        categoryRow(item, index: index, palette: palette)
-                    }
-                    .buttonStyle(SpringCardButtonStyle(scale: 0.985))
-                    .accessibilityLabel(item.categoryName + "，" + LedgerFormat.money(item.amountCents) + "，"
-                                        + item.ratio.formatted(.percent.precision(.fractionLength(1))) + "，查看" + direction.title + "明细")
+                    categoryLink(item, index: index, report: report, palette: palette)
                 }
                 if items.count > 5 {
                     Button(allCategories ? "收起分类" : "查看全部 \(items.count) 个分类") { allCategories.toggle() }
@@ -196,6 +189,21 @@ private struct StatisticsReadKey: Equatable {
                 }
             }
         }
+    }
+
+    private func categoryLink(_ item: LedgerStatisticsReport.Category, index: Int,
+                              report: LedgerStatisticsReport, palette: AppThemePalette) -> some View {
+        let query = report.billQuery(categoryID: item.id, kind: direction)
+        let amount = LedgerFormat.money(item.amountCents)
+        let percent = item.ratio.formatted(.percent.precision(.fractionLength(1)))
+        let label = "\(item.categoryName)，\(amount)，\(percent)，查看\(direction.title)明细"
+        return NavigationLink {
+            BillsView(api: api, initialQuery: query)
+        } label: {
+            categoryRow(item, index: index, palette: palette)
+        }
+        .buttonStyle(SpringCardButtonStyle(scale: 0.985))
+        .accessibilityLabel(label)
     }
 
     private func categoryRow(_ item: LedgerStatisticsReport.Category, index: Int, palette: AppThemePalette) -> some View {
