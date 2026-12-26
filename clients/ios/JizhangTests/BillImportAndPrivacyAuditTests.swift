@@ -123,11 +123,11 @@ final class BillImportAndPrivacyAuditTests: XCTestCase {
         store.setImages([Data([1]), Data([2])])
         await store.startRecognition()
         XCTAssertEqual(store.stage, .review)
-        try await captureJizhangPreview("bill-import-review-375-accessibility-dark", appearance: .dark) {
+        try await captureJizhangPreview("bill-import-review-375-accessibility-dark", appearance: .dark, captureBottom: true) {
             BillImageImportView(api: api, previewStore: store)
                 .environment(\.dynamicTypeSize, .accessibility2)
         }
-        try await captureJizhangPreview("bill-import-review-landscape", size: CGSize(width: 667, height: 375)) {
+        try await captureJizhangPreview("bill-import-review-landscape", size: CGSize(width: 667, height: 375), captureBottom: true) {
             BillImageImportView(api: api, previewStore: store)
         }
         XCTAssertEqual(store.selectedCandidates.map(\.id), ["candidate-0"])

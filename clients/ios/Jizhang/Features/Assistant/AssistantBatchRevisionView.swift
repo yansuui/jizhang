@@ -75,7 +75,7 @@ struct AssistantBatchRevisionView: View {
                         if await assistant.reviseDraft(card, in: conversationID, arguments: arguments) { dismiss() }
                     }
                 } label: {
-                    if busy { ProgressView("正在核对…") }
+                    if busy { ProgressView("正在核对…").tint(palette.busyIndicatorTint) }
                     else { Text(retained == nil ? "生成所选账单的新预览" : "核对并重试原调整") }
                 }
                 .buttonStyle(.jizhangProminent)
@@ -103,17 +103,11 @@ struct AssistantBatchRevisionView: View {
                 let response: JSONValue = try await assistant.api.request(path)
                 let action = response["action"]
                 guard action["id"].stringValue == actionID, action["conversationId"].stringValue == conversationID,
-                      action["toolName"].stringValue == "transaction.batch-create", action["status"].stringValue == "pending" else {
+                      AssistantBatchDraft.isBatch(action), action["status"].stringValue == "pending" else {
                     throw AssistantProtocolError.invalidSnapshot
                 }
-                var initial = try AssistantBatchDraft(arguments: action["arguments"])
-                guard let rows = card["preview"]["rows"].arrayValue, rows.count == initial.rows.count,
-                      card["affected"]["count"].intValue == Int64(rows.count) else { throw AssistantProtocolError.invalidSnapshot }
-                for index in rows.indices {
-                    initial.rows[index].duplicateHint = AssistantBatchPreview.duplicateHint(rows[index])
-                }
                 guard !Task.isCancelled else { return }
-                draft = initial
+                draft = try AssistantBatchDraft(arguments: action["arguments"], preview: card)
             }
             async let accounts: LedgerPage<LedgerAccount> = assistant.api.request("/accounts")
             async let categories: LedgerPage<LedgerCategory> = assistant.api.request("/categories")

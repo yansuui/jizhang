@@ -336,8 +336,9 @@ final class BillImageImportStore: ObservableObject {
             if generation == ticket, isSessionCurrent(), case .parsing = stage { stage = .idle }
         }
         do {
-            async let metaTask = loadMetadata()
-            async let parseTask = parser.parse(images: payloads, timeZone: tz)
+            // Access both dependencies on their owning actor while the two requests run concurrently.
+            async let metaTask = { @MainActor in try await self.loadMetadata() }()
+            async let parseTask = { @MainActor in try await self.parser.parse(images: payloads, timeZone: tz) }()
             let (loadedMeta, response) = try await (metaTask, parseTask)
             guard generation == ticket, isSessionCurrent(), !Task.isCancelled else { return }
             let parsedIndices = Set(payloads.map(\.index))

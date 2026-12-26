@@ -3,6 +3,54 @@ import Foundation
 /// Only selected ordinary transactions participate in the next preview. The server
 /// recalculates duplicates and totals after each revision, including account changes.
 struct AssistantBatchDraft {
+    static let toolName = "transaction.batch-create"
+    private static let sizeRange = 1...100
+    private static let itemFields = ["type", "amountCents", "categoryId", "accountId", "date", "note", "tags", "fundPurpose"]
+
+    static func isBatch(_ card: JSONValue) -> Bool {
+        card["toolName"].stringValue == toolName
+    }
+
+    private static func isOrdinaryRow(_ row: JSONValue) -> Bool {
+        row.objectValue != nil && row["isRefund"] == .null && row["refundLinkedTxIds"] == .null
+    }
+
+    /// A partial preview cannot be used to approve a larger write.
+    static func previewRows(in card: JSONValue) -> [JSONValue]? {
+        guard isBatch(card), let rows = card["preview"]["rows"].arrayValue, sizeRange.contains(rows.count),
+              card["affected"]["count"].intValue == Int64(rows.count) else { return nil }
+        for row in rows {
+            guard isOrdinaryRow(row), let inBatch = row["duplicateInBatch"].boolValue,
+                  let inLedger = row["duplicateInLedger"].boolValue,
+                  row["possibleDuplicate"].boolValue == (inBatch || inLedger) else { return nil }
+        }
+        return rows
+    }
+
+    static func requiresCompletion(_ card: JSONValue) -> Bool {
+        guard let rows = previewRows(in: card), card["preview"]["missing"].arrayValue?.isEmpty == true,
+              let expense = card["values"]["expenseCents"].intValue, let income = card["values"]["incomeCents"].intValue,
+              (0...LedgerDaySummaryPage.maximumCents).contains(expense),
+              (0...LedgerDaySummaryPage.maximumCents).contains(income) else { return true }
+        return rows.contains { row in
+            let type = row["type"].intValue
+            return row["missing"].arrayValue?.isEmpty != true || (type != 0 && type != 1) ||
+                !(1...LedgerDaySummaryPage.maximumCents).contains(row["amountCents"].intValue ?? 0) ||
+                (row["date"].intValue ?? 0) <= 0 ||
+                ["accountId", "categoryId", "accountName", "categoryName"].contains {
+                    row[$0].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+                }
+        }
+    }
+
+    static func duplicateHint(_ row: JSONValue) -> String? {
+        guard row["possibleDuplicate"].boolValue == true else { return nil }
+        let inLedger = row["duplicateInLedger"].boolValue == true
+        let inBatch = row["duplicateInBatch"].boolValue == true
+        if inLedger && inBatch { return "与本组及账本中的记录疑似重复" }
+        return inLedger ? "与账本中的记录疑似重复" : "本组内疑似重复"
+    }
+
     struct Item: Identifiable {
         let id: Int
         let original: JSONValue
@@ -63,8 +111,7 @@ struct AssistantBatchDraft {
 
         var changedFields: [String] {
             let current = value
-            return ["type", "amountCents", "categoryId", "accountId", "date", "note", "tags", "fundPurpose"]
-                .filter { current[$0] != original[$0] }
+            return AssistantBatchDraft.itemFields.filter { current[$0] != original[$0] }
         }
     }
 
@@ -73,12 +120,24 @@ struct AssistantBatchDraft {
 
     init() {}
 
-    init(arguments: JSONValue) throws {
-        guard let values = arguments["items"].arrayValue, (1...100).contains(values.count),
-              values.allSatisfy({ $0.objectValue != nil && $0["isRefund"] == .null && $0["refundLinkedTxIds"] == .null }) else {
+    init(arguments: JSONValue, preview: JSONValue? = nil) throws {
+        guard let values = arguments["items"].arrayValue, Self.sizeRange.contains(values.count),
+              values.allSatisfy(Self.isOrdinaryRow) else {
             throw AssistantProtocolError.invalidSnapshot
         }
         rows = values.enumerated().map { Item(id: $0.offset, source: $0.element) }
+        // Duplicate hints belong to the exact row shown, even if two rows have the same amount.
+        if let preview {
+            guard let shown = Self.previewRows(in: preview), shown.count == values.count else {
+                throw AssistantProtocolError.invalidSnapshot
+            }
+            for index in values.indices {
+                guard Self.itemFields.allSatisfy({ values[index][$0] == shown[index][$0] }) else {
+                    throw AssistantProtocolError.invalidSnapshot
+                }
+                rows[index].duplicateHint = Self.duplicateHint(shown[index])
+            }
+        }
     }
 
     mutating func setAccount(_ account: String) {

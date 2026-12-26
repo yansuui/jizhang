@@ -510,7 +510,13 @@ private struct AssistantChatView: View {
             NavigationStack { AssistantActionReviewView(store: store, conversationID: conversation.id, review: review) }
         }
         .sheet(item: $draftRevision) { review in
-            NavigationStack { AssistantDraftRevisionView(assistant: store, conversationID: conversation.id, card: review.card) }
+            NavigationStack {
+                if AssistantBatchDraft.isBatch(review.card) {
+                    AssistantBatchRevisionView(assistant: store, conversationID: conversation.id, card: review.card)
+                } else {
+                    AssistantDraftRevisionView(assistant: store, conversationID: conversation.id, card: review.card)
+                }
+            }
         }
         .sheet(isPresented: $showingCapabilities) {
             NavigationStack { AssistantCapabilityView(assistant: store) { item in
@@ -1005,6 +1011,7 @@ private struct AssistantMessageBubble: View {
     private func actionCard(_ card: JSONValue) -> some View {
         let palette = preset.palette(for: colorScheme)
         let pending = card["status"].stringValue == "pending"
+        let batch = AssistantBatchDraft.isBatch(card)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(pending ? "待确认草案" : statusName(card["status"].stringValue), systemImage: pending ? "doc.text" : "checkmark.circle")
@@ -1012,9 +1019,17 @@ private struct AssistantMessageBubble: View {
                 Spacer(minLength: 0)
             }
             Text(card["summary"].stringValue ?? "账本操作记录").font(.headline).textSelection(.enabled)
-            if let count = card["affected"]["count"].intValue { Text("涉及 \(count) 项").font(.caption).foregroundStyle(.secondary) }
-            if let cents = card["values"]["amountCents"].intValue {
-                AssistantMoneyText(text: LedgerFormat.money(cents), font: .title3.weight(.semibold))
+            if batch {
+                if pending {
+                    AssistantBatchPreview(card: card, compact: true)
+                } else {
+                    DisclosureGroup("查看批量账单明细") { AssistantBatchPreview(card: card) }
+                }
+            } else {
+                if let count = card["affected"]["count"].intValue { Text("涉及 \(count) 项").font(.caption).foregroundStyle(.secondary) }
+                if let cents = card["values"]["amountCents"].intValue {
+                    AssistantMoneyText(text: LedgerFormat.money(cents), font: .title3.weight(.semibold))
+                }
             }
             ForEach(Array((card["warnings"].arrayValue ?? []).compactMap(\.stringValue).enumerated()), id: \.offset) { _, warning in
                 Label(warning, systemImage: "info.circle").font(.caption).foregroundStyle(palette.warningTint)
@@ -1024,9 +1039,12 @@ private struct AssistantMessageBubble: View {
                 let key = "revise:" + (card["actionId"].stringValue ?? "")
                 let frozen = assistant.workspacePendingBodies[key] != nil
                 let uncertain = assistant.thread(message.conversationId).uncertainActionID == card["actionId"].stringValue
-                Text(uncertain ? "操作结果待核对，请刷新或重试原操作。" : frozen ? "调整结果待核对，请刷新或重试原调整。" :
-                    incomplete ? "请先调整草案，补齐图片中缺失的信息。" : "尚未修改账本，请核对后确认。")
-                    .font(.caption).foregroundStyle(.secondary)
+                let guidance = batch ? "请调整草案，补齐缺失信息或取消勾选相应账单。" : "请先调整草案，补齐图片中缺失的信息。"
+                if frozen || uncertain || !batch || AssistantBatchDraft.previewRows(in: card) != nil {
+                    Text(uncertain ? "操作结果待核对，请刷新或重试原操作。" : frozen ? "调整结果待核对，请刷新或重试原调整。" :
+                        incomplete ? guidance : "尚未修改账本，请核对后确认。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 VStack(alignment: .leading, spacing: 10) {
                     if !incomplete && !frozen {
                         Button("查看并确认") { onReview(card) }.buttonStyle(.jizhangProminentCompact).disabled(!mayConfirm)

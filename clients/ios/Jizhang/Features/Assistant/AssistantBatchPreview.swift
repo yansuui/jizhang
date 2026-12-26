@@ -6,22 +6,20 @@ struct AssistantBatchPreview: View {
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
-    private var rows: [JSONValue] { card["preview"]["rows"].arrayValue ?? [] }
-
     static func hasDuplicates(_ card: JSONValue) -> Bool {
-        card["toolName"].stringValue == "transaction.batch-create" &&
-            card["preview"]["rows"].arrayValue?.contains { $0["possibleDuplicate"].boolValue == true } == true
-    }
-
-    static func duplicateHint(_ row: JSONValue) -> String? {
-        guard row["possibleDuplicate"].boolValue == true else { return nil }
-        let inLedger = row["duplicateInLedger"].boolValue == true
-        let inBatch = row["duplicateInBatch"].boolValue == true
-        if inLedger && inBatch { return "与本组及账本中的记录疑似重复" }
-        return inLedger ? "与账本中的记录疑似重复" : "本组内疑似重复"
+        AssistantBatchDraft.previewRows(in: card)?.contains { $0["possibleDuplicate"].boolValue == true } == true
     }
 
     var body: some View {
+        if let rows = AssistantBatchDraft.previewRows(in: card) {
+            details(rows)
+        } else {
+            Label("批量预览不完整，请刷新对话后重新核对。", systemImage: "exclamationmark.triangle")
+                .font(.subheadline).foregroundStyle(palette.warningTint)
+        }
+    }
+
+    private func details(_ rows: [JSONValue]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let expense = card["values"]["expenseCents"].intValue, let income = card["values"]["incomeCents"].intValue {
                 if expense > 0 { AssistantMoneyText(text: "支出 " + LedgerFormat.money(expense), font: .headline, color: palette.expenseTint) }
@@ -64,7 +62,7 @@ struct AssistantBatchPreview: View {
                 Text("请补充" + missing.map(AssistantPreviewFormat.label).joined(separator: "、"))
                     .font(.caption).foregroundStyle(palette.warningTint)
             }
-            if let hint = Self.duplicateHint(row) {
+            if let hint = AssistantBatchDraft.duplicateHint(row) {
                 Label(hint, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(palette.warningTint)
             }
         }

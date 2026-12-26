@@ -164,6 +164,53 @@ final class ScreenPreviewTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAssistantBatchReviewAt375PointsWithLargeTextAndDarkAppearance() async throws {
+        let card = try JSONDecoder().decode(JSONValue.self, from: Data(#"""
+            {"version":1,"actionId":"batch","toolName":"transaction.batch-create","writes":true,
+             "fingerprint":"fixture","status":"pending","summary":"共 2 笔普通收支，待核对","affected":{"count":2},
+             "values":{"expenseCents":2800,"incomeCents":125000},
+             "warnings":["同日、同账户、同方向和同金额仅为疑似重复线索。请逐笔核对。"],
+             "preview":{"missing":[],"rows":[
+                {"type":0,"amountCents":2800,"date":1793894400000,"accountId":"cash","accountName":"日常账户",
+                 "categoryId":"food","categoryName":"餐饮","note":"午饭","tags":["出差"],"fundPurpose":"essentials",
+                 "missing":[],"possibleDuplicate":true,"duplicateInLedger":true,"duplicateInBatch":false},
+                {"type":1,"amountCents":125000,"date":1793894400000,"accountId":"bank","accountName":"储蓄卡",
+                 "categoryId":"bonus","categoryName":"奖金","note":"项目奖励","tags":[],"fundPurpose":null,
+                 "missing":[],"possibleDuplicate":false,"duplicateInLedger":false,"duplicateInBatch":false}
+             ]}}
+            """#.utf8))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"), credentialStore: CoreMemoryCredentialStore(),
+                                restoreSession: false, configuration: config)
+        defer { CoreMockURLProtocol.setHandler(nil); api.invalidate() }
+        let message: JSONValue = .object(["id": .string("batch-message"), "conversationId": .string("preview"),
+            "role": .string("assistant"), "kind": .string("tool-card"), "createdAt": .integer(1),
+            "content": .object(["version": .integer(1), "card": card])])
+        CoreMockURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            let items: [JSONValue]
+            switch url.path {
+            case "/api/v1/assistant/conversations/preview/messages": items = [message]
+            case "/api/v1/assistant/conversations/preview/generations": items = []
+            default: throw URLError(.unsupportedURL)
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]))
+            return (response, try JSONEncoder().encode(JSONValue.object(["items": .array(items)])))
+        }
+        let store = AssistantStore(api: api)
+        await store.open("preview")
+        XCTAssertTrue(store.canAct(on: card, in: "preview"))
+        try await captureJizhangPreview("assistant-batch-review-375-large-dark", appearance: .dark, captureBottom: true) {
+            AssistantActionReviewView(store: store, conversationID: "preview", review: AssistantActionReview(card: card))
+                .environment(\.dynamicTypeSize, .xxxLarge)
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
     /// The write receipt answers "how much, and for what" on the card face; the
     /// account, bill date, tags and type stay behind the folded 更多信息 row.
     @MainActor
@@ -325,7 +372,7 @@ final class ScreenPreviewTests: XCTestCase {
         await assistant.open("chat")
         let pending = try XCTUnwrap(assistant.thread("chat").messages.first?.content.card)
         XCTAssertTrue(assistant.canAct(on: pending, in: "chat"))
-        try await captureJizhangPreview("assistant-revise-expense-375-large-dark", ready: ready, appearance: .dark) {
+        try await captureJizhangPreview("assistant-revise-expense-375-large-dark", ready: ready, appearance: .dark, captureBottom: true) {
             AssistantDraftRevisionView(assistant: assistant, conversationID: "chat", card: pending)
                 .environment(\.dynamicTypeSize, .xxxLarge)
         }
@@ -340,6 +387,7 @@ extension XCTestCase {
                                             wrapsInNavigationStack: Bool = true,
                                             size: CGSize = CGSize(width: 375, height: 812),
                                             appearance: UIUserInterfaceStyle = .unspecified,
+                                            captureBottom: Bool = false,
                                             @ViewBuilder content: () -> Content) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first { $0.isKeyWindow }
@@ -348,18 +396,18 @@ extension XCTestCase {
         window.rootViewController = container
         window.overrideUserInterfaceStyle = appearance
         let controller = UIHostingController(rootView:
-            Group {
+            // A sibling reserves its own space. A top inset can paint across the inline title.
+            VStack(spacing: 0) {
+                Text("界面预览 · 测试数据")
+                    .font(.caption2).frame(maxWidth: .infinity)
+                    .padding(4).background(Color.yellow.opacity(0.25))
+                    .fixedSize(horizontal: false, vertical: true)
                 if wrapsInNavigationStack { NavigationStack { content() } }
                 else { content() }
             }
                 .environment(\.horizontalSizeClass, .compact)
                 .environment(\.verticalSizeClass, size.width > size.height ? .compact : .regular)
                 .tint(Color(uiColor: AppThemePreset.lime.dynamicAccentUIColor))
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    Text("界面预览 · 测试数据")
-                        .font(.caption2).frame(maxWidth: .infinity)
-                        .padding(4).background(Color.yellow.opacity(0.25))
-                }
         )
         window.makeKeyAndVisible()
         defer { window.isHidden = true; previousWindow?.makeKeyAndVisible() }
@@ -374,14 +422,42 @@ extension XCTestCase {
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
         XCTAssertEqual(controller.view.bounds.size, size)
-        let renderer = UIGraphicsImageRenderer(bounds: controller.view.bounds)
-        let screenshot = renderer.image { _ in
-            controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+        func attach(_ title: String) {
+            let renderer = UIGraphicsImageRenderer(bounds: controller.view.bounds)
+            let screenshot = renderer.image { _ in
+                controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: screenshot)
+            attachment.name = title
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
-        let attachment = XCTAttachment(image: screenshot)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(name)
+        guard captureBottom else { return }
+
+        func verticalList(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.isScrollEnabled, scroll.bounds.height > 0,
+               scroll.contentSize.height > scroll.bounds.inset(by: scroll.adjustedContentInset).height {
+                return scroll
+            }
+            for child in view.subviews {
+                if let list = verticalList(in: child) { return list }
+            }
+            return nil
+        }
+        let list = try XCTUnwrap(verticalList(in: controller.view), "Expected scrollable content in \(name)")
+        let start = list.contentOffset.y
+        // List replaces offscreen row estimates as the footer comes into view.
+        for _ in 0..<8 {
+            let end = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: end), animated: false)
+            try await Task.sleep(for: .milliseconds(100))
+            controller.view.layoutIfNeeded()
+            if abs(list.bounds.maxY - list.adjustedContentInset.bottom - list.contentSize.height) <= 1 { break }
+        }
+        XCTAssertGreaterThan(list.contentOffset.y, start, name)
+        XCTAssertEqual(list.bounds.maxY - list.adjustedContentInset.bottom, list.contentSize.height, accuracy: 1, name)
+        attach(name + "-bottom")
     }
 }
 

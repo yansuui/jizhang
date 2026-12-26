@@ -122,7 +122,8 @@ enum BillImportPresentation {
     // MARK: - Stage 1: Photo Selection
 
     private var selectionView: some View {
-        ScrollView {
+        let imageCount = store.sourceImages.count
+        return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("上传消费截图")
@@ -135,7 +136,7 @@ enum BillImportPresentation {
                 if let error = store.errorMessage { errorBanner(message: error) }
                 if let photoLoadMessage { errorBanner(message: photoLoadMessage) }
 
-                if !store.imageDataList.isEmpty {
+                if imageCount > 0 {
                     thumbnailGrid
                 }
 
@@ -145,8 +146,8 @@ enum BillImportPresentation {
                     matching: .images
                 ) {
                     HStack(spacing: 10) {
-                        Image(systemName: store.imageDataList.isEmpty ? "photo.on.rectangle.angled" : "plus.rectangle.on.rectangle")
-                        Text(store.imageDataList.isEmpty ? "选择账单截图（最多 10 张）" : "重新选择截图（已选 \(store.imageDataList.count) 张）")
+                        Image(systemName: imageCount == 0 ? "photo.on.rectangle.angled" : "plus.rectangle.on.rectangle")
+                        Text(imageCount == 0 ? "选择账单截图（最多 10 张）" : "重新选择截图（已选 \(imageCount) 张）")
                             .fontWeight(.medium)
                     }
                     .frame(maxWidth: .infinity)
@@ -171,11 +172,11 @@ enum BillImportPresentation {
                     }
                     .buttonStyle(.jizhangProminent)
                     .disabled(loadingPhotos || !store.canReplaceImages)
-                } else if !store.imageDataList.isEmpty {
+                } else if imageCount > 0 {
                     Button {
                         store.launchRecognition()
                     } label: {
-                        Text("开始识别（\(store.imageDataList.count) 张）")
+                        Text("开始识别（\(imageCount) 张）")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                     }

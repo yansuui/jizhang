@@ -57,7 +57,7 @@ struct LedgerWidgetSnapshot: Codable, Equatable {
               updatedAt >= 0,
               !ownerKey.isEmpty,
               ownerKey.utf8.count <= 256,
-              month.map { Self.isMonthLabel($0) } ?? true,
+              month.map(Self.isMonthLabel) ?? true,
               Self.isPlausible(totalBalanceCents),
               Self.isPlausible(totalAssetsCents),
               Self.isPlausible(totalLiabilitiesCents),

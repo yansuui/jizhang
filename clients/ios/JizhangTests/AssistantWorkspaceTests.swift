@@ -152,6 +152,80 @@ final class AssistantWorkspaceTests: XCTestCase {
         XCTAssertFalse(requests.postPaths.contains(where: { $0.hasSuffix("/confirm") || $0.hasSuffix("/generations") }))
     }
 
+    @MainActor func testIncompleteBatchRequiresRevisionAndDuplicateCanOnlyWriteAfterConfirmation() async throws {
+        let item: [String: Any] = ["type": 0, "amountCents": 2800, "date": 1_793_894_400_000, "categoryId": "food",
+            "accountId": "cash", "note": "午饭", "tags": [], "fundPurpose": NSNull()]
+        let arguments = try Self.json(["items": [item]])
+        func message(_ id: String, status: String, missingAccount: Bool) -> [String: Any] {
+            var row = item
+            if missingAccount { row["accountId"] = NSNull() }
+            else { row["accountName"] = "现金" }
+            row["categoryName"] = "餐饮"
+            row["missing"] = missingAccount ? ["accountId"] : []
+            row["possibleDuplicate"] = !missingAccount
+            row["duplicateInLedger"] = !missingAccount
+            row["duplicateInBatch"] = false
+            let card: [String: Any] = ["version": 1, "actionId": id, "toolName": "transaction.batch-create",
+                "status": status, "writes": true, "fingerprint": "guard-" + id, "affected": ["count": 1],
+                "summary": "共 1 笔普通收支，待核对", "values": ["expenseCents": 2800, "incomeCents": 0],
+                "preview": ["rows": [row], "missing": missingAccount ? [1] : []],
+                "warnings": [missingAccount ? "请补齐账户" : "与账本中的记录疑似重复"]]
+            return ["id": "message-" + id, "conversationId": "chat", "role": "assistant", "kind": "tool-card",
+                "createdAt": 1, "content": ["version": 1, "card": card]]
+        }
+        let original = message("old", status: "pending", missingAccount: true)
+        let cancelled = message("old", status: "cancelled", missingAccount: true)
+        let pending = message("new", status: "pending", missingAccount: false)
+        let confirmed = message("new", status: "confirmed", missingAccount: false)
+        let revisePath = "/api/v1/assistant/conversations/chat/workspace/actions/old/revise"
+        let confirmPath = "/api/v1/assistant/actions/new/confirm"
+        let requests = WorkspaceRequestCapture()
+        CoreMockURLProtocol.setHandler { request in
+            requests.record(request)
+            let path = try XCTUnwrap(request.url?.path)
+            if path == revisePath {
+                let body = try Self.json(Self.body(request))
+                XCTAssertNotNil(body["clientRequestId"].stringValue)
+                XCTAssertEqual(body["arguments"], arguments)
+                return try Self.reply(request, ["messages": [cancelled, pending],
+                    "action": ["id": "new", "conversationId": "chat", "status": "pending"]])
+            }
+            if path == confirmPath {
+                XCTAssertTrue(try Self.body(request).isEmpty)
+                return try Self.reply(request, ["action": ["id": "new", "conversationId": "chat", "status": "confirmed"]])
+            }
+            XCTAssertEqual(request.httpMethod, "GET")
+            if path.hasSuffix("/messages") {
+                let history = requests.postPaths.contains(confirmPath) ? [cancelled, confirmed] : [original]
+                return try Self.reply(request, ["items": history])
+            }
+            return try Self.reply(request, ["items": []])
+        }
+        let api = try client(); defer { api.invalidate() }
+        let store = AssistantStore(api: api)
+        await store.open("chat")
+        let old = try XCTUnwrap(store.thread("chat").messages.first?.content.card)
+        XCTAssertFalse(store.canAct(on: old, in: "chat"))
+        XCTAssertTrue(store.canAct(on: old, in: "chat", confirm: false))
+        XCTAssertTrue(store.canRevise(on: old, in: "chat"))
+        await store.performAction(old, in: "chat", confirm: true)
+        XCTAssertTrue(requests.postPaths.isEmpty)
+
+        let revised = await store.reviseDraft(old, in: "chat", arguments: arguments)
+        XCTAssertTrue(revised)
+        XCTAssertFalse(store.canRevise(on: old, in: "chat"))
+        let new = try XCTUnwrap(store.thread("chat").messages.last?.content.card)
+        XCTAssertTrue(AssistantBatchPreview.hasDuplicates(new))
+        XCTAssertTrue(store.canAct(on: new, in: "chat"))
+        XCTAssertEqual(requests.postPaths, [revisePath])
+        XCTAssertEqual(api.ledgerRevision, 0)
+
+        await store.performAction(new, in: "chat", confirm: true)
+        await store.performAction(new, in: "chat", confirm: true)
+        XCTAssertEqual(requests.postPaths, [revisePath, confirmPath])
+        XCTAssertEqual(api.ledgerRevision, 1)
+    }
+
     @MainActor func testOrganizationPreparationUsesTypedSelectionWithoutModelRequest() async throws {
         let requests = WorkspaceRequestCapture()
         CoreMockURLProtocol.setHandler { request in

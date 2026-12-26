@@ -19,6 +19,47 @@ final class AssistantBatchTests: XCTestCase {
                  "fundPurpose": .string("essentials"), "tags": .array([.string("餐饮")])])
     }
 
+    private func preview(count: Int = 1, changes: [String: JSONValue] = [:]) -> JSONValue {
+        var fields = row.objectValue ?? [:]
+        fields["missing"] = .array([])
+        fields["accountName"] = .string("现金")
+        fields["categoryName"] = .string("午餐")
+        fields["possibleDuplicate"] = .bool(false)
+        fields["duplicateInBatch"] = .bool(false)
+        fields["duplicateInLedger"] = .bool(false)
+        fields.merge(changes) { _, new in new }
+        return .object([
+            "toolName": .string(AssistantBatchDraft.toolName), "affected": .object(["count": .integer(Int64(count))]),
+            "values": .object(["expenseCents": .integer(1234), "incomeCents": .integer(0)]),
+            "preview": .object(["rows": .array([.object(fields)]), "missing": .array([])])
+        ])
+    }
+
+    func testIncompleteBatchPreviewCannotApproveUnseenOrInvalidTransactions() {
+        XCTAssertFalse(AssistantDraftEditing.requiresCompletion(preview()))
+        XCTAssertTrue(AssistantDraftEditing.requiresCompletion(preview(count: 2)))
+        for change: [String: JSONValue] in [
+            ["amountCents": .integer(0)], ["amountCents": .integer(9_007_199_254_740_992)],
+            ["date": .integer(0)], ["categoryName": .null], ["accountName": .string("")],
+            ["isRefund": .bool(true)], ["refundLinkedTxIds": .array([.string("original")])],
+            ["possibleDuplicate": .null], ["duplicateInLedger": .bool(true)]
+        ] {
+            XCTAssertTrue(AssistantDraftEditing.requiresCompletion(preview(changes: change)), "\(change)")
+        }
+    }
+
+    func testDuplicateHintsRequireMatchingPreviewAndEditableArguments() throws {
+        let arguments = JSONValue.object(["items": .array([row])])
+        let card = preview(changes: ["possibleDuplicate": .bool(true), "duplicateInLedger": .bool(true)])
+        XCTAssertFalse(AssistantDraftEditing.requiresCompletion(card))
+        let draft = try AssistantBatchDraft(arguments: arguments, preview: card)
+        XCTAssertEqual(draft.rows.first?.duplicateHint, "与账本中的记录疑似重复")
+        XCTAssertEqual(draft.arguments(choices: choices), arguments)
+        XCTAssertThrowsError(try AssistantBatchDraft(arguments: arguments, preview: preview(changes: ["accountId": .string("wechat")])))
+        XCTAssertThrowsError(try AssistantBatchDraft(arguments: arguments, preview: preview(changes: ["amountCents": .integer(500)])))
+        XCTAssertThrowsError(try AssistantBatchDraft(arguments: arguments, preview: preview(count: 2)))
+    }
+
     func testSelectedRowsKeepOrderAndExplicitFieldsWhenChangingAccounts() throws {
         var draft = try AssistantBatchDraft(arguments: .object(["items": .array([row, row, row])]))
         XCTAssertTrue(draft.rows[0].changedFields.isEmpty)

@@ -25,7 +25,7 @@ enum AssistantToolPresentation {
             "settings": "设置", "item": "物品", "items": "物品", "organization": "分类标签整理", "spending": "历史账单整理",
             "backup": "备份", "backups": "备份", "daily": "每日复盘", "monthly": "月度复盘", "workspace": "工作区",
             "capabilities": "功能目录", "platform-import": "账单导入"]
-        let actions = ["create": "新增", "update": "修改", "delete": "删除", "remove": "移除", "restore": "恢复",
+        let actions = ["create": "新增", "batch-create": "批量新增", "update": "修改", "delete": "删除", "remove": "移除", "restore": "恢复",
             "read": "查看", "query": "查询", "recent": "最近记录", "details": "详情", "daily": "日汇总", "balances": "余额",
             "list": "列表", "preview": "预览", "apply": "应用建议", "undo": "撤销整理", "status": "进度", "card": "建议",
             "resume": "继续分析", "evidence": "金额依据", "configure": "设置", "review": "核对", "save": "保存",
@@ -183,7 +183,8 @@ struct AssistantDraftChoices {
 
 enum AssistantDraftEditing {
     static func requiresCompletion(_ card: JSONValue) -> Bool {
-        card["toolName"].stringValue == "transaction.create" && card["preview"]["missing"].arrayValue?.isEmpty == false
+        if AssistantBatchDraft.isBatch(card) { return AssistantBatchDraft.requiresCompletion(card) }
+        return card["toolName"].stringValue == "transaction.create" && card["preview"]["missing"].arrayValue?.isEmpty == false
     }
 
     static func transactionIssue(original: JSONValue, edits: [String: String]) -> String? {

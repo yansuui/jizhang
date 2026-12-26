@@ -234,6 +234,37 @@ struct LedgerCategoryGrid: View {
     }
 }
 
+/// Keep the date and both amounts intact beside the unlink button.
+struct LedgerRefundSourceSummary: View {
+    let transaction: LedgerTransaction
+    let refundTint: Color
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { fields }
+                .fixedSize(horizontal: true, vertical: true)
+            VStack(alignment: .leading, spacing: 3) { fields }
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .lineLimit(nil)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var fields: some View {
+        Text(LedgerFormat.date(transaction.date))
+        Text("原额 \(LedgerFormat.wrappingMoney(transaction.amountCents))")
+            .accessibilityLabel("原额 " + LedgerFormat.money(transaction.amountCents))
+        if let refund = transaction.refundSummary, refund.refundCount > 0 {
+            Text("已退 \(LedgerFormat.wrappingMoney(refund.totalRefundCents))")
+                .foregroundStyle(refundTint)
+                .accessibilityLabel("已退 " + LedgerFormat.money(refund.totalRefundCents))
+        }
+    }
+}
+
 /// Inline refund source section rendered immediately in Refund mode: selected summaries,
 /// one-tap pinned & recent original expenses, and a trigger to browse all expenses.
 @MainActor
@@ -252,15 +283,18 @@ struct LedgerRefundInlineSection: View {
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let palette = preset.palette(for: colorScheme)
+        let stacked = dynamicTypeSize >= .xxxLarge
+        let header = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            header {
                 Label("关联原支出", systemImage: "arrow.uturn.backward.circle.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.primary)
-                Spacer()
+                if !stacked { Spacer() }
                 Button(action: onBrowseAll) {
                     Label("更多原支出", systemImage: "magnifyingglass")
                         .font(.caption.weight(.semibold))
@@ -336,19 +370,8 @@ struct LedgerRefundInlineSection: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(LedgerFormat.date(transaction.date))
-                        Text("·")
-                        Text("原额 \(LedgerFormat.money(transaction.amountCents))")
-                        if let refund = transaction.refundSummary, refund.refundCount > 0 {
-                            Text("· 已退 \(LedgerFormat.money(refund.totalRefundCents))")
-                                .foregroundStyle(palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
-                        }
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
+                    LedgerRefundSourceSummary(transaction: transaction,
+                        refundTint: palette.readableTint(palette.accent, on: palette.accentSoft, minimumContrast: 4.5))
                 } else {
                     Text("已关联原支出")
                         .font(.subheadline.weight(.semibold))
@@ -404,19 +427,19 @@ struct LedgerRefundInlineSection: View {
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(2)
-                                    Text(LedgerFormat.money(tx.amountCents))
+                                    Text(LedgerFormat.wrappingMoney(tx.amountCents))
+                                        .accessibilityLabel(LedgerFormat.money(tx.amountCents))
                                         .font(.subheadline.weight(.bold))
                                         .monospacedDigit()
                                         .foregroundStyle(selected ? tint : .primary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Text(refunded > 0
-                                         ? "已退 \(LedgerFormat.money(refunded)) · 剩 \(LedgerFormat.money(remaining))"
+                                         ? "已退 \(LedgerFormat.wrappingMoney(refunded)) · 剩 \(LedgerFormat.wrappingMoney(remaining))"
                                          : LedgerFormat.date(tx.date))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .monospacedDigit()
-                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
                                 .padding(.leading, 12)

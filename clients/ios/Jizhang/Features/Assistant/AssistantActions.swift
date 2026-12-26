@@ -225,15 +225,27 @@ struct AssistantActionReviewView: View {
         store.thread(conversationID).messages.compactMap(\.content.card)
             .first { $0["actionId"].stringValue == review.id } ?? review.card
     }
+    private var confirmationTitle: String {
+        if isImport { return "确认导入所选 \(importSelection.selected.count) 条" }
+        if AssistantBatchDraft.isBatch(current) {
+            return AssistantBatchPreview.hasDuplicates(current) ? "确认入账（含疑似重复）" : "确认批量入账"
+        }
+        return "确认执行"
+    }
 
     var body: some View {
+        let batch = AssistantBatchDraft.isBatch(current)
         List {
             Section {
                 Text(current["summary"].stringValue ?? "账本操作").font(.headline).jizhangThemedRow()
                 if let count = current["affected"]["count"].intValue { Text("将处理 \(count) 项").jizhangThemedRow() }
                 Text("核对下方内容后确认，才会修改账本。").font(.subheadline).foregroundStyle(.secondary).jizhangThemedRow()
             }
-            Section("操作内容") { AssistantPreviewValues(value: current["values"], context: current["toolName"].stringValue ?? "").jizhangThemedRow() }
+            if batch {
+                Section("逐笔核对") { AssistantBatchPreview(card: current).jizhangThemedRow() }
+            } else {
+                Section("操作内容") { AssistantPreviewValues(value: current["values"], context: current["toolName"].stringValue ?? "").jizhangThemedRow() }
+            }
             if isImport {
                 Section("原始账单文件") {
                     if let file { Label(file.name, systemImage: "doc.text").jizhangThemedRow() }
@@ -244,7 +256,7 @@ struct AssistantActionReviewView: View {
                 }
                 AssistantImportRows(card: current, selection: $importSelection)
                     .disabled(editingLocked)
-            } else {
+            } else if !batch {
                 Section("完整预览") { AssistantPreviewValues(value: current["preview"], context: current["toolName"].stringValue ?? "").jizhangThemedRow() }
             }
             if let warnings = current["warnings"].arrayValue, !warnings.isEmpty {
@@ -269,8 +281,8 @@ struct AssistantActionReviewView: View {
                 } label: {
                     HStack {
                         Spacer()
-                        if busy { ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5)) }
-                        Text(isImport ? "确认导入所选 \(importSelection.selected.count) 条" : "确认执行").fontWeight(.semibold)
+                        if busy { ProgressView().tint(palette.busyIndicatorTint) }
+                        Text(confirmationTitle).fontWeight(.semibold)
                         Spacer()
                     }.frame(minHeight: 36)
                 }.buttonStyle(.jizhangProminent).disabled(busy || !store.canAct(on: current, in: conversationID) || confirmationBody == nil)

@@ -641,7 +641,7 @@ final class MyAuditRegressionTests: XCTestCase {
             if resource == "categories" { ready.fulfill() }
             return try Self.batchResponse(request, file: file, analysis: "running")
         }
-        try await captureJizhangPreview("batch-reopen-375-large-dark", ready: ready, appearance: .dark) {
+        try await captureJizhangPreview("batch-reopen-375-large-dark", ready: ready, appearance: .dark, captureBottom: true) {
             NativeBatchImportView(api: api, conversationID: "conversation-one", batchID: "batch-one")
                 .environment(\.dynamicTypeSize, .xxxLarge)
         }

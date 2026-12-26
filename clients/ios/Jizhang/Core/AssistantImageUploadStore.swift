@@ -34,7 +34,7 @@ struct AssistantImageUploadRecord: Codable, Equatable, Identifiable {
 @MainActor
 final class AssistantImageUploadStore {
     static let maximumBodyBytes = 3 * 1_024 * 1_024
-    static let maximumResponseBytes = 32 * 1_024 * 1_024
+    nonisolated static let maximumResponseBytes = 32 * 1_024 * 1_024
     static let fileProtectionType: FileProtectionType = .completeUntilFirstUserAuthentication
     static let protectedWritingOptions: Data.WritingOptions = [
         .atomic,

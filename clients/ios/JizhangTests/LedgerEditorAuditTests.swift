@@ -552,6 +552,32 @@ final class LedgerEditorAuditTests: XCTestCase {
     }
 
     @MainActor
+    func testRefundSummaryWrapsBesideUnlinkAtCompactWidth() async throws {
+        var row = Self.row()
+        row["amountCents"] = 10_000
+        row["refundSummary"] = ["totalRefundCents": 3_001, "refundCount": 1]
+        let original = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
+        let summary = LedgerRefundSourceSummary(transaction: original, refundTint: .primary)
+        let host = UIHostingController(rootView: summary.environment(\.dynamicTypeSize, .large))
+        let narrow = host.sizeThatFits(in: CGSize(width: 190, height: .greatestFiniteMagnitude))
+        let wide = host.sizeThatFits(in: CGSize(width: 500, height: .greatestFiniteMagnitude))
+        XCTAssertLessThanOrEqual(narrow.width, 190.5)
+        XCTAssertGreaterThan(narrow.height, wide.height * 2, "Date, original and refunded amounts need separate lines")
+
+        row["amountCents"] = 9_007_199_254_740_991 as Int64
+        let large = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
+        try await captureJizhangPreview("refund-linked-source-375-accessibility-dark", appearance: .dark) {
+            ScrollView {
+                LedgerRefundInlineSection(metadata: .empty, selectedIds: [large.id], resolvedById: [large.id: large],
+                    pinnedOriginals: [large], recentOriginals: [], loadingSources: false, isPinned: { _ in true },
+                    onToggleSource: { _ in }, onRemoveSelectedId: { _ in }, onTogglePin: { _ in }, onBrowseAll: {})
+                    .padding(.horizontal, 16)
+            }
+            .environment(\.dynamicTypeSize, .accessibility2)
+        }
+    }
+
+    @MainActor
     func testDirtyExitDecisionTracksDraftAndDoesNotMutateInputs() {
         let store = LedgerTransactionEditorStore(transaction: expense(amountCents: 1_234))
         XCTAssertFalse(store.hasUnsavedChanges)

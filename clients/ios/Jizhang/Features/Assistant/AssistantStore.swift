@@ -670,7 +670,10 @@ final class AssistantStore: ObservableObject {
     func canRevise(on card: JSONValue, in id: String) -> Bool {
         guard card["toolName"].stringValue != "platform-import.prepare", thread(id).uncertainActionID == nil,
               let actionID = pendingActionID(on: card, in: id) else { return false }
-        return !workspaceBusy.contains("revise:" + actionID)
+        let key = "revise:" + actionID
+        guard !workspaceBusy.contains(key) else { return false }
+        return workspacePendingBodies[key] != nil || !AssistantBatchDraft.isBatch(card) ||
+            AssistantBatchDraft.previewRows(in: card) != nil
     }
 
     func canAct(on card: JSONValue, in id: String, confirm: Bool = true) -> Bool {
