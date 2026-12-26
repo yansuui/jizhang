@@ -56,6 +56,23 @@ final class AssistantBatchTests: XCTestCase {
         XCTAssertNil(draft.arguments(choices: choices))
     }
 
+    func testTagEditsOnlyAffectTheirRowAndRespectPreviewLimits() throws {
+        var draft = try AssistantBatchDraft(arguments: .object(["items": .array([row, row])]))
+        let text = LedgerBillTagSelection.toggling("出差", in: "餐饮, 午餐")
+        draft.rows[0].tags = LedgerBillTagSelection.names(in: text)
+        XCTAssertEqual(draft.rows[0].changedFields, ["tags"])
+        let items = try XCTUnwrap(draft.arguments(choices: choices)?["items"].arrayValue)
+        XCTAssertEqual(items[0]["tags"], .array([.string("餐饮"), .string("午餐"), .string("出差")]))
+        XCTAssertEqual(items[1]["tags"], row["tags"])
+
+        draft.rows[0].tags = [String(repeating: "长", count: 33)]
+        XCTAssertNil(draft.arguments(choices: choices))
+        draft.rows[0].tags = (1...21).map { "标签\($0)" }
+        XCTAssertNil(draft.arguments(choices: choices))
+        draft.rows[0].tags = []
+        XCTAssertEqual(draft.arguments(choices: choices)?["items"].arrayValue?.first?["tags"], .array([]))
+    }
+
     func testRejectsUnknownBatchSizeAndLinkedRefunds() {
         for items: [JSONValue] in [[], Array(repeating: row, count: 101), [.object(["isRefund": .bool(true)])],
                                    [.object(["refundLinkedTxIds": .array([.string("source")])])]] {

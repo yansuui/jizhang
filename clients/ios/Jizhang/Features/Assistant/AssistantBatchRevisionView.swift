@@ -232,3 +232,28 @@ private struct AssistantBatchEditableRow: View {
         }
     }
 }
+
+@MainActor
+private struct AssistantDraftTagsField: View {
+    let api: APIClient
+    @Binding var tags: [String]
+    @State private var pickingTags = false
+    @State private var tagsText = ""
+
+    var body: some View {
+        Button {
+            tagsText = tags.joined(separator: "，")
+            pickingTags = true
+        } label: {
+            Label(tags.isEmpty ? "选择标签" : "标签 " + tags.joined(separator: "、"), systemImage: "tag")
+                .multilineTextAlignment(.leading)
+        }
+        .buttonStyle(.jizhangSecondaryCompact)
+        .sheet(isPresented: $pickingTags, onDismiss: {
+            guard tagsText != tags.joined(separator: "，") else { return }
+            tags = LedgerBillTagSelection.names(in: tagsText)
+        }) {
+            LedgerEditorTagPickerSheet(api: api, tagsText: $tagsText)
+        }
+    }
+}
