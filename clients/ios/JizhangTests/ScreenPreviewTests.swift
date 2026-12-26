@@ -12,27 +12,37 @@ final class ScreenPreviewTests: XCTestCase {
         config.protocolClasses = [CoreMockURLProtocol.self]
         let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
                                 credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
-        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        let lock = NSLock()
+        var traceRequests = 0
+        defer {
+            api.invalidate()
+            CoreMockURLProtocol.setHandler(nil)
+            XCTAssertEqual(lock.withLock { traceRequests }, 1, "Expected exactly one trace GET")
+            XCTAssertEqual(api.ledgerRevision, 0)
+        }
         let rows: [[String: Any]] = (0..<32).map { index in
             let start = 1_000 * index
             return ["id": "step-\(index)", "step": index / 2, "kind": index.isMultiple(of: 2) ? "thinking" : "tool",
                     "toolName": "transactions.query", "status": index == 31 ? "failed" : "ok",
                     "startedAt": start, "finishedAt": start + 750, "argumentSummary": "不可展示的旧参数"]
         }
-        let ready = expectation(description: "Execution steps received")
+        let ready = expectation(description: "AssistantTraceView observed the execution steps")
         CoreMockURLProtocol.setHandler { request in
+            lock.withLock { traceRequests += 1 }
             XCTAssertEqual(request.httpMethod, "GET")
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(url.path, "/api/v1/assistant/conversations/chat/generations/g/trace")
             let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                                          headerFields: ["Content-Type": "application/json"]))
-            ready.fulfill()
             let payload: [String: Any] = ["generationStatus": "failed", "items": rows]
             return (response, try JSONSerialization.data(withJSONObject: payload))
         }
         try await captureJizhangPreview("assistant-trace-large-dark", ready: ready, appearance: .dark, captureBottom: true) {
             ScrollView {
-                AssistantTraceView(api: api, conversationID: "chat", generationID: "g", autoExpand: true, active: true)
+                AssistantTraceView(api: api, conversationID: "chat", generationID: "g", autoExpand: true,
+                                   active: true, progressChanged: { ready.fulfill() })
+                    // The preview window can inherit a background scene even for an active generation.
+                    .environment(\.scenePhase, .active)
                     .padding()
             }
             .environment(\.dynamicTypeSize, .accessibility1)
