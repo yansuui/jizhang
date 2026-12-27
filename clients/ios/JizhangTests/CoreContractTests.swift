@@ -78,12 +78,13 @@ final class CoreContractTests: XCTestCase {
     }
 
     func testServerErrorCannotEchoProviderSecretOrHTML() {
-        let data = Data(#"{"error":{"code":"UPSTREAM_FAILURE","message":"secret-sk-private and <html>"}}"#.utf8)
+        let providerMarker = "provider-fixture"
+        let data = Data(#"{"error":{"code":"UPSTREAM_FAILURE","message":"\#(providerMarker) and <html>"}}"#.utf8)
         let error = APIError.response(status: 502, data: data)
         XCTAssertEqual(error.code, "UPSTREAM_FAILURE")
-        XCTAssertFalse(error.localizedDescription.contains("secret-sk"))
+        XCTAssertFalse(error.localizedDescription.contains(providerMarker))
         XCTAssertFalse(error.localizedDescription.contains("<html>"))
-        let invalidCode = APIError.response(status: 500, data: Data(#"{"error":{"code":"secret:my-key"}}"#.utf8))
+        let invalidCode = APIError.response(status: 500, data: Data(#"{"error":{"code":"invalid:\#(providerMarker)"}}"#.utf8))
         XCTAssertEqual(invalidCode.code, "HTTP_500")
     }
 }

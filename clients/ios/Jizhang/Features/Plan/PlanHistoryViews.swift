@@ -28,7 +28,7 @@ import SwiftUI
                                 } label: {
                                     VStack(alignment: .leading, spacing: 5) {
                                         VStack(alignment: .leading, spacing: 4) {
-                                            Text("待分配收入")
+                                            Text("待分配工资")
                                             PlanMoneyText(cents: source.amountCents, font: .headline)
                                         }
                                         Text(LedgerFormat.date(source.date) + " · 点击核对并分配")
@@ -59,18 +59,18 @@ import SwiftUI
                                 .buttonStyle(.jizhangSecondary).disabled(history.loading).jizhangThemedRow()
                         }
                     } header: { Text("历史核对记录 · \(history.issueTotal)") } footer: {
-                        Text("分配已有收入不会再次记入到账金额。确认比例后，由服务器计算四用途分配。")
+                        Text("分配已有工资不会再次记入到账金额。确认比例后，由服务器计算四用途分配。")
                     }
                 }
                 Section {
                     if history.salaries.isEmpty && !history.loading && history.error == nil {
-                        Text("还没有收入分配记录。可在计划页新增收入分配。").foregroundStyle(.secondary).jizhangThemedRow()
+                        Text("还没有工资记录。可在「计划 → 新增收入 → 记工资并分配」登记。").foregroundStyle(.secondary).jizhangThemedRow()
                     }
                     ForEach(history.salaries) { salary in
                         Button { selected = salary } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(salary.note.isEmpty ? "收入分配" : salary.note).lineLimit(2)
+                                    Text(salary.note.isEmpty ? "工资" : salary.note).lineLimit(2)
                                     PlanMoneyText(cents: salary.amountCents, font: .headline)
                                 }
                                 Text(LedgerFormat.date(salary.date) + " · 查看分配与状态")
@@ -78,10 +78,10 @@ import SwiftUI
                             }.foregroundStyle(.primary)
                         }.buttonStyle(.plain).jizhangThemedRow()
                     }
-                } header: { Text("全部收入分配记录") } footer: {
+                } header: { Text("工资分配记录") } footer: {
                     Text("这里只列出工资分配记录。普通收入与退款留在账单中，按确认比例计入四用途，不会转成工资；单用途收入按服务器归属计入。")
                 }
-            }.jizhangThemedList().navigationTitle("收入分配记录").navigationBarTitleDisplayMode(.inline)
+            }.jizhangThemedList().navigationTitle("分配与核对").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
                 .refreshable { await history.load(api: api) }
                 .task { await history.load(api: api) }
@@ -115,16 +115,16 @@ import SwiftUI
                     LedgerErrorView(message: error, showingPrevious: salary != nil) { Task { await load() } }.jizhangThemedRow()
                 }
                 if let salary {
-                    Section("收入") {
+                    Section("工资") {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("收入金额").font(.caption).foregroundStyle(.secondary)
+                            Text("工资金额").font(.caption).foregroundStyle(.secondary)
                             PlanMoneyText(cents: salary.amountCents, font: .title2)
                         }.jizhangThemedRow()
                         LabeledContent("日期", value: LedgerFormat.date(salary.date)).jizhangThemedRow()
                         if !salary.note.isEmpty { Text(salary.note).jizhangThemedRow() }
                     }
                     if let grant = salary.fundGrant {
-                        Section("确认时的分配") {
+                        Section(grant.grantId.hasPrefix("legacy-group:") ? "历史合并分配（整组）" : "确认时的分配") {
                             Text(grant.statusTitle).foregroundStyle(grant.status == "active" ? Color.secondary : palette.warningTint).jizhangThemedRow()
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("分配总额").font(.caption).foregroundStyle(.secondary)
@@ -147,13 +147,13 @@ import SwiftUI
                             Button("核对来源并重新确认这组分配") { review = history.review(for: .legacy(grant)) }
                                 .buttonStyle(.jizhangSecondary).jizhangThemedRow()
                         } else if grant.status == "review-required" {
-                            Text("这笔收入的来源已变化，当前金额暂不代表完整可用额度。请先核对原收入记录。")
+                            Text("这笔工资的来源已变化，当前金额暂不代表完整可用额度。请先核对原工资记录。")
                                 .font(.footnote).foregroundStyle(palette.warningTint).jizhangThemedRow()
                         }
                     } else {
                         Section {
-                            Text("这笔收入还没有四用途分配。").jizhangThemedRow()
-                            Button("核对并分配这笔收入") { review = history.review(for: .salary(salary.id)) }
+                            Text("这笔工资还没有四用途分配。").jizhangThemedRow()
+                            Button("核对并分配这笔工资") { review = history.review(for: .salary(salary.id)) }
                                 .buttonStyle(.jizhangProminent).jizhangThemedRow()
                         }
                     }

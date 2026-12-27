@@ -48,7 +48,7 @@ struct LedgerCardFormTransactionEditor: View {
     private var purposeHint: String {
         if store.draft.purpose != nil { return "用途只决定这笔钱计入哪一类，不改变金额与账户。" }
         if store.draft.type == .income {
-            return "不指定时，可在「计划 → 未归类账单」按当前比例拆四份；也可随时选择单一用途。工资请用「计划 → 新增收入分配」。"
+            return "不指定时，可在「计划 → 未归类账单」按当前比例拆四份；也可随时选择单一用途。工资请用「计划 → 新增收入 → 记工资并分配」。"
         }
         return "不指定时这笔账单不计入四用途拆分，可在「计划 → 未归类账单」里补选。"
     }

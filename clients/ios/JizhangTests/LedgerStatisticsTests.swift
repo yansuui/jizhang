@@ -49,7 +49,17 @@ final class LedgerStatisticsTests: XCTestCase {
         XCTAssertThrowsError(try report.validated(for: LedgerStatisticsFilter()))
     }
 
-    func testChartSelectionChangesPeriodWithoutLosingAccount() throws {
+    func testChartPreviewAndReleaseLeaveTheReportUnchanged() throws {
+        let trend = try LedgerStatisticsFixture.report().trend
+        let filter = LedgerStatisticsFilter(period: .year(2026), accountID: "cash")
+        XCTAssertEqual(trend.preview(month: "2026-08", filter: filter)?.incomeCents, 29_300)
+        XCTAssertEqual(trend.preview(month: nil, filter: filter)?.month, "2026-09")
+        XCTAssertEqual(filter.path, "/stats/report?kind=year&year=2026&accountId=cash")
+        let august = LedgerStatisticsFilter(period: .month("2026-08"))
+        XCTAssertEqual(trend.preview(month: "2025-12", filter: august)?.month, "2026-08")
+    }
+
+    func testMonthRowChangesPeriodWithoutLosingAccount() throws {
         let points = try LedgerStatisticsFixture.report().trend.items
         for initial in [LedgerStatisticsPeriod.year(2026), .last30, .custom(start: "2026-08-05", end: "2026-09-02"), .month(nil)] {
             var filter = LedgerStatisticsFilter(period: initial, accountID: "cash")

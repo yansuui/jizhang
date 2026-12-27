@@ -3,12 +3,14 @@ import Combine
 
 @MainActor struct LedgerCategoriesView: View {
     let api: APIClient
+    @State private var draft: LedgerCatalogDraft?
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     var body: some View {
-        LedgerReadList(api: api, title: "分类", path: "/categories") { (category: LedgerCategory, metadata) in
+        LedgerReadList(api: api, title: "分类", path: "/categories",
+                       onCreate: { draft = LedgerCatalogDraft(categories: $0) }) { (category: LedgerCategory, metadata) in
             NavigationLink {
                 BillsView(api: api, initialQuery: LedgerBillQuery(categoryId: category.id))
             } label: {
@@ -18,24 +20,106 @@ import Combine
                                  kind: LedgerBillKind(rawValue: category.type))
             }
         }
+        .sheet(item: $draft) { LedgerCatalogEditor(api: api, draft: $0) }
         .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
+        .id(api.identity)
     }
 }
 
 @MainActor struct LedgerTagsView: View {
     let api: APIClient
+    @State private var draft: LedgerCatalogDraft?
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     var body: some View {
         LedgerReadList(api: api, title: "标签", path: "/tags/hierarchy", needsMetadata: false,
-                       footer: "标签可用于标记和筛选账单。旧模板名称保留在标签目录中；原有分类和历史分配不变。") { (tag: LedgerTag, _) in
+                       footer: "标签可用于标记和筛选账单。旧模板名称保留在标签目录中。",
+                       onCreate: { draft = LedgerCatalogDraft(tags: $0) }) { (tag: LedgerTag, _) in
             NavigationLink { BillsView(api: api, initialQuery: LedgerBillQuery(tag: tag.name)) } label: {
-                LedgerCatalogRow(title: tag.name, subtitle: "记录标签", symbol: "tag", detail: "\(tag.count) 笔")
+                LedgerCatalogRow(title: tag.name, subtitle: tag.parentId == nil ? "一级标签" : "二级标签",
+                                 symbol: "tag", detail: "\(tag.count) 笔")
             }
         }
+        .sheet(item: $draft) { LedgerCatalogEditor(api: api, draft: $0) }
         .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
+        .id(api.identity)
+    }
+}
+
+@MainActor private struct LedgerCatalogEditor: View {
+    let api: APIClient
+    @State var draft: LedgerCatalogDraft
+    @State private var saving = false
+    @State private var needsVerification = false
+    @State private var errorMessage: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if draft.kind == .category {
+                        Picker("收支类型", selection: $draft.direction) {
+                            Text("支出").tag(LedgerBillKind.expense)
+                            Text("收入").tag(LedgerBillKind.income)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: draft.direction) { _, _ in draft.parentID = "" }
+                    }
+                    TextField(draft.kind.rawValue + "名称", text: $draft.name)
+                    if draft.allowsParent && !draft.parents.isEmpty {
+                        Picker("上级" + draft.kind.rawValue, selection: $draft.parentID) {
+                            Text("无").tag("")
+                            ForEach(draft.parents) { Text($0.name).tag($0.id) }
+                        }
+                    }
+                } footer: {
+                    if !draft.name.isEmpty, let message = draft.validationMessage {
+                        Text(message)
+                    } else if draft.kind == .category && !draft.parentID.isEmpty {
+                        Text("新增后，上级分类只用于分组。记账时请选择子分类。")
+                    }
+                }
+                .jizhangThemedRow()
+                if let errorMessage {
+                    Text(errorMessage).font(.footnote).jizhangThemedRow()
+                }
+            }
+            .disabled(saving || needsVerification)
+            .jizhangThemedList()
+            .navigationTitle("新增" + draft.kind.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(needsVerification ? "关闭" : "取消") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { Task { await save() } }
+                        .disabled(saving || needsVerification || draft.body == nil)
+                }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save() async {
+        guard !saving, !needsVerification, draft.validationMessage == nil else { return }
+        saving = true
+        errorMessage = nil
+        do {
+            try await draft.create(api: api)
+            dismiss()
+        } catch let error as APIError where error.isDefinitiveWriteRejection {
+            saving = false
+            errorMessage = draft.kind == .tag && error.status == 409 ? "已有同名标签，请换个名称。" : error.localizedDescription
+        } catch {
+            saving = false
+            needsVerification = true
+            api.notifyLedgerChanged()
+            errorMessage = "保存结果尚未确认，请关闭后刷新列表，核对是否已经添加。"
+        }
     }
 }
 
@@ -46,7 +130,7 @@ import Combine
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     var body: some View {
-        LedgerReadList(api: api, title: "工资记录", path: "/salaries", footer: "按服务端提供的最近 200 条记录展示。工资计入账户余额及收支趋势，不参与普通账单分类占比。") { (salary: LedgerSalary, metadata) in
+        LedgerReadList(api: api, title: "工资记录", path: "/salaries", footer: "这里仅显示最近 200 笔工资。普通收入和退款请在「账单」中查看。") { (salary: LedgerSalary, metadata) in
             NavigationLink { LedgerSalaryDetailView(api: api, salaryID: salary.id, metadata: metadata) } label: {
                 LedgerCatalogRow(title: salary.note.isEmpty ? "工资收入" : salary.note,
                                  subtitle: LedgerFormat.date(salary.date) + " · " + metadata.accountName(salary.accountId),
@@ -77,7 +161,7 @@ import Combine
                     if !salary.note.isEmpty { LedgerFieldRow(title: "备注", value: salary.note) }
                 }
                 .jizhangThemedRow()
-                if let grant = salary.fundGrant {
+                if let grant = salary.individualGrant {
                     Section("确认时的四用途分配") {
                         if grant.status == "review-required" {
                             Label("这笔分配需要核对，金额仅作记录参考", systemImage: "exclamationmark.circle")
@@ -90,12 +174,9 @@ import Combine
                             .font(.footnote).foregroundStyle(.secondary)
                     }.jizhangThemedRow()
                 }
-                if !salary.allocations.isEmpty {
-                    Section("旧分类分配记录") {
-                        ForEach(salary.allocations) { allocation in
-                            LedgerFieldRow(title: (refreshedMetadata.value ?? metadata).categoryName(allocation.categoryId), value: LedgerFormat.money(allocation.amountCents))
-                        }
-                    }.jizhangThemedRow()
+                if salary.fundGrant != nil && salary.individualGrant == nil {
+                    Text("这笔工资没有独立的分配明细。请到「计划 → 分配与核对」查看分配记录。")
+                        .font(.footnote).foregroundStyle(.secondary).jizhangThemedRow()
                 }
             } else if resource.loading {
                 LedgerLoadingView().listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -118,79 +199,12 @@ import Combine
                 }
             }
     }
-    private func load() async { await resource.load { try await api.request("/salaries/" + LedgerURL.segment(salaryID)) } }
-}
-
-@MainActor struct LedgerRecurringView: View {
-    let api: APIClient
-    @Environment(\.jizhangThemePreset) private var preset
-    @Environment(\.colorScheme) private var colorScheme
-    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
-
-    var body: some View {
-        LedgerReadList(api: api, title: "周期账单", path: "/recurring/rules", footer: "展示已有规则及服务端计算的到期时间。本页不会生成或确认账单。") { (rule: LedgerRecurringRule, metadata) in
-            NavigationLink {
-                LedgerLiveDetail(api: api, initial: rule, metadata: metadata, source: .list("/recurring/rules")) { rule, metadata in
-                    List {
-                        Section {
-                            LedgerFieldRow(title: "名称", value: rule.name)
-                            LedgerFieldRow(title: "状态", value: rule.enabled ? "已启用" : "已停用")
-                            LedgerFieldRow(title: "收支类型", value: rule.type.title)
-                            LedgerFieldRow(title: "金额", value: LedgerFormat.money(rule.amountCents))
-                            LedgerFieldRow(title: "分类", value: metadata.categoryName(rule.categoryId))
-                            LedgerFieldRow(title: "账户", value: metadata.accountName(rule.accountId))
-                        }
-                        .jizhangThemedRow()
-                        Section("周期") {
-                            LedgerFieldRow(title: "频率", value: rule.frequency.title)
-                            LedgerFieldRow(title: "起始日期", value: LedgerFormat.date(rule.anchorDate))
-                            LedgerFieldRow(title: "下次到期", value: LedgerFormat.date(rule.nextDueDate))
-                            if rule.hasOlderDue {
-                                Text("还有更早的到期记录待处理；可到「待确认账单」查看已生成的记录。")
-                                    .font(.footnote).foregroundStyle(palette.readableTint(palette.warningTint, minimumContrast: 4.5))
-                            }
-                        }.jizhangThemedRow()
-                    }.jizhangThemedList().navigationTitle(rule.name).navigationBarTitleDisplayMode(.inline)
-                }.background(palette.canvas)
-            } label: {
-                LedgerCatalogRow(title: rule.name, subtitle: rule.frequency.title + " · " + (rule.enabled ? LedgerFormat.date(rule.nextDueDate) + " 到期" : "已停用"), symbol: "repeat", detail: LedgerFormat.money(rule.amountCents), kind: rule.type)
-            }
+    private func load() async {
+        await resource.load {
+            let salary: LedgerSalaryDetail = try await api.request("/salaries/" + LedgerURL.segment(salaryID))
+            guard salary.id == salaryID else { throw LedgerDataError.invalidResponse }
+            return salary
         }
-        .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
-    }
-}
-
-@MainActor struct LedgerPendingView: View {
-    let api: APIClient
-    @Environment(\.jizhangThemePreset) private var preset
-    @Environment(\.colorScheme) private var colorScheme
-    private var palette: AppThemePalette { preset.palette(for: colorScheme) }
-
-    var body: some View {
-        LedgerReadList(api: api, title: "待确认账单", path: "/recurring/pending", footer: "这些记录尚未记入账本。本页仅展示明细；确认、忽略与补生成暂未在 iOS 开放。") { (pending: LedgerPendingOccurrence, metadata) in
-            NavigationLink {
-                LedgerLiveDetail(api: api, initial: pending, metadata: metadata, source: .list("/recurring/pending")) { pending, metadata in
-                    List {
-                        Section {
-                            LedgerFieldRow(title: "收支类型", value: pending.type.title)
-                            LedgerFieldRow(title: "金额", value: LedgerFormat.money(pending.amountCents))
-                            LedgerFieldRow(title: "计划日期", value: LedgerFormat.date(pending.plannedDate))
-                            LedgerFieldRow(title: "分类", value: metadata.categoryName(pending.categoryId))
-                            LedgerFieldRow(title: "账户", value: metadata.accountName(pending.accountId))
-                            LedgerFieldRow(title: "备注", value: pending.note.isEmpty ? "无" : pending.note)
-                        }
-                        .jizhangThemedRow()
-                        Section { Text("待确认记录不会自动加入账户余额或收支统计。").font(.footnote).foregroundStyle(.secondary) }
-                            .jizhangThemedRow()
-                    }.jizhangThemedList().navigationTitle("待确认明细").navigationBarTitleDisplayMode(.inline)
-                }.background(palette.canvas)
-            } label: {
-                LedgerCatalogRow(title: pending.note.isEmpty ? metadata.categoryName(pending.categoryId) : pending.note,
-                                 subtitle: LedgerFormat.date(pending.plannedDate) + " · " + pending.type.title,
-                                 symbol: "clock", detail: LedgerFormat.money(pending.amountCents), kind: pending.type)
-            }
-        }
-        .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
     }
 }
 

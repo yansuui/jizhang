@@ -2,6 +2,7 @@ import {
   TYPE_EXPENSE,
   TYPE_INCOME,
   parseYuanToCents,
+  suggestExpenseCategory,
 } from '@jizhang/shared';
 import type { Db } from '../db/index.js';
 import { normaliseTags } from './tags.js';
@@ -413,6 +414,35 @@ function parseDate(value: unknown, nowMs: number, timeZone: string | null): numb
   return result;
 }
 
+function matchCategory(
+  record: Record<string, unknown>,
+  type: 0 | 1 | null,
+  categories: readonly CategoryChoice[],
+  note: string,
+  missing: boolean,
+): { categoryId: string | null; categorySuggested?: boolean } {
+  const unresolved = { categoryId: null };
+  if (type === null) return unresolved;
+  const allowed = categories.filter((category) => category.type === type);
+  const id = typeof record['categoryId'] === 'string' ? record['categoryId'].trim() : '';
+  if (id && !missing && allowed.some((category) => category.id === id)) return { categoryId: id };
+
+  // Some providers return the category label instead of its ID. Never accept a stale ID,
+  // a parent, or a same-name collision as an authoritative choice.
+  const name = typeof record['categoryName'] === 'string' ? record['categoryName'].trim() : '';
+  const label = missing ? '' : id || name;
+  const byName = (value: string) => allowed.filter((category) => category.name === value);
+  let matches = label ? byName(label) : [];
+  if (!label && note) {
+    matches = allowed.filter((category) => category.name.length >= 2 && note.includes(category.name));
+    if (matches.length === 0 && type === TYPE_EXPENSE) {
+      const suggestion = suggestExpenseCategory(note);
+      if (suggestion) matches = byName(suggestion);
+    }
+  }
+  return matches.length === 1 ? { categoryId: matches[0]!.id, categorySuggested: true } : unresolved;
+}
+
 function normalizeNoteKey(note: string): string {
   return note
     .toLowerCase()
@@ -449,9 +479,12 @@ export class AiBillOcrService {
     const parentIds = new Set(
       categoryRows.filter((row) => row.parent_id !== null).map((row) => row.parent_id as string),
     );
+    const names = new Map(categoryRows.map((row) => [row.id, row.name]));
     const categories = categoryRows
-      .filter((row) => row.type === TYPE_INCOME || !parentIds.has(row.id))
-      .map(({ id, name, type }) => ({ id, name, type }));
+      .filter((row) => !parentIds.has(row.id))
+      .map(({ id, name, type, parent_id }) => ({
+        id, name, type, ...(parent_id === null ? {} : { parentName: names.get(parent_id) }),
+      }));
     const accounts = this.db
       .prepare('SELECT id, name, type FROM accounts WHERE deleted = 0 ORDER BY sort_order, name')
       .all() as AccountChoice[];
@@ -484,13 +517,6 @@ export class AiBillOcrService {
       const amountCents = declaredMissing.has('amount') ? null : parseAmount(record);
       const date = declaredMissing.has('date') ? null : parseDate(record['date'], nowMs, timeZone);
 
-      const allowedCategories = type === null ? [] : categories.filter((c) => c.type === type);
-      const rawCatId = declaredMissing.has('category') ? null : record['categoryId'];
-      const categoryId =
-        typeof rawCatId === 'string' && allowedCategories.some((c) => c.id === rawCatId)
-          ? rawCatId
-          : null;
-
       const rawAccId = declaredMissing.has('account') ? null : record['accountId'];
       const accountId =
         typeof rawAccId === 'string' && accounts.some((a) => a.id === rawAccId)
@@ -498,12 +524,13 @@ export class AiBillOcrService {
           : null;
 
       const note = typeof record['note'] === 'string' ? record['note'].trim().slice(0, 200) : '';
+      const category = matchCategory(record, type, categories, note, declaredMissing.has('category'));
       const tags = Array.isArray(record['tags']) ? normaliseTags(record['tags']) : [];
 
       const missing: AiBillOcrCandidate['missing'] = [];
       if (amountCents === null) missing.push('amount');
       if (type === null) missing.push('type');
-      if (categoryId === null) missing.push('category');
+      if (category.categoryId === null) missing.push('category');
       if (accountId === null) missing.push('account');
       if (date === null) missing.push('date');
 
@@ -513,7 +540,7 @@ export class AiBillOcrService {
         type,
         amountCents,
         date,
-        categoryId,
+        ...category,
         accountId,
         note,
         tags,
@@ -700,6 +727,7 @@ export class AiBillOcrService {
       const defaultSelected =
         candidate.type === TYPE_EXPENSE &&
         !candidate.isRefundCandidate &&
+        !candidate.categorySuggested &&
         candidate.missing.length === 0 &&
         duplicateInBatch === null &&
         ledgerDuplicates.length === 0;

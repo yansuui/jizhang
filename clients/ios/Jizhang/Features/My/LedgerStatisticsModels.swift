@@ -78,7 +78,7 @@ struct LedgerStatisticsFilter: Hashable {
         return LedgerURL.path("/stats/report", fields)
     }
 
-    /// A chart gesture may finish with nil. Never clear the last valid selection on release.
+    /// Only an explicit drill-down changes the report period.
     mutating func selectMonth(_ proposed: String?, in points: [LedgerTrendPoint]) {
         guard let proposed, points.contains(where: { $0.month == proposed }) else { return }
         period = .month(proposed)
@@ -91,6 +91,10 @@ struct LedgerStatisticsFilter: Hashable {
 }
 
 extension LedgerTrend {
+    func preview(month: String?, filter: LedgerStatisticsFilter) -> LedgerTrendPoint? {
+        items.first { $0.month == month } ?? filter.highlighted(in: items) ?? items.last
+    }
+
     var displayRange: String? {
         guard let first = items.first?.month, let last = items.last?.month else { return nil }
         if first == last { return LedgerFormat.monthDisplay(first) }

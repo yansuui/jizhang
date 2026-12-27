@@ -179,6 +179,65 @@ final class LedgerContractTests: XCTestCase {
         XCTAssertTrue(rule.hasOlderDue)
     }
 
+    func testCatalogCreationUsesActiveRootsAndEncodesOnlyAllowedParentFields() throws {
+        func category(_ id: String, _ type: Int, _ parent: String? = nil) -> LedgerCategory {
+            LedgerCategory(id: id, name: id, type: type, parentId: parent, icon: "", color: 0, isBuiltin: false)
+        }
+        let categories = [category("food", 0), category("lunch", 0, "food"), category("income", 1)]
+        XCTAssertEqual(LedgerCategory.bookable(in: categories).map(\.id), ["lunch", "income"])
+        var draft = LedgerCatalogDraft(categories: categories)
+        XCTAssertEqual(draft.kind.path, "/categories")
+        XCTAssertEqual(draft.parents.map(\.id), ["food"])
+        XCTAssertNil(draft.body)
+        draft.name = "  早餐  "
+        draft.parentID = "food"
+        XCTAssertEqual(draft.body, .object(["name": .string("早餐"), "type": .integer(0), "parentId": .string("food")]))
+        draft.parentID = "lunch"
+        XCTAssertNil(draft.body)
+        draft.direction = .income
+        XCTAssertEqual(draft.body, .object(["name": .string("早餐"), "type": .integer(1)]))
+        draft.name = String(repeating: "字", count: 41)
+        XCTAssertNil(draft.body)
+    }
+
+    func testTagCreationSupportsEmptyListsAndStableParentIDs() throws {
+        var first = LedgerCatalogDraft(tags: [])
+        first.name = "旅行"
+        XCTAssertEqual(first.kind.path, "/tags/hierarchy")
+        XCTAssertEqual(first.body, .object(["name": .string("旅行")]))
+        let tags = try decode(LedgerPage<LedgerTag>.self, """
+        {"items":[{"id":"root","name":"旅行","parentId":null,"count":0},
+                  {"id":"child","name":"住宿","parentId":"root","count":2}]}
+        """)
+        var draft = LedgerCatalogDraft(tags: tags.items)
+        XCTAssertEqual(draft.parents.map(\.id), ["root"])
+        draft.name = " 门票 "
+        draft.parentID = "root"
+        XCTAssertEqual(draft.body, .object(["name": .string("门票"), "parentId": .string("root")]))
+        for name in [" ", "A，B", "A,B", "A\nB", String(repeating: "字", count: 33)] {
+            draft.name = name
+            XCTAssertNil(draft.body)
+        }
+    }
+
+    func testSalaryDoesNotPresentWholeGroupOrAnotherAmountAsAnIndividualGrant() throws {
+        let json = """
+        {"id":"s1","amountCents":10001,"date":1704038400000,"note":"","accountId":"a",
+        "allocations":[{"categoryId":"historical","amountCents":3000}],
+        "fundGrant":{"grantId":"legacy-group:monthly","revision":2,"status":"active","sourceAmountCents":10001,
+        "ratiosBps":{"growth":2500,"reserve":2500,"essentials":4000,"joy":1000},
+        "targets":{"growth":2500,"reserve":2500,"essentials":4001,"joy":1000}}}
+        """
+        let group = try decode(LedgerSalaryDetail.self, json)
+        XCTAssertNil(group.individualGrant)
+        XCTAssertEqual(group.amountCents, 10_001)
+        let foreign = json.replacingOccurrences(of: "legacy-group:monthly", with: "salary:another")
+        XCTAssertNil(try decode(LedgerSalaryDetail.self, foreign).individualGrant)
+        let mismatch = json.replacingOccurrences(of: "legacy-group:monthly", with: "salary:s1")
+            .replacingOccurrences(of: "\"amountCents\":10001", with: "\"amountCents\":8000")
+        XCTAssertNil(try decode(LedgerSalaryDetail.self, mismatch).individualGrant)
+    }
+
     func testSalaryFrozenGrantIsNotRecomputedUsingCurrentRatios() throws {
         let salary = try decode(LedgerSalaryDetail.self, """
         {"id":"s1","amountCents":10001,"date":1704038400000,"note":"","accountId":"a","allocations":[],
@@ -186,7 +245,7 @@ final class LedgerContractTests: XCTestCase {
         "ratiosBps":{"growth":2500,"reserve":2500,"essentials":4000,"joy":1000},
         "targets":{"growth":2500,"reserve":2500,"essentials":4001,"joy":1000}}}
         """)
-        XCTAssertEqual(salary.fundGrant?.targets.essentials, 4_001)
+        XCTAssertEqual(salary.individualGrant?.targets.essentials, 4_001)
         XCTAssertEqual(salary.fundGrant?.revision, 2)
         XCTAssertEqual(salary.amountCents, 10_001)
     }

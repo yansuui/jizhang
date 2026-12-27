@@ -31,6 +31,7 @@ struct BillImportCandidate: Identifiable, Equatable {
     var amountCents: Int64?
     var date: Int64?
     var categoryId: String?
+    var categorySuggested: Bool
     var accountId: String?
     var note: String
     var tags: [String]
@@ -57,9 +58,9 @@ struct BillImportCandidate: Identifiable, Equatable {
 
     var isComplete: Bool { missingLabels.isEmpty }
 
-    // A refund or a possible duplicate needs an individual decision even after an edit.
+    // A fallback category, refund or possible duplicate needs an individual decision.
     var isBulkSelectable: Bool {
-        isComplete && !isRefundCandidate && duplicateInBatch == nil && ledgerDuplicates.isEmpty
+        isComplete && !categorySuggested && !isRefundCandidate && duplicateInBatch == nil && ledgerDuplicates.isEmpty
     }
 
     /// Notices are independent: missing fields must not conceal duplicate/refund review warnings.
@@ -80,6 +81,7 @@ struct BillImportCandidate: Identifiable, Equatable {
         self.amountCents = dto.amountCents
         self.date = dto.date
         self.categoryId = dto.categoryId
+        self.categorySuggested = dto.categorySuggested == true && dto.categoryId != nil
         self.accountId = dto.accountId
         self.note = dto.note
         self.tags = dto.tags
@@ -107,6 +109,25 @@ struct BillImportCandidate: Identifiable, Equatable {
             tags: tags,
             fundPurpose: type == .expense ? fundPurpose : nil
         )
+    }
+}
+
+extension LedgerMetadata {
+    /// Keep parent names in labels so identically named children can be distinguished.
+    var forBillReview: LedgerMetadata {
+        var names: [String: String] = [:]
+        for category in categories { names[category.id] = category.name }
+        let choices = LedgerCategory.bookable(in: categories).map { category in
+            guard let parentID = category.parentId, let parent = names[parentID] else { return category }
+            return LedgerCategory(id: category.id, name: parent + " / " + category.name, type: category.type,
+                                  parentId: parentID, icon: category.icon, color: category.color, isBuiltin: category.isBuiltin)
+        }
+        return LedgerMetadata(categories: choices, accounts: accounts)
+    }
+
+    func acceptsCategory(_ id: String?, for type: LedgerBillKind?) -> Bool {
+        guard let id, let type, !id.isEmpty else { return false }
+        return categories.contains { $0.id == id && $0.type == type.rawValue }
     }
 }
 
@@ -165,9 +186,7 @@ final class BillImageImportStore: ObservableObject {
         self.loadMetadata = {
             let categories: LedgerPage<LedgerCategory> = try await api.request("/categories")
             let accounts: LedgerPage<LedgerAccount> = try await api.request("/accounts")
-            let parentIds = Set(categories.items.compactMap(\.parentId))
-            let bookable = categories.items.filter { $0.type == LedgerBillKind.income.rawValue || !parentIds.contains($0.id) }
-            return LedgerMetadata(categories: bookable, accounts: accounts.items)
+            return LedgerMetadata(categories: categories.items, accounts: accounts.items)
         }
         self.notifyLedgerChanged = { api.notifyLedgerChanged() }
         self.isSessionCurrent = { api.identity == ownerIdentity && api.hasSession }
@@ -359,9 +378,17 @@ final class BillImageImportStore: ObservableObject {
                   }) else {
                 throw LedgerDataError.invalidResponse
             }
-            metadata = loadedMeta
+            metadata = loadedMeta.forBillReview
             imageResults = response.imageResults
-            candidates = response.items.map { BillImportCandidate(dto: $0, sourceImageID: sourceImages[$0.imageIndex].id) }
+            candidates = response.items.map { dto in
+                var item = BillImportCandidate(dto: dto, sourceImageID: sourceImages[dto.imageIndex].id)
+                if !metadata.acceptsCategory(item.categoryId, for: item.type) {
+                    item.categoryId = nil
+                    item.categorySuggested = false
+                    item.selected = false
+                }
+                return item
+            }
             stage = .review
         } catch is CancellationError {
             return
@@ -386,13 +413,23 @@ final class BillImageImportStore: ObservableObject {
         }
     }
 
+    func chooseCategory(_ categoryID: String, for id: String) {
+        guard canEditCandidates, var item = candidates.first(where: { $0.id == id }),
+              metadata.acceptsCategory(categoryID, for: item.type) else { return }
+        item.categoryId = categoryID
+        item.categorySuggested = false
+        updateCandidate(item)
+    }
+
     @discardableResult
     func updateCandidate(_ updated: BillImportCandidate) -> Bool {
         guard canEditCandidates, let idx = candidates.firstIndex(where: { $0.id == updated.id }),
               updated.imageIndex == candidates[idx].imageIndex,
               updated.sourceImageID == candidates[idx].sourceImageID else { return false }
+        guard updated.categoryId == nil || metadata.acceptsCategory(updated.categoryId, for: updated.type) else { return false }
         var next = updated
         let original = candidates[idx]
+        if next.categoryId != original.categoryId { next.categorySuggested = false }
         next.selected = next.isComplete && (original.selected || (!original.isComplete && next.isBulkSelectable))
         candidates[idx] = next
         return true

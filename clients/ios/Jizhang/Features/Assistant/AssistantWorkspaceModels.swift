@@ -20,7 +20,7 @@ enum AssistantToolPresentation {
         let parts = name.split(separator: ".").map(String.init)
         let domains = ["transaction": "账单", "transactions": "账单", "account": "账户", "accounts": "账户",
             "category": "分类", "tag": "标签", "master-data": "基础资料", "transfer": "转账", "transfers": "转账",
-            "trash": "回收站", "recurring": "周期账单", "funds": "四用途资金", "salary": "收入分配", "salaries": "收入分配",
+            "trash": "回收站", "recurring": "周期账单", "funds": "四用途资金", "salary": "工资", "salaries": "工资记录",
             "plan": "计划", "planning": "资金执行", "goals": "储蓄与投资", "stats": "统计", "budget": "预算",
             "settings": "设置", "item": "物品", "items": "物品", "organization": "分类标签整理", "spending": "历史账单整理",
             "backup": "备份", "backups": "备份", "daily": "每日复盘", "monthly": "月度复盘", "workspace": "工作区",

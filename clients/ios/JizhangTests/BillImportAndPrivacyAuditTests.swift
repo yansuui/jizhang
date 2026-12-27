@@ -115,11 +115,7 @@ final class BillImportAndPrivacyAuditTests: XCTestCase {
                                dto(index: 1, amount: 1990, date: 1_797_748_500_000, type: 1, refund: true)])
         let committer = AuditCommitter()
         let store = BillImageImportStore(ocrEngine: AuditOCR(), parser: AuditParser { _, _ in parsed }, committer: committer,
-            loadMetadata: {
-                LedgerMetadata(categories: [LedgerCategory(id: "category", name: "餐饮", type: 0, parentId: nil,
-                    icon: "fork.knife", color: 0, isBuiltin: true)], accounts: [LedgerAccount(id: "account", name: "日常账户",
-                    type: 0, initialBalanceCents: 0, isBuiltin: true)])
-            }, notifyLedgerChanged: { XCTFail("A screenshot must never write to the ledger") })
+            loadMetadata: { Self.reviewMetadata }, notifyLedgerChanged: { XCTFail("A screenshot must never write to the ledger") })
         store.setImages([Data([1]), Data([2])])
         await store.startRecognition()
         XCTAssertEqual(store.stage, .review)
@@ -608,12 +604,19 @@ final class BillImportAndPrivacyAuditTests: XCTestCase {
 
     // MARK: - Boundary fixtures
 
+    private static var reviewMetadata: LedgerMetadata {
+        LedgerMetadata(categories: [
+            LedgerCategory(id: "category", name: "餐饮", type: 0, parentId: nil, icon: "fork.knife", color: 0, isBuiltin: true),
+            LedgerCategory(id: "income", name: "退款", type: 1, parentId: nil, icon: "refund", color: 0, isBuiltin: true)
+        ], accounts: [LedgerAccount(id: "account", name: "日常账户", type: 0, initialBalanceCents: 0, isBuiltin: true)])
+    }
+
     private func dto(index: Int = 0, amount: Int64 = 1990, date: Int64 = 1_797_748_518_123, type: Int = 0,
                      account: String? = "account", refund: Bool = false,
                      batchDuplicate: BillOCRBatchDuplicate? = nil, ledgerDuplicates: [BillOCRLedgerDuplicate] = [],
                      missing: [String] = [], defaultSelected: Bool = true) -> BillOCRCandidateDTO {
         BillOCRCandidateDTO(candidateId: "candidate-\(index)", imageIndex: index, type: type, amountCents: amount,
-            date: date, categoryId: "category", accountId: account, note: "咖啡", tags: [],
+            date: date, categoryId: type == 0 ? "category" : "income", accountId: account, note: "咖啡", tags: [],
             isRefundCandidate: refund, missing: missing, duplicateInBatch: batchDuplicate,
             ledgerDuplicates: ledgerDuplicates, defaultSelected: defaultSelected)
     }
@@ -631,7 +634,7 @@ final class BillImportAndPrivacyAuditTests: XCTestCase {
                            isSessionCurrent: @escaping () -> Bool = { true }) -> BillImageImportStore {
         BillImageImportStore(ocrEngine: ocr ?? AuditOCR(), parser: parser ?? AuditParser { images, _ in
             self.response(images.map { self.dto(index: $0.index) })
-        }, committer: committer ?? AuditCommitter(), loadMetadata: { .empty },
+        }, committer: committer ?? AuditCommitter(), loadMetadata: { Self.reviewMetadata },
            notifyLedgerChanged: notify ?? {}, isSessionCurrent: isSessionCurrent)
     }
 

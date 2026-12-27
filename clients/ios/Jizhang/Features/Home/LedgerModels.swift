@@ -70,6 +70,19 @@ struct LedgerCategory: Decodable, Identifiable {
     let icon: String
     let color: Int64
     let isBuiltin: Bool
+
+    static func bookable(in categories: [LedgerCategory]) -> [LedgerCategory] {
+        let parents = Set(categories.compactMap(\.parentId))
+        return categories.filter { !parents.contains($0.id) }
+    }
+
+    static func defaultIncome(in categories: [LedgerCategory]) -> LedgerCategory? {
+        let ordinary = categories.filter {
+            $0.type == LedgerBillKind.income.rawValue && $0.id != "builtin-income-salary"
+                && $0.id != "builtin-income-refund" && !$0.name.contains("工资") && !$0.name.contains("退款")
+        }
+        return ordinary.first { $0.id == "builtin-income-other" } ?? ordinary.first
+    }
 }
 
 struct LedgerAccount: Decodable, Identifiable {

@@ -46,6 +46,52 @@ final class BillImageImportStoreTests: XCTestCase {
         }
     }
 
+    private static var metadata: LedgerMetadata {
+        LedgerMetadata(categories: [
+            LedgerCategory(id: "parent", name: "饮食", type: 0, parentId: nil, icon: "", color: 0, isBuiltin: false),
+            LedgerCategory(id: "cat-1", name: "午餐", type: 0, parentId: "parent", icon: "", color: 0, isBuiltin: false),
+            LedgerCategory(id: "cat-2", name: "交通", type: 0, parentId: nil, icon: "", color: 0, isBuiltin: true),
+            LedgerCategory(id: "income", name: "稿费", type: 1, parentId: nil, icon: "", color: 0, isBuiltin: false),
+        ], accounts: [])
+    }
+
+    func testCategorySuggestionsRequireReviewAndOnlyLiveSameDirectionLeavesCanBeCommitted() async throws {
+        let ocr = MockOCR(summary: BillOCRExtractionSummary(
+            payloads: [BillOCRImagePayload(index: 0, ocrText: "午餐", sourceHint: .auto)], skippedImageIndices: []))
+        let parser = MockParser { _, _ in
+            let items = ["cat-1", "parent", "income", "removed"].enumerated().map { i, category in
+                BillOCRCandidateDTO(candidateId: "row-\(i)", imageIndex: 0, type: 0, amountCents: 1250,
+                    date: 1_766_160_000_123, categoryId: category, accountId: "cash", note: "午餐", tags: [],
+                    isRefundCandidate: false, missing: [], duplicateInBatch: nil, ledgerDuplicates: [],
+                    defaultSelected: true, categorySuggested: i == 0)
+            }
+            return BillOCRParseResponse(items: items, imageResults: [
+                BillOCRImageResultDTO(imageIndex: 0, status: "ok", extractedCount: items.count, errorCode: nil, errorMessage: nil)
+            ], totalExtracted: items.count)
+        }
+        let committer = MockCommitter { op, items in
+            XCTAssertEqual(items.map(\.categoryId), ["cat-1", "cat-2"])
+            XCTAssertEqual(items.map(\.date), [1_766_160_000_123, 1_766_160_000_123])
+            return BillBatchCommitResponse(operationId: op, count: items.count)
+        }
+        let store = BillImageImportStore(ocrEngine: ocr, parser: parser, committer: committer,
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: {})
+        store.setImages([Data([1])])
+        await store.startRecognition()
+        XCTAssertEqual(store.metadata.categoryName("cat-1"), "饮食 / 午餐")
+        XCTAssertEqual(store.candidates.map(\.categoryId), ["cat-1", nil, nil, nil])
+        store.toggleBulkSelection()
+        XCTAssertTrue(store.selectedCandidates.isEmpty)
+        store.chooseCategory("income", for: "row-1")
+        store.chooseCategory("parent", for: "row-1")
+        XCTAssertNil(store.candidates[1].categoryId)
+        store.toggleSelection(id: "row-0")
+        store.chooseCategory("cat-2", for: "row-1")
+        XCTAssertEqual(store.selectedCandidates.count, 2)
+        await store.commitSelected()
+        XCTAssertEqual(store.stage, .committed(count: 2))
+    }
+
     func testRetryParseReusesCachedOCRWithoutRerunningVision() async {
         let ocr = MockOCR(summary: BillOCRExtractionSummary(
             payloads: [BillOCRImagePayload(index: 0, ocrText: "瑞幸咖啡 -19.90", sourceHint: .wechat)],
@@ -72,7 +118,7 @@ final class BillImageImportStoreTests: XCTestCase {
         let committer = MockCommitter { op, items in BillBatchCommitResponse(operationId: op, count: items.count) }
         let store = BillImageImportStore(
             ocrEngine: ocr, parser: parser, committer: committer,
-            loadMetadata: { .empty }, notifyLedgerChanged: {}
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: {}
         )
 
         store.setImages([Data([1, 2, 3])])
@@ -122,7 +168,7 @@ final class BillImageImportStoreTests: XCTestCase {
         }
         let store = BillImageImportStore(
             ocrEngine: ocr, parser: parser, committer: committer,
-            loadMetadata: { .empty }, notifyLedgerChanged: { ledgerBumps += 1 }
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: { ledgerBumps += 1 }
         )
 
         store.setImages([Data([1])])
@@ -167,7 +213,7 @@ final class BillImageImportStoreTests: XCTestCase {
         let committer = MockCommitter { op, items in BillBatchCommitResponse(operationId: op, count: items.count) }
         let store = BillImageImportStore(
             ocrEngine: ocr, parser: parser, committer: committer,
-            loadMetadata: { .empty }, notifyLedgerChanged: {}
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: {}
         )
 
         store.setImages([Data([1])])
@@ -197,7 +243,7 @@ final class BillImageImportStoreTests: XCTestCase {
         let committer = MockCommitter { op, items in BillBatchCommitResponse(operationId: op, count: items.count) }
         let store = BillImageImportStore(
             ocrEngine: ocr, parser: parser, committer: committer,
-            loadMetadata: { .empty }, notifyLedgerChanged: {},
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: {},
             isSessionCurrent: { sessionValid }
         )
 
@@ -234,7 +280,7 @@ final class BillImageImportStoreTests: XCTestCase {
         }
         let store = BillImageImportStore(
             ocrEngine: ocr, parser: parser, committer: committer,
-            loadMetadata: { .empty }, notifyLedgerChanged: {}
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: {}
         )
 
         store.setImages([Data([1])])
@@ -283,7 +329,7 @@ final class BillImageImportStoreTests: XCTestCase {
         }
         let store = BillImageImportStore(
             ocrEngine: ocr, parser: parser, committer: committer,
-            loadMetadata: { .empty }, notifyLedgerChanged: {}
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: {}
         )
 
         store.setImages([Data([1])])

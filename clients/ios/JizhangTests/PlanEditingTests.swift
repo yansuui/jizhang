@@ -34,7 +34,7 @@ final class PlanEditingTests: XCTestCase {
         ]))
     }
 
-    func testNewIncomeUsesCanonicalSalaryContractWithoutLegacyTemplatesOrClientAllocationMath() {
+    func testNewSalaryUsesCanonicalSalaryContractWithoutLegacyTemplatesOrClientAllocationMath() {
         let request = PlanWriteRequest.salary(amount: 12_345, date: 1_793_836_800_000, accountId: "account-1", note: "工资", revision: 3)
         XCTAssertEqual(request.body, .object([
             "operationId": .string(request.operationId), "contractVersion": .integer(1),

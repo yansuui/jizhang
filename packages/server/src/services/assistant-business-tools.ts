@@ -251,15 +251,15 @@ read('funds.read', '查询四用途资金配置、余额、能力或待核对旧
   switch (a['view']) { case 'summary': return funds(c).getSummary(); case 'config': return funds(c).getConfig(); case 'capabilities': return funds(c).capabilities(); default: return funds(c).listIssues(a['limit'], a['offset']); }
 });
 write('funds.configure', '修改四用途分配比例（合计10000，仅影响以后收入）。', { ...operation, expectedRevision: integer, ratiosBps: ratios, timeZone: text }, ['expectedRevision', 'ratiosBps', 'timeZone'], (c, a) => funds(c).updateConfig(a, actor(c)));
-write('funds.review', '核对已有或尚未分配的收入；sources 每项为 salaryId 与 expectedSourceToken。', { ...operation, grantId: text, expectedRevision: integer, ratiosBps: ratios, sources: { ...array, items: sourceRef } }, ['expectedRevision', 'ratiosBps', 'sources'], (c, a) => funds(c).reviewGrant(a, actor(c)));
-read('salaries.read', '分页查询已记录的工资/分配收入及四用途快照。', { ...id, ...page }, [], (c, a) => a['id'] ? { salary: c.services.salaries.getByIdOrThrow(str(a, 'id')) } : {
+write('funds.review', '核对已有或尚未分配的工资；sources 每项为 salaryId 与 expectedSourceToken。', { ...operation, grantId: text, expectedRevision: integer, ratiosBps: ratios, sources: { ...array, items: sourceRef } }, ['expectedRevision', 'ratiosBps', 'sources'], (c, a) => funds(c).reviewGrant(a, actor(c)));
+read('salaries.read', '分页查询工资记录及四用途快照。', { ...id, ...page }, [], (c, a) => a['id'] ? { salary: c.services.salaries.getByIdOrThrow(str(a, 'id')) } : {
   items: c.services.salaries.list(num(a, 'limit', 100), num(a, 'offset')), total: c.services.salaries.count(), limit: num(a, 'limit', 100), offset: num(a, 'offset'), hasMore: num(a, 'offset') + num(a, 'limit', 100) < c.services.salaries.count(),
 });
-write('salary.create', '新增收入并按当前四用途比例分配；不同于普通 income 账单，不要重复记录同一笔钱。', { ...operation, amountCents: money, date: integer, accountId: text, note: { type: 'string', maxLength: 200 }, expectedFundConfigRevision: integer }, ['amountCents', 'date', 'accountId', 'expectedFundConfigRevision'],
+write('salary.create', '仅在明确登记工资时新增工资并按当前比例分配。普通收入、退款或已有收入的分配不能记成工资。', { ...operation, amountCents: money, date: integer, accountId: text, note: { type: 'string', maxLength: 200 }, expectedFundConfigRevision: integer }, ['amountCents', 'date', 'accountId', 'expectedFundConfigRevision'],
   (c, a) => ({ salary: c.services.salaries.create({ ...a, contractVersion: 1 }, { actorId: actor(c) }) }));
-write('salary.update', '修改分配收入并保留服务端版本校验。', { ...id, ...operation, amountCents: money, date: integer, accountId: text, note: { type: 'string', maxLength: 200 }, expectedGrantRevision: integer }, ['id', 'expectedGrantRevision'],
+write('salary.update', '修改工资并保留服务端版本校验。', { ...id, ...operation, amountCents: money, date: integer, accountId: text, note: { type: 'string', maxLength: 200 }, expectedGrantRevision: integer }, ['id', 'expectedGrantRevision'],
   (c, a) => ({ salary: c.services.salaries.update(str(a, 'id'), { ...fields(a, ['id']), contractVersion: 1 }, { actorId: actor(c) }) }));
-write('salary.delete', '删除分配收入及关联资金分配。', { ...id, ...operation, expectedGrantRevision: integer }, ['id', 'expectedGrantRevision'],
+write('salary.delete', '删除工资及关联资金分配。', { ...id, ...operation, expectedGrantRevision: integer }, ['id', 'expectedGrantRevision'],
   (c, a) => c.services.salaries.softDelete(str(a, 'id'), { ...fields(a, ['id']), contractVersion: 1 }, { actorId: actor(c) }));
 
 const planFields = { monthlyIncomeCents: money, essentialMonthlyCents: money, reserveBalanceCents: integer } as const;

@@ -397,7 +397,7 @@ enum BillImportPresentation {
             Button(store.isBulkSelectionActive ? clearTitle : selectTitle) { store.toggleBulkSelection() }
                 .font(.subheadline.weight(.medium))
                 .buttonStyle(.jizhangSecondaryCompact)
-                .accessibilityHint(hasWarnings ? "疑似重复和退款记录需逐笔勾选" : "")
+                .accessibilityHint(hasWarnings ? "建议分类、疑似重复和退款记录需逐笔核对" : "")
         }
     }
 
@@ -462,12 +462,60 @@ enum BillImportPresentation {
                 .accessibilityIdentifier("bill-import-edit-" + candidate.id)
             }
 
+            categoryControl(candidate)
+                .padding(.leading, 56)
+
             ForEach(candidate.warnings) { notice in
                 statusNoticeRow(candidate: candidate, notice: notice)
             }
         }
         .padding(.vertical, 4)
         .jizhangThemedRow()
+    }
+
+    @ViewBuilder private func categoryControl(_ candidate: BillImportCandidate) -> some View {
+        if let type = candidate.type {
+            let choices = store.metadata.categories.filter { $0.type == type.rawValue }
+            if choices.isEmpty {
+                Text("暂无可用的" + type.title + "分类，请先在「我的 → 分类」添加。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Menu {
+                    ForEach(choices) { category in
+                        Button {
+                            store.chooseCategory(category.id, for: candidate.id)
+                        } label: {
+                            if candidate.categoryId == category.id {
+                                Label(category.name, systemImage: "checkmark")
+                            } else {
+                                Text(category.name)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.grid.2x2")
+                        Text(candidate.categorySuggested ? "建议分类" : "分类")
+                        Text(candidate.categoryId.map { store.metadata.categoryName($0) } ?? "请选择" + type.title + "分类")
+                            .multilineTextAlignment(.leading)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(!store.canEditCandidates)
+                .accessibilityIdentifier("bill-import-category-" + candidate.id)
+                if candidate.categorySuggested && !candidate.selected {
+                    Text("请核对建议分类后单独勾选，或点上方分类更改。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            Button("先选择收支类型和分类") { editingCandidate = candidate }
+                .buttonStyle(.borderless).disabled(!store.canEditCandidates)
+        }
     }
 
     private func stackedCandidateContent(_ candidate: BillImportCandidate) -> some View {
@@ -518,14 +566,12 @@ enum BillImportPresentation {
     private func displayTitle(for candidate: BillImportCandidate) -> String {
         let trimmed = candidate.note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        if let catId = candidate.categoryId { return store.metadata.categoryName(catId) }
-        return "未命名消费"
+        return candidate.type.map { "未命名" + $0.title } ?? "未命名账单"
     }
 
     private func displaySubtitle(for candidate: BillImportCandidate) -> String {
-        let cat = candidate.categoryId.map { store.metadata.categoryName($0) } ?? "未选分类"
         let acc = candidate.accountId.map { store.metadata.accountName($0) } ?? "未选账户"
-        var parts = [cat, acc]
+        var parts = [candidate.type?.title ?? "未选类型", acc]
         if let date = candidate.date {
             parts.append(LedgerFormat.timeOnly(date))
         } else {
@@ -833,9 +879,7 @@ enum BillImportPresentation {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: billType) { _, nextType in
-                        if !metadata.categories.contains(where: { $0.id == categoryId && $0.type == nextType.rawValue }) {
-                            categoryId = metadata.categories.first(where: { $0.type == nextType.rawValue })?.id ?? ""
-                        }
+                        categoryId = ""
                         if nextType == .income {
                             fundPurpose = nil
                         }
@@ -858,9 +902,7 @@ enum BillImportPresentation {
 
                 Section {
                     Picker("分类", selection: $categoryId) {
-                        if categoryId.isEmpty || !availableCategories.contains(where: { $0.id == categoryId }) {
-                            Text("请选择分类").tag("")
-                        }
+                        Text("请选择分类").tag("")
                         ForEach(availableCategories) { category in
                             Text(category.name).tag(category.id)
                         }

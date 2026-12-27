@@ -75,7 +75,7 @@ private struct PlanFundGridLayout: Layout {
     @ObservedObject var api: APIClient
     @StateObject private var summary = LedgerResource<LedgerFundSummary>()
     @StateObject private var configuration = LedgerResource<LedgerFundConfiguration>()
-    @StateObject private var incomeEditor = PlanEditorState()
+    @StateObject private var salaryEditor = PlanEditorState()
     @StateObject private var ratioEditor = PlanEditorState()
     @StateObject private var history = PlanHistoryStore()
     @State private var activeSheet: EditorSheet?
@@ -88,7 +88,7 @@ private struct PlanFundGridLayout: Layout {
     @ScaledMetric(relativeTo: .body) private var fundMinimumHeight: CGFloat = 216
 
     private enum EditorSheet: String, Identifiable {
-        case income, ratios, history
+        case salary, income, ratios, history
         var id: String { rawValue }
     }
 
@@ -161,7 +161,8 @@ private struct PlanFundGridLayout: Layout {
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .income: PlanIncomeEditor(api: api, state: incomeEditor)
+            case .salary: PlanSalaryEditor(api: api, state: salaryEditor)
+            case .income: LedgerTransactionEditor(api: api, initialType: .income) { activeSheet = nil }
             case .ratios: PlanRatioEditor(api: api, state: ratioEditor)
             case .history: PlanHistoryView(api: api, history: history)
             }
@@ -216,20 +217,27 @@ private struct PlanFundGridLayout: Layout {
                 HStack(spacing: 10) { incomeButton(palette: palette); historyButton(palette: palette) }
             }
 
-            Text("工资按当前比例拆四份；普通收入留在账单中，可确认按比例分配，不会转成工资。")
+            Text("工资到账后按当前比例分配。普通收入记入账单，可在账单详情中按比例拆四份。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
 
     private func incomeButton(palette: AppThemePalette) -> some View {
-        Button { activeSheet = .income } label: {
-            Label(dynamicTypeSize.isAccessibilitySize ? "新增收入" : "新增收入分配", systemImage: "plus.circle.fill")
+        Menu {
+            Button { activeSheet = .salary } label: {
+                Label("记工资并分配", systemImage: "banknote")
+            }
+            Button { activeSheet = .income } label: {
+                Label("记普通收入", systemImage: "plus.rectangle")
+            }
+        } label: {
+            Label("新增收入", systemImage: "plus.circle.fill")
                 .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                 .foregroundStyle(palette.pillActiveForeground)
                 .frame(maxWidth: .infinity, minHeight: 44).padding(.horizontal, 8)
                 .background(palette.pillActiveBackground, in: Capsule())
-        }.buttonStyle(SpringCardButtonStyle(scale: 0.96)).accessibilityLabel("新增收入分配").accessibilityIdentifier("plan.addIncome")
+        }.accessibilityLabel("新增收入").accessibilityIdentifier("plan.addIncome")
     }
 
     private func historyButton(palette: AppThemePalette) -> some View {

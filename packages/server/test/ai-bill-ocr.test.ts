@@ -13,7 +13,7 @@ const PASSWORD = 'correct horse battery staple';
 const CSRF = { 'x-requested-with': 'fetch' } as const;
 const NOW = dayStart(2026, 11, 22) + 12 * 3_600_000;
 const ENCRYPTION_KEY = 'ab'.repeat(32);
-const API_KEY = 'sk-test-bill-ocr-secret-000000000000';
+const PROVIDER_SECRET_FIXTURE = 'ocr-fixture';
 
 let db: Db;
 let app: FastifyInstance;
@@ -48,10 +48,11 @@ async function configureProvider(mode: 'chat-completions' | 'responses' | 'anthr
       url: urlMap[mode],
       model: 'test-text-model',
       timeoutMs: 15_000,
-      secret: API_KEY,
+      secret: PROVIDER_SECRET_FIXTURE,
     },
   });
   expect(put.statusCode).toBe(200);
+  expect(put.body).not.toContain(PROVIDER_SECRET_FIXTURE);
 }
 
 beforeEach(async () => {
@@ -293,6 +294,59 @@ describe('POST /api/v1/ai/bill-ocr/parse', () => {
 
     const txCount = (db.prepare('SELECT COUNT(*) AS n FROM transactions').get() as { n: number }).n;
     expect(txCount).toBe(1);
+  });
+
+  it('suggests unambiguous live categories for review without assuming an account or changing direction', async () => {
+    await configureProvider();
+    const add = db.prepare(
+      `INSERT INTO categories (id, name, type, icon, color, sort_order, is_builtin, parent_id, deleted, updated_at)
+       VALUES (?, ?, ?, 'tag', 0, 100, 0, ?, ?, ?)`,
+    );
+    add.run('parent', '生活', 0, null, 0, NOW);
+    add.run('book', '书籍', 0, 'parent', 0, NOW);
+    add.run('bonus', '稿费', 1, null, 0, NOW);
+    add.run('removed', '过期分类', 0, null, 1, NOW);
+    add.run('gym-a', '健身', 0, null, 0, NOW);
+    add.run('gym-b', '健身', 0, 'parent', 0, NOW);
+    const base = { type: 'expense', amountYuan: '10.00', date: '2026-12-19', accountId: 'builtin-default-account',
+      note: '未知商户', tags: [], isRefundCandidate: false, missing: [], categoryId: null };
+    fetchResponder = () => chatJson({ items: [
+      { ...base, note: '瑞幸咖啡', missing: ['category'] },
+      { ...base, note: '地铁', accountId: null, missing: ['account', 'category'] },
+      { ...base, categoryId: ' 书籍 ' },
+      { ...base, type: 'income', categoryName: '稿费' },
+      { ...base, note: '咖啡', categoryId: '  book ' },
+      { ...base, note: '健身' },
+      { ...base, note: '地铁站咖啡' },
+      { ...base, note: '生活' },
+      { ...base, note: '过期分类' },
+      { ...base, categoryId: 'bonus', note: '咖啡' },
+      { ...base, type: null, note: '咖啡' },
+      { ...base, type: 'income', note: '咖啡' },
+      { ...base, type: 'income', isRefundCandidate: true, note: '售后退款' },
+      { ...base, note: '购买书籍' },
+      base,
+    ] });
+    const response = await app.inject({ method: 'POST', url: '/api/v1/ai/bill-ocr/parse', headers: authed(),
+      payload: { images: [{ index: 0, ocrText: '仅供测试的明细', sourceHint: 'auto' }], timeZone: 'Asia/Shanghai' } });
+    expect(response.statusCode).toBe(200);
+    const items = response.json().items;
+    expect(items).toHaveLength(15);
+    expect(items[0]).toMatchObject({ categoryId: 'builtin-expense-food', categorySuggested: true, missing: [], defaultSelected: false });
+    expect(items[1]).toMatchObject({ categoryId: 'builtin-expense-transport', categorySuggested: true, missing: ['account'] });
+    expect(items[2]).toMatchObject({ categoryId: 'book', categorySuggested: true, defaultSelected: false });
+    expect(items[3]).toMatchObject({ categoryId: 'bonus', categorySuggested: true, defaultSelected: false });
+    expect(items[4]).toMatchObject({ categoryId: 'book', defaultSelected: true });
+    for (const index of [5, 6, 7, 8, 9, 10, 11, 14]) {
+      expect(items[index]).toMatchObject({ categoryId: null, missing: expect.arrayContaining(['category']), defaultSelected: false });
+    }
+    expect(items[12]).toMatchObject({ categoryId: 'builtin-income-refund', isRefundCandidate: true, defaultSelected: false });
+    expect(items[13]).toMatchObject({ categoryId: 'book', categorySuggested: true, defaultSelected: false });
+    const prompt = JSON.stringify(fetchCalls[0]?.body);
+    expect(prompt).toContain('parentName');
+    expect(prompt).toContain('生活');
+    expect(prompt).not.toContain('过期分类');
+    expect(db.prepare('SELECT COUNT(*) AS n FROM transactions').get()).toEqual({ n: 0 });
   });
 
   it('rejects total extracted items over 100 without truncating', async () => {

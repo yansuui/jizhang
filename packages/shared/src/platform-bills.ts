@@ -439,6 +439,12 @@ function checkRowBudget(budget: ParseBudget, cells: readonly string[]): void {
   }
 }
 
+/** OCR review has no catch-all default. Conflicting signals require an explicit choice. */
+export function suggestExpenseCategory(text: string): string | null {
+  const matches = new Set(EXPENSE_KEYWORDS.filter(([keyword]) => text.includes(keyword)).map(([, name]) => name));
+  return matches.size === 1 ? [...matches][0]! : null;
+}
+
 function categorizeExpense(text: string, sourceCategory: string): string {
   const hay = `${text} ${sourceCategory}`;
   for (const [kw, name] of EXPENSE_KEYWORDS) {

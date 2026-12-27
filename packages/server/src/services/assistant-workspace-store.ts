@@ -168,7 +168,7 @@ export class AssistantWorkspaceStore {
         items = rows.map((v) => ({ id: v.id, title: v.name, ...(v.parent_id ? { subtitle: names.get(v.parent_id) ?? '历史上级标签' } : { subtitle: '顶级标签' }) })); break;
       }
       case 'salary': {
-        items = salaryRows().map((row) => c.services.salaries.getByIdOrThrow(row.id)).map((v) => ({ id: v.id, title: v.note || '分配收入', amountCents: v.amountCents, date: v.date, subtitle: v.accountId })); break;
+        items = salaryRows().map((row) => c.services.salaries.getByIdOrThrow(row.id)).map((v) => ({ id: v.id, title: v.note || '工资', amountCents: v.amountCents, date: v.date, subtitle: v.accountId })); break;
       }
       case 'fund-source': {
         items = salaryRows().map((v) => ({ id: v.id, title: c.services.salaries.getByIdOrThrow(v.id).note || '收入来源', amountCents: v.amount_cents, date: v.date, subtitle: v.account_id,

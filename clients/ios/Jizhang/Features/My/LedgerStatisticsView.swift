@@ -24,6 +24,7 @@ private struct StatisticsReadKey: Equatable {
 @MainActor private struct StatisticsContent: View {
     @ObservedObject var api: APIClient
     @State private var filter = LedgerStatisticsFilter()
+    @State private var previewMonth: String?
     @State private var direction = LedgerBillKind.expense
     @State private var mode: LedgerStatisticsMode
     @State private var allCategories = false
@@ -109,6 +110,7 @@ private struct StatisticsReadKey: Equatable {
         .refreshable { await loadReport(); await loadAccounts(); await loadIcons() }
         .onChange(of: direction) { _, _ in allCategories = false }
         .onChange(of: filter) { _, _ in
+            previewMonth = nil
             allCategories = false
             flowCategories = false
             calendarCursor = nil
@@ -312,7 +314,7 @@ private struct StatisticsReadKey: Equatable {
     }
 
     private func trendCard(_ value: LedgerTrend, palette: AppThemePalette, select: @escaping (String?) -> Void) -> some View {
-        let highlighted = filter.highlighted(in: value.items)
+        let highlighted = value.preview(month: previewMonth, filter: filter)
         let title = filter.period.kind == "year" ? "全年月度收支" : "月度收支趋势"
         return LedgerCard {
             LedgerSectionHeading(title: title, subtitle: value.displayRange)
@@ -321,13 +323,19 @@ private struct StatisticsReadKey: Equatable {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if filter.period.kind == "custom" || filter.period.kind == "last30" {
-                Text("仅统计区间内的收支。点击月份查看整月统计。")
+                Text("仅统计区间内的收支。长按柱形预览，点下方月份查看整月统计。")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("点击柱形或月份查看当月结余、排行和环比。")
+                Text("长按或滑动柱形预览收支，点下方月份查看整月统计。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            trendChart(value.items, highlighted: highlighted?.month, palette: palette, select: select)
+            trendChart(value.items, highlighted: highlighted?.month, palette: palette)
+            if let highlighted {
+                Text(LedgerFormat.monthDisplay(highlighted.month) + " · 收入 " + LedgerFormat.wrappingMoney(highlighted.incomeCents)
+                     + " · 支出 " + LedgerFormat.wrappingMoney(highlighted.netExpenseCents))
+                    .font(.caption.weight(.medium)).monospacedDigit().privacySensitive()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(value.items.reversed()) { point in
                 let selected = highlighted?.month == point.month
                 Button { select(point.month) } label: {
@@ -366,8 +374,7 @@ private struct StatisticsReadKey: Equatable {
         .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func trendChart(_ items: [LedgerTrendPoint], highlighted: String?, palette: AppThemePalette,
-                            select: @escaping (String?) -> Void) -> some View {
+    private func trendChart(_ items: [LedgerTrendPoint], highlighted: String?, palette: AppThemePalette) -> some View {
         let stride = items.count > 6 ? 2 : 1
         let labels = items.enumerated().compactMap { index, point in index % stride == 0 ? point.month : nil }
         return Chart {
@@ -396,7 +403,7 @@ private struct StatisticsReadKey: Equatable {
             "收入": palette.readableTint(palette.incomeTint),
             "支出": palette.readableTint(palette.expenseTint)
         ])
-        .chartXSelection(value: Binding<String?>(get: { highlighted }, set: select))
+        .chartXSelection(value: $previewMonth)
         .chartXAxis {
             AxisMarks(values: labels) { axis in
                 AxisGridLine().foregroundStyle(palette.cardBorder)
@@ -410,7 +417,7 @@ private struct StatisticsReadKey: Equatable {
         }
         .chartYAxisLabel("元")
         .frame(height: 220)
-        .accessibilityLabel("月度收支柱状图，可选择月份。准确金额列在下方。")
+        .accessibilityLabel("月度收支柱状图，可预览收支。点下方月份查看整月统计。")
     }
 
     private func moneyText(_ cents: Int64, font: Font, color: Color) -> some View {

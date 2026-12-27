@@ -127,6 +127,8 @@ export interface AiBillOcrBatchDuplicate {
 export interface AiBillOcrCandidate {
   readonly candidateId: string;
   readonly imageIndex: number;
+  /** A fallback suggestion must be reviewed before selection. */
+  readonly categorySuggested?: boolean;
   readonly type: 0 | 1 | null;
   readonly amountCents: number | null;
   readonly date: number | null;

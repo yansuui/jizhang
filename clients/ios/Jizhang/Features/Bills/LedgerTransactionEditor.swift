@@ -34,11 +34,12 @@ import UIKit
         var id: String { rawValue }
     }
 
-    init(api: APIClient, transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil, onSaved: @escaping () -> Void) {
+    init(api: APIClient, transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil,
+         initialType: LedgerBillKind = .expense, onSaved: @escaping () -> Void) {
         self.api = api
         self.onSaved = onSaved
         self.editing = transaction != nil
-        _store = StateObject(wrappedValue: LedgerTransactionEditorStore(transaction: transaction, refundOf: refundOf))
+        _store = StateObject(wrappedValue: LedgerTransactionEditorStore(transaction: transaction, refundOf: refundOf, initialType: initialType))
         _resolvedOriginals = State(initialValue: refundOf.map { [$0.id: $0] } ?? [:])
     }
 

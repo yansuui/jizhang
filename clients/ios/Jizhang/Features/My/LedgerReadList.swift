@@ -76,6 +76,7 @@ import Combine
     var paginated = false
     var needsMetadata = true
     var footer: String? = nil
+    var onCreate: (([Item]) -> Void)? = nil
     @ViewBuilder let row: (Item, LedgerMetadata) -> Row
     @StateObject private var store = LedgerReadListStore<Item>()
 
@@ -119,8 +120,18 @@ import Combine
         .scrollContentBackground(.hidden)
         .background(palette.canvas)
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .task { await load() }.refreshable { await load() }
-            .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await load() } }
+        .toolbar {
+            if let onCreate {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { onCreate(store.items) } label: {
+                        Label("新增" + title, systemImage: "plus")
+                    }
+                    .disabled(!store.hasLoaded || store.loading)
+                }
+            }
+        }
+        .task { await load() }.refreshable { await load() }
+        .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await load() } }
     }
 
     /// Rounded empty/error/loading cards must not sit inside a themed list cell, otherwise

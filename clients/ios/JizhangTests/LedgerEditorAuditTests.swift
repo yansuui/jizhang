@@ -145,6 +145,80 @@ final class LedgerEditorAuditTests: XCTestCase {
     }
 
     @MainActor
+    func testCatalogCreationsPostToTheirOwnEndpointsAndRefreshOnlyOnValidReceipts() async throws {
+        let api = try client()
+        defer { api.invalidate() }
+        EditorAuditProtocol.configure { transport in
+            XCTAssertEqual(transport.request.httpMethod, "POST")
+            let body = transport.body()
+            switch transport.request.url?.path {
+            case "/api/v1/categories":
+                XCTAssertEqual(body["type"] as? Int, 0)
+                XCTAssertEqual(body["parentId"] as? String, "food")
+                XCTAssertEqual(body["name"] as? String, "早餐")
+                transport.respond(["id": "breakfast", "name": "早餐", "type": 0, "parentId": "food",
+                                   "icon": "other", "color": 0, "isBuiltin": false], status: 201)
+            case "/api/v1/tags/hierarchy":
+                XCTAssertNil(body["parentId"])
+                XCTAssertNil(body["type"])
+                transport.respond(["id": "trip", "name": "出差", "parentId": NSNull(), "count": 0], status: 201)
+            default:
+                XCTFail("Unexpected catalog route")
+                transport.respond([:], status: 404)
+            }
+        }
+        var category = LedgerCatalogDraft(categories: [
+            LedgerCategory(id: "food", name: "餐饮", type: 0, parentId: nil, icon: "food", color: 0, isBuiltin: true)
+        ])
+        category.name = " 早餐 "
+        category.parentID = "food"
+        try await category.create(api: api)
+        XCTAssertEqual(api.ledgerRevision, 1)
+        var tag = LedgerCatalogDraft(tags: [])
+        tag.name = "出差"
+        try await tag.create(api: api)
+        XCTAssertEqual(api.ledgerRevision, 2)
+        tag.name = "另一个标签"
+        do {
+            try await tag.create(api: api)
+            XCTFail("A mismatched receipt must not close the editor as a successful save")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .invalidResponse)
+        }
+        XCTAssertEqual(api.ledgerRevision, 2)
+    }
+
+    @MainActor
+    func testOrdinaryIncomeFromPlanPostsATransactionWithoutCreatingSalary() async throws {
+        let api = try client()
+        defer { api.invalidate() }
+        let writes = EditorAuditWrites()
+        EditorAuditProtocol.configure { transport in
+            if transport.request.httpMethod == "POST" {
+                XCTAssertEqual(transport.request.url?.path, "/api/v1/transactions")
+                let body = transport.body()
+                writes.append(body)
+                transport.respond(Self.savedRow(body, id: "ordinary"))
+            } else { Self.metadata(transport) }
+        }
+        let store = LedgerTransactionEditorStore(initialType: .income)
+        await store.load(api: api)
+        XCTAssertEqual(store.editorMode, .income)
+        XCTAssertEqual(store.draft.categoryId, "income")
+        XCTAssertFalse(store.hasUnsavedChanges)
+        store.draft.amount = "12.50"
+        let saved = await store.save(api: api)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(writes.count, 1)
+        let body = try XCTUnwrap(writes.values.first)
+        XCTAssertEqual(body["type"] as? Int, 1)
+        XCTAssertEqual(body["isRefund"] as? Bool, false)
+        XCTAssertEqual(body["amountCents"] as? Int, 1250)
+        XCTAssertNil(body["expectedFundConfigRevision"])
+        XCTAssertEqual(api.ledgerRevision, 1)
+    }
+
+    @MainActor
     func testNextEntryEvaluatesSavesAndResetsInOneActionWithDistinctOperationIDs() async throws {
         let api = try client()
         defer { api.invalidate() }
@@ -659,6 +733,7 @@ final class LedgerEditorAuditTests: XCTestCase {
         switch transport.request.url?.path {
         case "/api/v1/categories":
             transport.respond(["items": [
+                ["id": "builtin-income-salary", "name": "工资", "type": 1, "parentId": NSNull(), "icon": "salary", "color": 0, "isBuiltin": true],
                 ["id": "food", "name": "餐饮", "type": 0, "parentId": NSNull(), "icon": "food", "color": 0, "isBuiltin": true],
                 ["id": "income", "name": "其他收入", "type": 1, "parentId": NSNull(), "icon": "", "color": 0, "isBuiltin": true],
                 ["id": "refund", "name": "退款", "type": 1, "parentId": NSNull(), "icon": "", "color": 0, "isBuiltin": true]

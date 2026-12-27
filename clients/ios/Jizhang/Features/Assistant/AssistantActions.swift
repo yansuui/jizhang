@@ -55,7 +55,7 @@ enum AssistantPreviewFormat {
         "inserted": "新增数量", "skipped": "跳过数量", "ignored": "忽略数量", "selected": "已选择",
         "initialBalanceCents": "初始余额", "fromAccountId": "转出账户", "toAccountId": "转入账户",
         "parentId": "上级分类", "enabled": "启用", "active": "有效", "cycleStartDay": "周期起始日",
-        "salaryCents": "分配收入", "targetCents": "目标金额", "openingCents": "期初金额",
+        "salaryCents": "工资", "targetCents": "目标金额", "openingCents": "期初金额",
         "limit": "本页条数", "offset": "起始位置", "nextOffset": "后续位置", "hasMore": "还有后续记录",
         "startMonth": "开始月份", "month": "月份", "effectiveMonth": "生效月份", "interval": "间隔",
         "frequency": "频率", "dayOfMonth": "每月日期", "dayOfWeek": "每周日期",

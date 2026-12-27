@@ -1,6 +1,6 @@
 import SwiftUI
 
-@MainActor struct PlanIncomeEditor: View {
+@MainActor struct PlanSalaryEditor: View {
     let api: APIClient
     @ObservedObject var state: PlanEditorState
     @ObservedObject private var mutation: PlanMutation
@@ -17,24 +17,24 @@ import SwiftUI
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("收入金额（元）") {
+                    LabeledContent("工资金额（元）") {
                         TextField("0.00", text: $state.amount).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                            .accessibilityLabel("收入金额，元").accessibilityIdentifier("plan.income.amount")
+                            .accessibilityLabel("工资金额，元").accessibilityIdentifier("plan.income.amount")
                     }.jizhangThemedRow()
                     Picker("到账账户", selection: $state.accountId) {
                         if state.accountId.isEmpty { Text("请选择账户").tag("") }
                         ForEach(state.accounts) { Text($0.name).tag($0.id) }
                     }.jizhangThemedRow()
-                    DatePicker("收入日期（北京时间）", selection: $state.date,
+                    DatePicker("工资日期（北京时间）", selection: $state.date,
                         in: Date(timeIntervalSince1970: 0)...Date.distantFuture, displayedComponents: .date)
                         .environment(\.calendar, LedgerBillDates.calendar).environment(\.timeZone, LedgerBillDates.calendar.timeZone)
                         .jizhangThemedRow()
                     VStack(alignment: .leading, spacing: 6) {
                         Text("备注（可选）").font(.caption).foregroundStyle(.secondary)
-                        TextField("收入说明", text: $state.note, axis: .vertical).lineLimit(2...4).accessibilityLabel("收入备注")
+                        TextField("工资说明", text: $state.note, axis: .vertical).lineLimit(2...4).accessibilityLabel("工资备注")
                     }.jizhangThemedRow()
-                } header: { Text("新增收入分配") } footer: {
-                    Text("新增一笔到账收入并按下方比例分配。已记过的收入请核对原记录，避免重复记入；普通收入在账单中分配，不应重复记成工资。")
+                } header: { Text("新增工资") } footer: {
+                    Text("确认后将写入工资记录，并按下方比例分配。普通收入请选择「新增收入 → 记普通收入」，已记账的收入可直接在原账单中分配。")
                 }.disabled(mutation.locked)
                 if let config = state.config {
                     Section("本次使用的比例") {
@@ -59,7 +59,7 @@ import SwiftUI
                     } label: {
                         HStack {
                             if mutation.busy { ProgressView().tint(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5)) }
-                            Text(mutation.pending == nil ? "确认收入并分配" : "核对结果并重试")
+                            Text(mutation.pending == nil ? "确认工资并分配" : "核对结果并重试")
                         }
                     }.buttonStyle(.jizhangProminent)
                         .disabled(mutation.busy || state.loading || mutation.conflict ||
@@ -68,7 +68,7 @@ import SwiftUI
                 }
             }
             .jizhangThemedList().jizhangDecimalKeyboardToolbar()
-            .navigationTitle("收入分配").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("记工资").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(mutation.busy) } }
             .interactiveDismissDisabled(mutation.busy)
             .task { await state.load(api: api) }
@@ -89,7 +89,7 @@ import SwiftUI
             }
         }
         if mutation.pending != nil && !mutation.busy {
-            Text("原请求已保留，重试使用同一操作编号，不会重复记入。请勿另建相同收入。")
+            Text("原请求已保留，重试使用同一操作编号，不会重复记入。请勿重复登记这笔工资。")
                 .font(.footnote).foregroundStyle(.secondary).jizhangThemedRow()
         }
     }

@@ -398,10 +398,11 @@ enum LedgerEditorExitDisposition: Equatable {
     private var pending: LedgerBillPendingWrite?
     private var key: String { transaction.map { "edit:" + $0.id } ?? "create" }
 
-    init(transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil) {
+    init(transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil, initialType: LedgerBillKind = .expense) {
         self.transaction = transaction
         self.refundOf = refundOf
-        let initial = LedgerTransactionDraft(transaction: transaction, refundOf: refundOf)
+        var initial = LedgerTransactionDraft(transaction: transaction, refundOf: refundOf)
+        if transaction == nil && refundOf == nil { initial.type = initialType }
         draft = initial
         exitBaseline = initial
         if transaction == nil && refundOf != nil { generatedRefundNote = initial.note }
@@ -454,7 +455,7 @@ enum LedgerEditorExitDisposition: Equatable {
                 facts = purpose.billPurpose
             }
             guard owner == api.identity, generation == ticket, !Task.isCancelled else { return }
-            metadata = LedgerMetadata(categories: categories.items, accounts: accounts.items)
+            metadata = LedgerMetadata(categories: LedgerCategory.bookable(in: categories.items), accounts: accounts.items)
             if let latest {
                 let previousAmount = draft.amount
                 let fresh = LedgerTransactionDraft(transaction: latest)
@@ -481,8 +482,14 @@ enum LedgerEditorExitDisposition: Equatable {
                     else { draft.accountId = accounts.items.first?.id ?? "" }
                 }
                 if draft.categoryId.isEmpty {
-                    let matching = categories.items.filter { $0.type == draft.type.rawValue }
-                    draft.categoryId = (draft.isRefund ? matching.first { $0.name.contains("退款") } : nil)?.id ?? matching.first?.id ?? ""
+                    let matching = metadata.categories.filter { $0.type == draft.type.rawValue }
+                    if draft.isRefund {
+                        draft.categoryId = matching.first { $0.name.contains("退款") }?.id ?? matching.first?.id ?? ""
+                    } else if draft.type == .income {
+                        draft.categoryId = LedgerCategory.defaultIncome(in: matching)?.id ?? ""
+                    } else {
+                        draft.categoryId = matching.first?.id ?? ""
+                    }
                 }
             }
             if !hasEstablishedExitBaseline && pending == nil {
@@ -582,9 +589,9 @@ enum LedgerEditorExitDisposition: Equatable {
             draft.type = .income
             draft.purpose = nil
             let incomeCategories = metadata.categories.filter { $0.type == LedgerBillKind.income.rawValue }
-            let preferred = incomeCategories.first(where: { !$0.name.contains("退款") }) ?? incomeCategories.first
+            let preferred = LedgerCategory.defaultIncome(in: incomeCategories)
             let currentCategory = incomeCategories.first(where: { $0.id == draft.categoryId })
-            if currentCategory == nil || (wasRefund && currentCategory?.name.contains("退款") == true) {
+            if currentCategory == nil || wasRefund {
                 draft.categoryId = preferred?.id ?? ""
             }
         case .refund:

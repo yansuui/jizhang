@@ -29,6 +29,7 @@ struct BillOCRCandidateDTO: Decodable, Equatable {
     let duplicateInBatch: BillOCRBatchDuplicate?
     let ledgerDuplicates: [BillOCRLedgerDuplicate]
     let defaultSelected: Bool
+    var categorySuggested: Bool? = nil
 }
 
 struct BillOCRImageResultDTO: Decodable, Equatable {

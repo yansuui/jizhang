@@ -1,9 +1,82 @@
 import Foundation
 
 struct LedgerTag: Decodable, Identifiable {
+    let id: String
     let name: String
+    let parentId: String?
     let count: Int
-    var id: String { name }
+}
+
+struct LedgerCatalogDraft: Identifiable {
+    enum Kind: String {
+        case category = "分类"
+        case tag = "标签"
+
+        var path: String { self == .category ? "/categories" : "/tags/hierarchy" }
+        var nameLimit: Int { self == .category ? 40 : 32 }
+    }
+
+    struct Parent: Identifiable {
+        let id: String
+        let name: String
+    }
+
+    let kind: Kind
+    let parents: [Parent]
+    var id: Kind { kind }
+    var name = ""
+    var direction = LedgerBillKind.expense
+    var parentID = ""
+
+    init(categories: [LedgerCategory]) {
+        kind = .category
+        parents = categories.filter { $0.type == LedgerBillKind.expense.rawValue && $0.parentId == nil }
+            .map { Parent(id: $0.id, name: $0.name) }
+    }
+
+    init(tags: [LedgerTag]) {
+        kind = .tag
+        parents = tags.filter { $0.parentId == nil }.map { Parent(id: $0.id, name: $0.name) }
+    }
+
+    var allowsParent: Bool { kind == .tag || direction == .expense }
+    var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var validationMessage: String? {
+        if trimmedName.isEmpty { return "请填写" + kind.rawValue + "名称。" }
+        if trimmedName.utf16.count > kind.nameLimit { return "名称最多 \(kind.nameLimit) 个字符。" }
+        if kind == .tag, trimmedName.rangeOfCharacter(from: CharacterSet(charactersIn: ",，").union(.newlines)) != nil {
+            return "请一次添加一个标签，名称中不能包含逗号或换行。"
+        }
+        if allowsParent, !parentID.isEmpty, !parents.contains(where: { $0.id == parentID }) {
+            return "请重新选择上级" + kind.rawValue + "。"
+        }
+        return nil
+    }
+
+    var body: JSONValue? {
+        guard validationMessage == nil else { return nil }
+        var fields: [String: JSONValue] = ["name": .string(trimmedName)]
+        if kind == .category { fields["type"] = .integer(Int64(direction.rawValue)) }
+        // The tag endpoint expects an omitted parent for a top-level tag.
+        if allowsParent, !parentID.isEmpty { fields["parentId"] = .string(parentID) }
+        return .object(fields)
+    }
+
+    @MainActor func create(api: APIClient) async throws {
+        guard let body else { throw APIError.invalidResponse }
+        let expectedParent = allowsParent && !parentID.isEmpty ? parentID : nil
+        switch kind {
+        case .category:
+            let created: LedgerCategory = try await api.request(kind.path, method: "POST", body: body)
+            guard !created.id.isEmpty, created.type == direction.rawValue,
+                  created.parentId == expectedParent, created.name == trimmedName else { throw APIError.invalidResponse }
+        case .tag:
+            let created: LedgerTag = try await api.request(kind.path, method: "POST", body: body)
+            guard !created.id.isEmpty, created.parentId == expectedParent,
+                  created.name == trimmedName else { throw APIError.invalidResponse }
+        }
+        api.notifyLedgerChanged()
+    }
 }
 
 struct LedgerSalary: Decodable, Identifiable {
@@ -16,11 +89,6 @@ struct LedgerSalary: Decodable, Identifiable {
 }
 
 struct LedgerSalaryDetail: Decodable {
-    struct Allocation: Decodable, Identifiable {
-        let categoryId: String
-        let amountCents: Int64
-        var id: String { categoryId }
-    }
     struct Grant: Decodable {
         let grantId: String
         let revision: Int
@@ -34,8 +102,15 @@ struct LedgerSalaryDetail: Decodable {
     let date: Int64
     let note: String
     let accountId: String
-    let allocations: [Allocation]
     let fundGrant: Grant?
+
+    // A historical group grant describes all its sources together, even if its total happens to match.
+    var individualGrant: Grant? {
+        guard let grant = fundGrant, !grant.grantId.hasPrefix("legacy-group:"),
+              !grant.grantId.hasPrefix("salary:") || grant.grantId == "salary:" + id,
+              grant.sourceAmountCents == amountCents else { return nil }
+        return grant
+    }
 }
 
 struct LedgerRecurringRule: Decodable, Identifiable {

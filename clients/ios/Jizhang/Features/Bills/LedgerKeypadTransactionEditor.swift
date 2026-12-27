@@ -114,7 +114,7 @@ struct LedgerKeypadTransactionEditor: View {
                                 .strokeBorder(palette.cardBorder, lineWidth: 0.75)
                         )
 
-                        Text("资金用途为选填；不指定时，可在「计划 → 未归类账单」中补选或按比例拆四份。工资请用「计划 → 新增收入分配」。")
+                        Text("资金用途为选填；不指定时，可在「计划 → 未归类账单」中补选或按比例拆四份。工资请用「计划 → 新增收入 → 记工资并分配」。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 4)
