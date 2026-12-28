@@ -116,9 +116,16 @@ struct AssistantTransactionReceipt: View {
     private var purpose: String { transaction.fundPurpose?.title ?? "未设置" }
     private var amount: String { transaction.sign + LedgerFormat.money(transaction.amountCents) }
     private var symbol: String {
-        transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right")
+        guard let metadata else {
+            return transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right")
+        }
+        return LedgerCategoryVisuals.symbol(for: transaction, metadata: metadata)
     }
     private var tint: Color { transaction.type == .income ? palette.incomeTint : palette.expenseTint }
+    private var symbolTint: Color {
+        guard let metadata else { return tint }
+        return LedgerCategoryVisuals.color(for: transaction, metadata: metadata, palette: palette)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -134,8 +141,8 @@ struct AssistantTransactionReceipt: View {
     private var summary: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.readableTint(tint, on: tint.opacity(0.10), minimumContrast: 4.5)).frame(width: 32, height: 32)
-                .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(palette.readableTint(symbolTint, on: symbolTint.opacity(0.10), minimumContrast: 4.5)).frame(width: 32, height: 32)
+                .background(symbolTint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
@@ -194,15 +201,22 @@ struct AssistantTransactionLine: View {
     private var category: String { metadata?.categoryName(transaction.categoryId) ?? "分类未知" }
     private var account: String { metadata?.accountName(transaction.accountId) ?? "账户未知" }
     private var symbol: String {
-        transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right")
+        guard let metadata else {
+            return transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right")
+        }
+        return LedgerCategoryVisuals.symbol(for: transaction, metadata: metadata)
     }
     private var tint: Color { transaction.type == .income ? palette.incomeTint : palette.expenseTint }
+    private var symbolTint: Color {
+        guard let metadata else { return tint }
+        return LedgerCategoryVisuals.color(for: transaction, metadata: metadata, palette: palette)
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.readableTint(tint, on: tint.opacity(0.10), minimumContrast: 4.5)).frame(width: 28, height: 28)
-                .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(palette.readableTint(symbolTint, on: symbolTint.opacity(0.10), minimumContrast: 4.5)).frame(width: 28, height: 28)
+                .background(symbolTint.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(transaction.note.isEmpty ? category : transaction.note)

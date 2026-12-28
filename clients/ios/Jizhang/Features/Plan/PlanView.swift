@@ -79,16 +79,15 @@ private struct PlanFundGridLayout: Layout {
     @StateObject private var ratioEditor = PlanEditorState()
     @StateObject private var history = PlanHistoryStore()
     @State private var activeSheet: EditorSheet?
-    @State private var coverageExpanded = true
+    @State private var coverageExpanded = false
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var fundMinimumHeight: CGFloat = 216
 
     private enum EditorSheet: String, Identifiable {
-        case salary, income, ratios, history
+        case salary, income, ratios, history, guide
         var id: String { rawValue }
     }
 
@@ -96,29 +95,25 @@ private struct PlanFundGridLayout: Layout {
         let palette = preset.palette(for: colorScheme)
         ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 44, subtitle: "为生活留足空间，也为未来做好准备。")
+                AtmosphericHeaderBackdrop(height: 12)
 
                 VStack(alignment: .leading, spacing: 16) {
                     heroSummaryCard(palette: palette)
                         .staggeredAppear(index: 0)
+
+                    if let error = summary.error {
+                        LedgerErrorView(message: error, showingPrevious: summary.value != nil) { Task { await loadSummary() } }
+                    }
 
                     if let value = summary.value {
                         if !value.coverage.complete {
                             coverageNotice(value.coverage, palette: palette)
                                 .staggeredAppear(index: 1)
                         }
-                        fourPurposeGrid(value, palette: palette)
+                        purposeSection(value, palette: palette)
                             .staggeredAppear(index: 2)
-                        Text("更新于 " + LedgerFormat.date(value.asOf, time: true))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                    } else if summary.loading {
-                        LedgerCard { LedgerLoadingView(title: "正在读取四用途资金…") }
-                    }
-
-                    if let error = summary.error {
-                        LedgerErrorView(message: error, showingPrevious: summary.value != nil) { Task { await loadSummary() } }
+                    } else {
+                        historyButton(palette: palette)
                     }
 
                     if let value = configuration.value {
@@ -131,6 +126,12 @@ private struct PlanFundGridLayout: Layout {
 
                     historyReferenceCard(palette: palette)
                         .staggeredAppear(index: 4)
+                    if let value = summary.value {
+                        Text("更新于 " + LedgerFormat.date(value.asOf, time: true))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
@@ -141,7 +142,8 @@ private struct PlanFundGridLayout: Layout {
         .coordinateSpace(name: AtmosphericHeaderBackdrop.coordinateSpaceName)
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
-        .navigationTitle("计划")
+        .navigationTitle("四用途资金")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 NavigationLink { LedgerSalariesView(api: api) } label: {
@@ -165,65 +167,82 @@ private struct PlanFundGridLayout: Layout {
             case .income: LedgerTransactionEditor(api: api, initialType: .income) { activeSheet = nil }
             case .ratios: PlanRatioEditor(api: api, state: ratioEditor)
             case .history: PlanHistoryView(api: api, history: history)
+            case .guide:
+                PlanPurposeGuide(ratios: configuration.error == nil && !configuration.loading
+                    ? configuration.value?.config.ratiosBps : nil)
             }
         }
     }
 
     private func heroSummaryCard(palette: AppThemePalette) -> some View {
-        HeroOverviewCard {
-            HStack(alignment: .center) {
-                Text("四用途资金池")
-                    .font(.subheadline.weight(.bold))
-                Spacer()
-                StatusBadgePill(title: "持续结转", color: palette.accent)
-            }
-
-            if let value = summary.value {
-                let combinedBalance = LedgerPurpose.allCases.reduce(Int64(0)) { $0 + value.balances[$1] }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(value.coverage.complete ? "四用途结转合计" : "已归类部分合计")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    PlanMoneyText(
-                        cents: combinedBalance,
-                        font: .system(.largeTitle, design: .rounded).weight(.bold),
-                        color: combinedBalance < 0 ? palette.warningTint : .primary
-                    )
+        VStack(alignment: .leading, spacing: 14) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    heroAmount(palette: palette).fixedSize(horizontal: true, vertical: true)
+                    Spacer(minLength: 0)
+                    PlanWalletIllustration(palette: palette)
                 }
-
-                SegmentedRatioBar(
-                    segments: LedgerPurpose.allCases.map { purpose in
-                        let cents = value.balances[purpose]
-                        return RatioSegment(
-                            id: purpose.rawValue,
-                            label: purpose.title,
-                            value: Double(max(0, cents)),
-                            detail: LedgerFormat.money(cents),
-                            color: palette.purposeColor(purpose)
-                        )
-                    },
-                    barHeight: 11,
-                    showLegend: true
-                )
-            } else {
-                Text("工资与普通收入的已确认分配计入四用途，余额跨月持续结转不归零。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                heroAmount(palette: palette)
             }
+            Text("把收入按比例分成四份。记支出时选「资金用途」，就能看到每份还剩多少。")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
 
-            if dynamicTypeSize >= .xxxLarge {
-                VStack(spacing: 10) { incomeButton(palette: palette); historyButton(palette: palette) }
-            } else {
-                HStack(spacing: 10) { incomeButton(palette: palette); historyButton(palette: palette) }
+            let actions = dynamicTypeSize >= .xxxLarge
+                ? AnyLayout(VStackLayout(spacing: 10))
+                : AnyLayout(HStackLayout(spacing: 10))
+            actions {
+                incomeButton
+                Button { activeSheet = .guide } label: {
+                    Label("怎么用", systemImage: "questionmark.circle")
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(SpringCardButtonStyle(scale: 0.96))
+                .accessibilityLabel("四用途怎么用")
+                .accessibilityIdentifier("plan.guide")
             }
-
-            Text("工资到账后按当前比例分配。普通收入记入账单，可在账单详情中按比例拆四份。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .font(.subheadline.weight(.semibold))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(
+            LinearGradient(colors: palette.widgetGradient, startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+        )
+        .shadow(color: Color.black.opacity(palette.isDark ? 0.22 : 0.10), radius: 14, y: 6)
     }
 
-    private func incomeButton(palette: AppThemePalette) -> some View {
+    private func heroAmount(palette: AppThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let value = summary.value {
+                if value.isEmpty {
+                    Text("还没有分配记录").font(.subheadline)
+                    Text("从第一笔工资开始").font(.title2.bold())
+                } else {
+                    let balance = value.combinedBalance
+                    Text(value.coverage.complete ? "余额合计 · 跨月保留" : "暂计余额 · 仅含已归类部分")
+                        .font(.subheadline.weight(.medium))
+                    PlanMoneyText(
+                        cents: balance,
+                        font: .system(.largeTitle, design: .rounded).weight(.bold),
+                        color: balance < 0
+                            ? palette.readableTint(palette.warningTint, on: palette.widgetGradient[0], minimumContrast: 4.5)
+                            : .white
+                    )
+                }
+            } else if summary.error != nil {
+                Text("暂时无法读取余额").font(.headline)
+            } else {
+                ProgressView("正在读取余额…").tint(.white)
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var incomeButton: some View {
         Menu {
             Button { activeSheet = .salary } label: {
                 Label("记工资并分配", systemImage: "banknote")
@@ -233,34 +252,57 @@ private struct PlanFundGridLayout: Layout {
             }
         } label: {
             Label("新增收入", systemImage: "plus.circle.fill")
-                .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-                .foregroundStyle(palette.pillActiveForeground)
-                .frame(maxWidth: .infinity, minHeight: 44).padding(.horizontal, 8)
-                .background(palette.pillActiveBackground, in: Capsule())
+                .foregroundStyle(.black)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.white, in: Capsule())
         }.accessibilityLabel("新增收入").accessibilityIdentifier("plan.addIncome")
     }
 
     private func historyButton(palette: AppThemePalette) -> some View {
         Button { activeSheet = .history } label: {
-            Label(dynamicTypeSize.isAccessibilitySize ? "分配核对" : "分配与核对", systemImage: "list.bullet.clipboard")
-                .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, minHeight: 44).padding(.horizontal, 8)
-                .background(palette.elevatedRow, in: Capsule())
-        }.buttonStyle(SpringCardButtonStyle(scale: 0.96)).accessibilityLabel("分配与核对").accessibilityIdentifier("plan.history")
+            HStack(spacing: 4) {
+                Text("分配与核对")
+                Image(systemName: "chevron.right").font(.caption2.bold())
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(palette.readableTint(palette.accent, on: palette.canvas, minimumContrast: 4.5))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("plan.history")
     }
 
-    private func fourPurposeGrid(_ value: LedgerFundSummary, palette: AppThemePalette) -> some View {
-        return PlanFundGridLayout(spacing: 12) {
-            ForEach(LedgerPurpose.allCases) { purpose in
-                NavigationLink {
-                    LedgerFundDetailView(api: api, purpose: purpose, summary: value)
-                } label: {
-                    fundCard(purpose, summary: value, palette: palette)
+    private var sectionHeadingLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+    }
+
+    private func purposeSection(_ value: LedgerFundSummary, palette: AppThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeadingLayout {
+                Text(value.purposeSectionTitle)
+                    .font(.headline.bold())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                historyButton(palette: palette)
+            }
+            let grid = dynamicTypeSize >= .xxLarge
+                ? AnyLayout(VStackLayout(spacing: 12))
+                : AnyLayout(PlanFundGridLayout(spacing: 12))
+            grid {
+                ForEach(LedgerPurpose.allCases) { purpose in
+                    NavigationLink {
+                        LedgerFundDetailView(api: api, purpose: purpose, summary: value)
+                    } label: {
+                        fundCard(purpose, summary: value, palette: palette)
+                    }
+                    .buttonStyle(SpringCardButtonStyle())
+                    .accessibilityLabel(purpose.title + "，" + purpose.examples)
+                    .accessibilityValue(value.purposeBalanceDescription(purpose))
+                    .accessibilityHint("查看累计收入、支出与相关记录")
+                    .accessibilityIdentifier("plan.purpose." + purpose.rawValue)
                 }
-                .buttonStyle(SpringCardButtonStyle())
-                .accessibilityLabel(purpose.title + "，" + (value.coverage.complete ? "当前可用 " : "暂计余额 ") + LedgerFormat.money(value.balances[purpose]))
-                .accessibilityHint("查看用途余额与相关记录")
             }
         }
     }
@@ -268,54 +310,47 @@ private struct PlanFundGridLayout: Layout {
     private func fundCard(_ purpose: LedgerPurpose, summary: LedgerFundSummary, palette: AppThemePalette) -> some View {
         let color = palette.purposeColor(purpose)
         let balance = summary.balances[purpose]
-        let funded = summary.fundingCents(for: purpose)
-        let spent = summary.totals.grossSpent[purpose]
-        let remainingRatio = summary.remainingFundingRatio(for: purpose)
-
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                LedgerSymbol(name: purpose.symbol, color: color)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Image(systemName: purpose.symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.readableTint(color, on: color.opacity(0.18), minimumContrast: 4))
+                    .frame(width: 30, height: 30)
+                    .background(color.opacity(0.15), in: Circle())
                 Text(purpose.title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.primary)
-                Text(summary.coverage.complete ? "当前可用" : "暂计余额")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline.bold()).foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.bold()).foregroundStyle(.secondary)
             }
-            PlanMoneyText(
-                cents: balance,
-                font: .system(.title3, design: .rounded).weight(.bold),
-                color: balance < 0 ? palette.warningTint : .primary
-            )
-            CursorProgressBar(progress: remainingRatio, tint: color, height: 6, showCursor: true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("已计入").foregroundStyle(.secondary)
-                PlanMoneyText(cents: funded, font: .caption, color: .secondary)
-                Text("已支出").foregroundStyle(.secondary)
-                PlanMoneyText(cents: spent, font: .caption, color: .secondary)
+            Text(purpose.examples)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !summary.isEmpty {
+                PlanMoneyText(
+                    cents: balance,
+                    font: .system(.title3, design: .rounded).weight(.bold),
+                    color: balance < 0 ? palette.warningTint : .primary
+                )
             }
-            .font(.caption2)
         }
-        .frame(maxWidth: .infinity, minHeight: fundMinimumHeight, maxHeight: .infinity, alignment: .topLeading)
-        .padding(16)
-        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(14)
+        .background(
+            LinearGradient(colors: [color.opacity(palette.isDark ? 0.10 : 0.07), .clear],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: shape
         )
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.20 : 0.04), radius: 12, y: 5)
+        .background(palette.cardSurface, in: shape)
+        .overlay(shape.strokeBorder(palette.cardBorder, lineWidth: 0.75))
     }
 
     private func ratioCard(_ value: LedgerFundConfiguration, palette: AppThemePalette) -> some View {
         LedgerCard {
-            HStack(alignment: .center) {
-                LedgerSectionHeading(title: "收入分配比例", subtitle: "当前设置用于之后的收入分配")
+            sectionHeadingLayout {
+                LedgerSectionHeading(title: "收入分配比例")
                 Button { activeSheet = .ratios } label: {
                     Label("调整", systemImage: "slider.horizontal.3")
                         .font(.caption.weight(.semibold))
@@ -327,6 +362,7 @@ private struct PlanFundGridLayout: Layout {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(SpringCardButtonStyle(scale: 0.94))
+                .accessibilityLabel("调整收入分配比例")
                 .accessibilityIdentifier("plan.editRatios")
             }
 
@@ -342,11 +378,16 @@ private struct PlanFundGridLayout: Layout {
                     )
                 },
                 barHeight: 10,
-                showLegend: true,
+                showLegend: dynamicTypeSize < .xxLarge,
                 showPercentBadge: false
             )
+            .accessibilityHidden(dynamicTypeSize >= .xxLarge)
 
-            Text("已有分配以确认时的记录为准，不会随当前比例重新计算。")
+            if dynamicTypeSize >= .xxLarge {
+                PlanRatioRows(ratios: value.config.ratiosBps)
+            }
+
+            Text("调整只影响今后的分配，已确认的金额保持不变。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -393,10 +434,10 @@ private struct PlanFundGridLayout: Layout {
                 withAnimation(AppMotion.resolve(AppMotion.snappy, reduceMotion: reduceMotion)) { coverageExpanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "exclamationmark.circle.fill")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(palette.warningTint)
-                    Text("智能发现 · 部分资金待核对")
+                    Text(coverage.reviewTitle)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(palette.warningTint)
                     Spacer()
@@ -404,15 +445,16 @@ private struct PlanFundGridLayout: Layout {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("部分资金待核对")
+            .accessibilityLabel(coverage.reviewTitle)
             .accessibilityValue(coverageExpanded ? "已展开" : "已收起")
             .accessibilityHint(coverageExpanded ? "收起核对项目" : "展开核对项目")
 
             if coverageExpanded {
-                Text("下面的余额仅反映已归类部分，完成核对后即可看到完整可用额度。")
+                Text("以下记录尚未计入余额，请核对分配或补选用途。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -421,7 +463,7 @@ private struct PlanFundGridLayout: Layout {
                         Button { activeSheet = .history } label: {
                             coverageRow(
                                 symbol: "banknote.fill",
-                                text: "待分配工资 \(coverage.unallocatedSalaryCount) 笔 · " + LedgerFormat.money(coverage.unallocatedSalaryCents),
+                                text: "待分配工资 \(coverage.unallocatedSalaryCount) 笔 · " + LedgerFormat.wrappingMoney(coverage.unallocatedSalaryCents),
                                 action: "去核对",
                                 palette: palette
                             )
@@ -432,9 +474,9 @@ private struct PlanFundGridLayout: Layout {
                         NavigationLink { LedgerUnclassifiedBillsView(api: api) } label: {
                             coverageRow(
                                 symbol: "tray.full.fill",
-                                text: "未归类账单 \(coverage.unassignedTransactionCount) 笔 · " + LedgerFormat.money(coverage.unassignedTransactionCents),
+                                text: "未归类账单 \(coverage.unassignedTransactionCount) 笔 · " + LedgerFormat.wrappingMoney(coverage.unassignedTransactionCents),
                                 action: "选用途",
-                                detail: "工资以外的收入和退款按当前比例拆四份，不进工资记录。",
+                                detail: "支出补选用途，普通收入可以按比例拆四份。",
                                 palette: palette
                             )
                         }
@@ -444,9 +486,9 @@ private struct PlanFundGridLayout: Layout {
                         NavigationLink { LedgerUnallocatedRefundView(api: api) } label: {
                             coverageRow(
                                 symbol: "arrow.uturn.backward.circle.fill",
-                                text: "退款待核对 \(coverage.invalidRefundCount) 笔 · " + LedgerFormat.money(coverage.unresolvedRefundCents),
+                                text: "退款待核对 \(coverage.invalidRefundCount) 笔 · " + LedgerFormat.wrappingMoney(coverage.unresolvedRefundCents),
                                 action: "去分配",
-                                detail: "退款也按当前比例拆进四用途，不会记成工资。",
+                                detail: "按当前比例分配这笔退款，原支出金额不变。",
                                 palette: palette
                             )
                         }
@@ -467,13 +509,13 @@ private struct PlanFundGridLayout: Layout {
                 }
             }
         }
-        .padding(18)
-        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.bottom, coverageExpanded ? 14 : 0)
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(palette.warningTint.opacity(0.32), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.22 : 0.045), radius: 14, y: 6)
     }
 
     private func coverageRow(symbol: String, text: String, action: String, detail: String? = nil, palette: AppThemePalette) -> some View {

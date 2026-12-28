@@ -266,16 +266,15 @@ struct LedgerTransactionRow: View {
         let palette = preset.palette(for: colorScheme)
         let isIncome = transaction.type == .income
         let semanticColor: Color = isIncome ? palette.incomeTint : palette.expenseTint
-        let symbol = transaction.isRefund
-            ? "arrow.uturn.backward"
-            : (isIncome ? "arrow.down.left" : "arrow.up.right")
+        let symbol = LedgerCategoryVisuals.symbol(for: transaction, metadata: metadata)
+        let symbolColor = LedgerCategoryVisuals.color(for: transaction, metadata: metadata, palette: palette)
         let display = LedgerTransactionRowDisplay.make(transaction: transaction, metadata: metadata)
         let subtitleText = display.subtitleParts.joined(separator: " · ")
         let kindLabel = transaction.isRefund ? "退款" : (isIncome ? "收入" : "支出")
         let amountSummary = hideAmount ? "金额已隐藏" : (transaction.sign + LedgerFormat.money(transaction.amountCents))
 
         HStack(alignment: .center, spacing: 12) {
-            LedgerSymbol(name: symbol, color: semanticColor)
+            LedgerSymbol(name: symbol, color: symbolColor)
             VStack(alignment: .leading, spacing: 4) {
                 Text(display.title)
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)

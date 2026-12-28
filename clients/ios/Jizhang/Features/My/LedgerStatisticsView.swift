@@ -123,11 +123,14 @@ private struct StatisticsReadKey: Equatable {
         case .categories:
             categoriesCard(report, palette: palette)
         case .flow:
-            StatisticsFlowChart(api: api, report: report, palette: palette, icons: icons.value ?? [:], expanded: $flowCategories)
+            if !flowCategories {
+                StatisticsFlowChart(api: api, report: report, palette: palette, icons: icons.value ?? [:], expanded: $flowCategories)
+            }
             if flowCategories {
                 LedgerCard {
+                    LedgerSectionHeading(title: "全部支出分类", subtitle: "点击分类查看账单明细")
                     ranking(report.expenseCategories, report: report, kind: .expense, palette: palette)
-                    Button("收起分类") { flowCategories = false }.buttonStyle(.jizhangSecondary)
+                    Button("返回流向图") { flowCategories = false }.buttonStyle(.jizhangSecondary)
                 }
             }
         case .calendar:
@@ -249,14 +252,17 @@ private struct StatisticsReadKey: Equatable {
                 Label(income ? "这段时间没有收入账单" : "这段时间没有支出账单", systemImage: "chart.pie")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
-                if !listOnly {
+                // The chart and the detailed list are alternate presentations of the
+                // same categories. Keeping both on screen makes every category appear
+                // twice after expanding the list.
+                if !listOnly && !allCategories {
                     StatisticsTreemap(api: api, report: report, kind: direction, palette: palette, icons: icons.value ?? [:], expanded: $allCategories)
                 }
                 if allCategories || listOnly {
                     ranking(items, report: report, kind: direction, palette: palette)
                 }
                 if !listOnly {
-                    Button(allCategories ? "收起分类" : "查看全部 \(items.count) 个分类") { allCategories.toggle() }
+                    Button(allCategories ? "返回分类图" : "查看全部 \(items.count) 个分类") { allCategories.toggle() }
                         .buttonStyle(.jizhangSecondary)
                 }
             }

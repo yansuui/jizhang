@@ -114,10 +114,54 @@ final class LedgerContractTests: XCTestCase {
         XCTAssertEqual(window.timeZone, "Asia/Shanghai")
     }
 
+    func testPurposeHintFollowsEntryTypeAndSelection() {
+        var draft = LedgerTransactionDraft()
+        XCTAssertTrue(draft.purposeHint.contains("待核对"))
+        XCTAssertFalse(draft.purposeHint.contains("拆四份"))
+        draft.purpose = .essentials
+        XCTAssertTrue(draft.purposeHint.contains("日常必要"))
+        XCTAssertTrue(draft.purposeHint.contains("扣除"))
+        draft.type = .income
+        XCTAssertTrue(draft.purposeHint.contains("计入"))
+        draft.purpose = nil
+        XCTAssertTrue(draft.purposeHint.contains("拆四份"))
+    }
+
+    func testFourPurposeStartPromptRequiresCompleteAndUnusedFunds() throws {
+        let zero = LedgerPurposeAmounts(growth: 0, reserve: 0, essentials: 0, joy: 0)
+        let spent = LedgerPurposeAmounts(growth: 0, reserve: 0, essentials: 2_000, joy: 0)
+        func snapshot(complete: Bool, used: Bool) -> LedgerFundSummary {
+            let amount = used ? spent : zero
+            let totals = LedgerFundSummary.Totals(funded: amount, income: zero, grossSpent: amount, refunded: zero)
+            let coverage = LedgerFundSummary.Coverage(
+                complete: complete, unallocatedSalaryCount: 0, unallocatedSalaryCents: 0,
+                unassignedTransactionCount: complete ? 0 : 1, unassignedTransactionCents: complete ? 0 : 100,
+                invalidRefundCount: 0, unresolvedRefundCents: 0, issueCount: 0, unknownUnallocatedSalaryCount: 0
+            )
+            return LedgerFundSummary(contractVersion: 1, asOf: 0, balances: zero, totals: totals,
+                                     coverage: coverage, snapshotToken: "sample")
+        }
+        let empty = snapshot(complete: true, used: false)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(empty.purposeSectionTitle, "四种用途")
+        XCTAssertEqual(empty.purposeBalanceDescription(.joy), "暂无记录")
+        let paidDown = snapshot(complete: true, used: true)
+        XCTAssertFalse(paidDown.isEmpty)
+        XCTAssertEqual(paidDown.purposeBalanceDescription(.essentials), "余额 ¥0.00")
+        let pending = snapshot(complete: false, used: false)
+        XCTAssertFalse(pending.isEmpty)
+        XCTAssertTrue(pending.coverage.reviewTitle.contains("未归类账单 1 笔"))
+    }
+
     func testFundSummaryKeepsCumulativeNegativeBalanceAndIncompleteCoverage() throws {
         let summary = try decode(LedgerFundSummary.self, Self.fundSummary)
         XCTAssertNoThrow(try summary.validate())
         XCTAssertEqual(summary.balances.essentials, -7_000)
+        XCTAssertFalse(summary.isEmpty)
+        XCTAssertEqual(summary.combinedBalance, 23_000)
+        XCTAssertEqual(summary.purposeBalanceDescription(.essentials), "暂计余额 ¥-70.00")
+        XCTAssertTrue(summary.coverage.reviewTitle.contains("工资 1 笔"))
+        XCTAssertTrue(summary.coverage.reviewTitle.contains("其他记录"))
         XCTAssertEqual(summary.totals.grossSpent.essentials, 10_000)
         XCTAssertEqual(summary.totals.refunded.essentials, 3_000)
         XCTAssertFalse(summary.coverage.complete)

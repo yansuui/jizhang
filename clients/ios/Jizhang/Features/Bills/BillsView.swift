@@ -629,8 +629,8 @@ struct LedgerBillDetailContent: View {
         VStack(spacing: 20) {
             LedgerCard {
                 VStack(spacing: 12) {
-                    LedgerSymbol(name: transaction.isRefund ? "arrow.uturn.backward" : (transaction.type == .income ? "arrow.down.left" : "arrow.up.right"),
-                                 color: transaction.type == .income ? palette.incomeTint : palette.expenseTint)
+                    LedgerSymbol(name: LedgerCategoryVisuals.symbol(for: transaction, metadata: metadata),
+                                 color: LedgerCategoryVisuals.color(for: transaction, metadata: metadata, palette: palette))
                     Text(transaction.kindTitle).font(.subheadline).foregroundStyle(.secondary)
                     Text(transaction.sign + LedgerFormat.money(transaction.amountCents))
                         .font(.system(.largeTitle, design: .rounded).weight(.semibold)).monospacedDigit()

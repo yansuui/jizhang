@@ -98,6 +98,9 @@ final class RefundWorkflowAndStyleTests: XCTestCase {
     func testCategoryVisualsResolvesKnownIconsAndHexColors() {
         XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "food", type: .expense), "fork.knife")
         XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "transport", type: .expense), "car.fill")
+        XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "other", type: .expense, categoryName: "咖啡"), "cup.and.saucer.fill")
+        XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "other", type: .expense, categoryName: "自定义分类"), "ticket.fill")
+        XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "other", type: .income, categoryName: "其他收入"), "banknote.fill")
         XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "food", type: .income, isRefund: true), "arrow.uturn.backward")
         XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "unknown", type: .income), "arrow.down.left")
         XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: nil, type: .expense), "arrow.up.right")

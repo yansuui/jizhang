@@ -175,7 +175,9 @@ struct LedgerCategoryGrid: View {
             }
             ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
                 let tint = LedgerCategoryVisuals.color(for: category, index: index, palette: palette)
-                let symbol = LedgerCategoryVisuals.symbol(icon: category.icon, type: billKind, isRefund: isRefund && category.name.contains("退款"))
+                let symbol = LedgerCategoryVisuals.symbol(icon: category.icon, type: billKind,
+                                                         categoryName: category.name,
+                                                         isRefund: isRefund && category.name.contains("退款"))
                 categoryTile(
                     id: category.id,
                     name: category.name,

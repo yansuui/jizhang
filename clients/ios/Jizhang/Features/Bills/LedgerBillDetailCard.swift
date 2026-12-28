@@ -154,13 +154,14 @@ import SwiftUI
     private func hero(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
         let income = value.type == .income
         let tint = income ? palette.incomeTint : palette.expenseTint
+        let categoryTint = LedgerCategoryVisuals.color(for: value, metadata: metadata, palette: palette)
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(systemName: LedgerCategoryVisuals.symbol(for: value, metadata: metadata))
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(categoryTint)
                     .frame(width: 48, height: 48)
-                    .background(tint.opacity(palette.isDark ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(categoryTint.opacity(palette.isDark ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(metadata.categoryName(value.categoryId))

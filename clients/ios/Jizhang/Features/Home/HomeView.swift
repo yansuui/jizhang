@@ -116,22 +116,20 @@ enum HomePrivacyPresentation {
             .task(id: api.ledgerRevision) { await loadRecent() }
     }
 
-    /// 首页「最近账单」与账单页共用同一张弹窗卡片：不推入新页面，不丢失当前滚动与查询。
+    /// 首页只保留账户状态、快捷操作和最近活动。详细统计与资金用途由专属页面承载。
     private var scroll: some View {
         let palette = preset.palette(for: colorScheme)
         return ScrollView {
             VStack(spacing: 0) {
-                AtmosphericHeaderBackdrop(height: 44, subtitle: "把每一笔，记在心里。")
+                AtmosphericHeaderBackdrop(height: 28)
 
-                VStack(alignment: .leading, spacing: 14) {
-                    balanceSection(palette: palette)
+                VStack(alignment: .leading, spacing: 16) {
+                    overviewSection(palette: palette)
                         .staggeredAppear(index: 0)
-                    monthSection(palette: palette)
+                    quickActions(palette: palette)
                         .staggeredAppear(index: 1)
-                    quickGrid(palette: palette)
-                        .staggeredAppear(index: 2)
                     recentSection(palette: palette)
-                        .staggeredAppear(index: 3)
+                        .staggeredAppear(index: 2)
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 28)
@@ -156,18 +154,15 @@ enum HomePrivacyPresentation {
     }
 
     @ViewBuilder
-    private func balanceSection(palette: AppThemePalette) -> some View {
-        if let value = balances.value {
-            let ratios = HomePrivacyPresentation.assetRatios(
-                assets: value.totalAssetsCents, liabilities: value.totalLiabilitiesCents, hidden: balanceHidden
-            )
-
+    private func overviewSection(palette: AppThemePalette) -> some View {
+        if let balance = balances.value {
+            let monthly = month.value?.items.last
             HeroOverviewCard {
                 HStack(alignment: .center) {
                     HStack(spacing: 8) {
                         Text("资产总览")
                             .font(.subheadline.weight(.bold))
-                        StatusBadgePill(title: "\(value.items.count) 个账户", color: palette.accent)
+                        StatusBadgePill(title: "\(balance.items.count) 个账户", color: palette.accent)
                     }
                     Spacer()
                     Button {
@@ -181,16 +176,16 @@ enum HomePrivacyPresentation {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(SpringCardButtonStyle(scale: 0.92))
-                    .accessibilityLabel(balanceHidden ? "显示余额" : "隐藏余额")
+                    .accessibilityLabel(balanceHidden ? "显示金额" : "隐藏金额")
                     .accessibilityIdentifier("home-balance-privacy")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("账户总余额")
+                    Text("当前余额")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     RollingMoneyText(
-                        text: HomePrivacyPresentation.money(value.totalBalanceCents, hidden: balanceHidden),
+                        text: HomePrivacyPresentation.money(balance.totalBalanceCents, hidden: balanceHidden),
                         font: .system(size: 34, weight: .bold, design: .rounded),
                         color: .primary,
                         minimumScaleFactor: 0.75
@@ -198,52 +193,37 @@ enum HomePrivacyPresentation {
                     .lineLimit(1)
                     .layoutPriority(1)
                     .privacySensitive()
-                    .accessibilityLabel("账户总余额")
-                    .accessibilityValue(balanceHidden ? "金额已隐藏" : LedgerFormat.money(value.totalBalanceCents))
+                    .accessibilityLabel("当前余额")
+                    .accessibilityValue(balanceHidden ? "金额已隐藏" : LedgerFormat.money(balance.totalBalanceCents))
                 }
 
-                Divider().opacity(0.6)
-
-                HStack(spacing: 16) {
-                    assetSubColumn(
-                        title: "总资产",
-                        value: HomePrivacyPresentation.money(value.totalAssetsCents, hidden: balanceHidden),
-                        progress: ratios.assets,
-                        tint: balanceHidden ? Color.secondary : palette.chartPalette[0]
-                    )
-                    assetSubColumn(
-                        title: "总负债",
-                        value: HomePrivacyPresentation.money(value.totalLiabilitiesCents, hidden: balanceHidden),
-                        progress: ratios.liabilities,
-                        tint: balanceHidden ? Color.secondary : palette.chartPalette[1]
-                    )
-                }
-
-                if !value.items.isEmpty {
-                    VStack(spacing: 8) {
-                        ForEach(Array(value.items.prefix(3).enumerated()), id: \.element.id) { index, account in
-                            HStack(spacing: 10) {
-                                Circle()
-                                    .fill(AccountBrandColor.color(name: account.name, type: account.type, fallbackIndex: index, palette: palette))
-                                    .frame(width: 8, height: 8)
-                                Text(account.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(HomePrivacyPresentation.money(account.balanceCents, hidden: balanceHidden))
-                                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .layoutPriority(1)
-                                    .privacySensitive()
-                                    .accessibilityLabel("账户余额")
-                                    .accessibilityValue(balanceHidden ? "金额已隐藏" : LedgerFormat.money(account.balanceCents))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
+                if let monthly {
+                    Divider().opacity(0.6)
+                    let surplus = monthly.surplusCents ?? (monthly.incomeCents - monthly.netExpenseCents)
+                    HStack(spacing: 10) {
+                        LedgerMetric(
+                            title: "本月收入",
+                            value: HomePrivacyPresentation.money(monthly.incomeCents, hidden: balanceHidden),
+                            tint: balanceHidden ? .secondary : palette.incomeTint
+                        )
+                        LedgerMetric(
+                            title: "本月支出",
+                            value: HomePrivacyPresentation.money(monthly.netExpenseCents, hidden: balanceHidden),
+                            tint: balanceHidden ? .secondary : palette.expenseTint
+                        )
+                        LedgerMetric(
+                            title: "本月结余",
+                            value: HomePrivacyPresentation.money(surplus, hidden: balanceHidden),
+                            tint: balanceHidden ? .secondary : palette.accent
+                        )
+                    }
+                    .privacySensitive()
+                } else if month.loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取本月摘要…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -270,151 +250,59 @@ enum HomePrivacyPresentation {
             }
         } else if balances.loading {
             HeroOverviewCard { LedgerLoadingView(title: "正在读取账户余额…") }
+        } else if let error = balances.error {
+            LedgerErrorView(message: error, showingPrevious: false) { Task { await loadBalances() } }
         }
-        if let error = balances.error {
-            LedgerErrorView(message: error, showingPrevious: balances.value != nil) { Task { await loadBalances() } }
-        }
-    }
-
-    private func assetSubColumn(title: String, value: String, progress: Double, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            RollingMoneyText(
-                text: value,
-                font: .system(.subheadline, design: .rounded).weight(.bold),
-                color: .primary,
-                minimumScaleFactor: 0.75
-            )
-            .lineLimit(1)
-            .layoutPriority(1)
-            .privacySensitive()
-            CursorProgressBar(progress: progress, tint: tint, height: 5, showCursor: false)
-                .privacySensitive()
-                .accessibilityHidden(balanceHidden)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func monthSection(palette: AppThemePalette) -> some View {
-        if let point = month.value?.items.last {
-            LedgerCard {
-                HStack(alignment: .center) {
-                    LedgerSectionHeading(
-                        title: "本月收支",
-                        subtitle: LedgerFormat.monthDisplay(point.month) + " · 收入包含工资与退款"
-                    )
-                    NavigationLink { LedgerStatisticsView(api: api) } label: {
-                        HStack(spacing: 4) {
-                            Text("统计").font(.caption.weight(.semibold))
-                            Image(systemName: "chevron.right").font(.caption2.weight(.bold))
-                        }
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(palette.accentSoft, in: Capsule())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SpringCardButtonStyle(scale: 0.94))
-                }
-                HStack(spacing: 18) {
-                    LedgerMetric(
-                        title: "本月收入",
-                        value: HomePrivacyPresentation.money(point.incomeCents, hidden: balanceHidden),
-                        tint: balanceHidden ? Color.secondary : palette.incomeTint
-                    )
-                    .privacySensitive()
-                    LedgerMetric(
-                        title: "本月支出",
-                        value: HomePrivacyPresentation.money(point.netExpenseCents, hidden: balanceHidden),
-                        tint: balanceHidden ? Color.secondary : palette.expenseTint
-                    )
-                    .privacySensitive()
-                }
-                SegmentedRatioBar(
-                    segments: [
-                        RatioSegment(id: "income", label: "收入",
-                                     value: HomePrivacyPresentation.chartValue(point.incomeCents, hidden: balanceHidden),
-                                     detail: HomePrivacyPresentation.money(point.incomeCents, hidden: balanceHidden),
-                                     color: balanceHidden ? Color.secondary : palette.incomeTint),
-                        RatioSegment(id: "expense", label: "支出",
-                                     value: HomePrivacyPresentation.chartValue(point.netExpenseCents, hidden: balanceHidden),
-                                     detail: HomePrivacyPresentation.money(point.netExpenseCents, hidden: balanceHidden),
-                                     color: balanceHidden ? Color.secondary : palette.expenseTint)
-                    ],
-                    barHeight: 10,
-                    showLegend: false,
-                    showPercentBadge: !balanceHidden
-                )
-                .opacity(balanceHidden ? 0.28 : 1)
-                .privacySensitive()
-            }
-            .transaction { transaction in
-                if balanceHidden {
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
-                }
-            }
-        } else if month.loading {
-            LedgerCard { LedgerLoadingView(title: "正在读取本月收支…") }
-        } else if month.value != nil {
-            LedgerCard { LedgerEmptyView(title: "暂无本月收支数据", symbol: "chart.bar") }
-        }
-        if let error = month.error {
+        if let error = month.error, balances.value != nil {
             LedgerErrorView(message: error, showingPrevious: month.value != nil) { Task { await loadMonth() } }
         }
     }
 
-    private func quickGrid(palette: AppThemePalette) -> some View {
-        let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-        return LazyVGrid(columns: columns, spacing: 12) {
-            billsEntry {
-                quickTile(
-                    title: "全部账单",
-                    subtitle: "按日查看每笔收支",
-                    symbol: "list.bullet.rectangle",
-                    color: palette.chartPalette[0],
-                    palette: palette
-                )
+    private func quickActions(palette: AppThemePalette) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+        return LazyVGrid(columns: columns, spacing: 8) {
+            if let onRecord {
+                Button(action: onRecord) {
+                    compactAction(title: "记一笔", symbol: "plus.circle.fill", color: palette.accent, palette: palette)
+                }
+                .buttonStyle(SpringCardButtonStyle(scale: 0.96))
+                .accessibilityLabel("记一笔")
             }
-            .buttonStyle(SpringCardButtonStyle())
+            Button { showingBillOCR = true } label: {
+                compactAction(title: "识图", symbol: "doc.text.viewfinder", color: palette.chartPalette[1], palette: palette)
+            }
+            .buttonStyle(SpringCardButtonStyle(scale: 0.96))
+            .accessibilityLabel("图片识账")
+
+            billsEntry {
+                compactAction(title: "账单", symbol: "list.bullet.rectangle", color: palette.chartPalette[0], palette: palette)
+            }
+            .buttonStyle(SpringCardButtonStyle(scale: 0.96))
+            .accessibilityLabel("全部账单")
 
             planEntry {
-                quickTile(
-                    title: "四用途资金",
-                    subtitle: "结转余额与比例分配",
-                    symbol: "square.grid.2x2.fill",
-                    color: palette.chartPalette[2],
-                    palette: palette
-                )
+                compactAction(title: "计划", symbol: "chart.pie", color: palette.chartPalette[2], palette: palette)
             }
-            .buttonStyle(SpringCardButtonStyle())
-
-            NavigationLink { LedgerStatisticsView(api: api) } label: {
-                quickTile(
-                    title: "收支统计",
-                    subtitle: "分类结构与月度趋势",
-                    symbol: "chart.bar.xaxis",
-                    color: palette.chartPalette[1],
-                    palette: palette
-                )
-            }
-            .buttonStyle(SpringCardButtonStyle())
-
-            NavigationLink { LedgerItemsView(api: api) } label: {
-                quickTile(
-                    title: "物品陈列",
-                    subtitle: "日均成本与贴纸柜",
-                    symbol: "shippingbox.fill",
-                    color: palette.chartPalette[3],
-                    palette: palette
-                )
-            }
-            .buttonStyle(SpringCardButtonStyle())
+            .buttonStyle(SpringCardButtonStyle(scale: 0.96))
+            .accessibilityLabel("四用途资金")
         }
+    }
+
+    private func compactAction(title: String, symbol: String, color: Color, palette: AppThemePalette) -> some View {
+        VStack(spacing: 8) {
+            LedgerSymbol(name: symbol, color: color)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: 72)
+        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+        )
     }
 
     /// Standalone previews retain a usable destination; the app always switches the existing root.
@@ -434,89 +322,50 @@ enum HomePrivacyPresentation {
         }
     }
 
-    private func quickTile(
-        title: String,
-        subtitle: String,
-        symbol: String,
-        color: Color,
-        palette: AppThemePalette
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                LedgerSymbol(name: symbol, color: color)
-                Spacer()
-                Image(systemName: "arrow.up.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
-        )
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.20 : 0.04), radius: 12, y: 5)
-    }
-
+    @ViewBuilder
     private func recentSection(palette: AppThemePalette) -> some View {
-        LedgerCard {
-            HStack(alignment: .center) {
-                LedgerSectionHeading(title: "最近账单")
-                billsEntry {
-                    HStack(spacing: 4) {
-                        Text("全部").font(.caption.weight(.semibold))
-                        Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+        if let value = recent.value, !value.items.isEmpty {
+            LedgerCard {
+                HStack(alignment: .center) {
+                    LedgerSectionHeading(title: "最近账单")
+                    billsEntry {
+                        HStack(spacing: 4) {
+                            Text("查看全部").font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(palette.accentSoft, in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .foregroundStyle(palette.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(palette.accentSoft, in: Capsule())
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(SpringCardButtonStyle(scale: 0.94))
+                    .accessibilityLabel("查看全部账单")
                 }
-                .buttonStyle(SpringCardButtonStyle(scale: 0.94))
-                .accessibilityLabel("全部账单")
-            }
-            if let value = recent.value {
-                if value.items.isEmpty {
-                    LedgerEmptyView(title: "还没有账单", message: "已有账单会同步显示在这里。", symbol: "list.bullet.rectangle")
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(value.items) { transaction in
-                            Button { selectBill(transaction.id) } label: {
-                                LedgerTransactionRow(transaction: transaction, metadata: value.metadata, hideAmount: balanceHidden)
-                                    .privacySensitive()
-                                    .transaction { transaction in
-                                        if balanceHidden {
-                                            transaction.animation = nil
-                                            transaction.disablesAnimations = true
-                                        }
+                VStack(spacing: 0) {
+                    ForEach(Array(value.items.prefix(5))) { transaction in
+                        Button { selectBill(transaction.id) } label: {
+                            LedgerTransactionRow(transaction: transaction, metadata: value.metadata, hideAmount: balanceHidden)
+                                .privacySensitive()
+                                .transaction { transaction in
+                                    if balanceHidden {
+                                        transaction.animation = nil
+                                        transaction.disablesAnimations = true
                                     }
-                            }
-                            .buttonStyle(SpringCardButtonStyle(scale: 0.985))
-                            if transaction.id != value.items.last?.id {
-                                Divider().padding(.leading, 54).opacity(0.6)
-                            }
+                                }
+                        }
+                        .buttonStyle(SpringCardButtonStyle(scale: 0.985))
+                        if transaction.id != value.items.prefix(5).last?.id {
+                            Divider().padding(.leading, 54).opacity(0.6)
                         }
                     }
                 }
-            } else if recent.loading {
-                LedgerLoadingView()
             }
-            if let error = recent.error {
-                LedgerErrorView(message: error, showingPrevious: recent.value != nil) { Task { await loadRecent() } }
-            }
+        } else if recent.loading {
+            LedgerCard { LedgerLoadingView(title: "正在读取最近账单…") }
+        } else if let error = recent.error {
+            LedgerErrorView(message: error, showingPrevious: recent.value != nil) { Task { await loadRecent() } }
         }
     }
 
@@ -528,7 +377,7 @@ enum HomePrivacyPresentation {
     }
     private func loadRecent() async {
         await recent.load {
-            async let page: LedgerPage<LedgerTransaction> = api.request("/transactions?limit=8&offset=0")
+            async let page: LedgerPage<LedgerTransaction> = api.request("/transactions?limit=5&offset=0")
             async let metadata = LedgerMetadata.load(api: api)
             let (loadedPage, loadedMetadata) = try await (page, metadata)
             return LedgerRecentData(items: loadedPage.items, metadata: loadedMetadata)

@@ -234,10 +234,18 @@ enum LedgerFundRefresh {
                 VStack(alignment: .leading, spacing: 12) {
                     Label(purpose.title, systemImage: purpose.symbol).font(.headline)
                         .foregroundStyle(palette.readableTint(palette.purposeColor(purpose), minimumContrast: 4.5))
+                    Text(purpose.examples).font(.subheadline).foregroundStyle(.secondary)
                     PlanMoneyText(cents: current.balances[purpose], font: .system(.largeTitle, design: .rounded).weight(.semibold),
                                   color: current.balances[purpose] < 0 ? palette.warningTint : .primary)
                     Text(current.coverage.complete ? "当前累计余额" : "已确认部分的暂计余额，仍有数据待核对")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if current.fundingCents(for: purpose) > 0 {
+                        CursorProgressBar(progress: current.remainingFundingRatio(for: purpose),
+                                          tint: palette.purposeColor(purpose))
+                            .accessibilityLabel("余额占累计计入金额的比例")
+                    }
+                    Text("累计计入 " + LedgerFormat.wrappingMoney(current.fundingCents(for: purpose)))
+                        .font(.subheadline).monospacedDigit().privacySensitive()
                     if liveSummary.loading { ProgressView("更新累计余额…").font(.caption) }
                 }.padding(.vertical, 12).jizhangThemedRow()
             }
@@ -245,7 +253,7 @@ enum LedgerFundRefresh {
                 LedgerErrorView(message: "累计余额：" + error, showingPrevious: true) { Task { await refresh() } }.jizhangThemedRow()
             }
             Section("累计构成") {
-                LedgerFieldRow(title: "比例分配计入（含普通收入）", value: LedgerFormat.money(current.totals.funded[purpose])).jizhangThemedRow()
+                LedgerFieldRow(title: "按比例分配（含普通收入）", value: LedgerFormat.money(current.totals.funded[purpose])).jizhangThemedRow()
                 LedgerFieldRow(title: "单用途已归类收入", value: LedgerFormat.money(current.totals.income[purpose])).jizhangThemedRow()
                 LedgerFieldRow(title: "原始支出", value: LedgerFormat.money(current.totals.grossSpent[purpose])).jizhangThemedRow()
                 LedgerFieldRow(title: "已确认归属退款", value: LedgerFormat.money(current.totals.refunded[purpose])).jizhangThemedRow()
@@ -286,7 +294,7 @@ enum LedgerFundRefresh {
                     .task(id: records.shareRevision) { await records.loadShare(for: salary, api: api) }
                 }
             } header: {
-                Text("工资分配证据 · \(records.allocations.count)")
+                Text("工资分配记录 · \(records.allocations.count)")
             } footer: {
                 Text("只显示最近的工资记录，普通收入不转成工资。历史合并分配显示整组金额，不是每笔工资各自的金额。")
             }

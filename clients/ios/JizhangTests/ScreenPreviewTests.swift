@@ -7,6 +7,60 @@ import XCTest
 /// They support visual review; they do not claim live-provider or physical-device acceptance.
 final class ScreenPreviewTests: XCTestCase {
     @MainActor
+    func testFourPurposeOverviewAndGuideAtCompactWidth() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        let scenarios = ["plan-empty", "plan-balances", "plan-pending-large-dark"]
+        for name in scenarios {
+            let empty = name == "plan-empty"
+            let pending = name == "plan-pending-large-dark"
+            let ready = expectation(description: name)
+            ready.expectedFulfillmentCount = 2
+            CoreMockURLProtocol.setHandler { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(request.httpMethod, "GET")
+                let json: String
+                switch url.path {
+                case "/api/v1/financial-funds/config":
+                    json = """
+                    {"contractVersion":1,"config":{"revision":1,"timeZone":"Asia/Shanghai",
+                     "ratiosBps":{"growth":2500,"reserve":1500,"essentials":5000,"joy":1000}}}
+                    """
+                case "/api/v1/financial-funds/summary":
+                    let zero = #"{"growth":0,"reserve":0,"essentials":0,"joy":0}"#
+                    let funded = #"{"growth":250000,"reserve":150000,"essentials":500000,"joy":100000}"#
+                    let spent = #"{"growth":0,"reserve":0,"essentials":185000,"joy":\#(pending ? 102000 : 46000)}"#
+                    let balance = #"{"growth":250000,"reserve":150000,"essentials":315000,"joy":\#(pending ? -2000 : 54000)}"#
+                    json = """
+                    {"contractVersion":1,"asOf":1793836800000,"snapshotToken":"preview","balances":\(empty ? zero : balance),
+                     "totals":{"funded":\(empty ? zero : funded),"income":\(zero),"refunded":\(zero),"grossSpent":\(empty ? zero : spent)},
+                     "coverage":{"complete":\(!pending),"unallocatedSalaryCount":0,"unallocatedSalaryCents":0,
+                     "unassignedTransactionCount":\(pending ? 2 : 0),"unassignedTransactionCents":\(pending ? 5600 : 0),
+                     "invalidRefundCount":0,"unresolvedRefundCents":0,"issueCount":0,"unknownUnallocatedSalaryCount":0}}
+                    """
+                default:
+                    XCTFail("Unexpected plan request")
+                    throw URLError(.badURL)
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                             headerFields: ["Content-Type": "application/json"]))
+                ready.fulfill()
+                return (response, Data(json.utf8))
+            }
+            try await captureJizhangPreview(name, ready: ready, appearance: pending ? .dark : .light, captureBottom: pending) {
+                PlanView(api: api).environment(\.dynamicTypeSize, pending ? .accessibility1 : .large)
+            }
+        }
+        try await captureJizhangPreview("plan-purpose-guide", wrapsInNavigationStack: false, appearance: .light) {
+            PlanPurposeGuide(ratios: LedgerPurposeAmounts(growth: 2501, reserve: 1499, essentials: 5000, joy: 1000))
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
     func testAssistantExecutionStepsAtCompactWidth() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CoreMockURLProtocol.self]

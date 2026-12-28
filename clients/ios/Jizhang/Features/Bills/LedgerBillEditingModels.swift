@@ -288,6 +288,19 @@ struct LedgerTransactionDraft: Equatable {
         }
     }
 
+    /// Both entry styles explain the selected purpose before saving an ordinary bill.
+    var purposeHint: String {
+        if let purpose {
+            return type == .expense
+                ? "这笔支出会从「\(purpose.title)」的余额中扣除。"
+                : "这笔收入会计入「\(purpose.title)」。"
+        }
+        if type == .income {
+            return "普通收入可选一个资金用途，也可稍后在「计划 → 待核对」按比例拆四份。工资请在「计划 → 新增收入」登记。"
+        }
+        return "选填「资金用途」，这笔支出会从对应余额中扣除。也可稍后在「计划 → 待核对」补选。"
+    }
+
     static func amountText(_ cents: Int64) -> String {
         "\(cents / 100)." + String(format: "%02lld", cents % 100)
     }
