@@ -11,6 +11,7 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  *   GET    /api/v1/accounts/balances     every live account's balance + the total
  *   POST   /api/v1/accounts              create
  *   PATCH  /api/v1/accounts/:id          edit
+ *   POST   /api/v1/accounts/:id/status   suspend or resume without removing history or balances
  *   DELETE /api/v1/accounts/:id          soft delete (builtin + last-one refuse)
  *   POST   /api/v1/accounts/:id/move     `{dir:-1|1}`
  *   GET    /api/v1/tags                  vocabulary with usage counts
@@ -155,6 +156,12 @@ export async function registerMasterDataRoutes(
     return reply.send(updated);
   });
 
+  app.post('/api/v1/accounts/:id/status', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { service } = getServices(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    return reply.send(service.setAccountDisabled(requireId(request), body['disabled'], body['expectedUpdatedAt']));
+  });
+
   app.delete('/api/v1/accounts/:id', async (request: FastifyRequest, reply: FastifyReply) => {
       const { service } = getServices(request);
     service.deleteAccount(requireId(request));
@@ -224,9 +231,7 @@ export async function registerMasterDataRoutes(
   });
 
   app.get('/api/v1/accounts/:id/usage', async (request: FastifyRequest, reply: FastifyReply) => {
-      const { service } = getServices(request);
-    const id = requireId(request);
-    service.getAccountOrThrow(id);
-    return reply.send({ transactions: service.countTransactionsForAccount(id) });
+    const { service } = getServices(request);
+    return reply.send(service.accountUsage(requireId(request)));
   });
 }

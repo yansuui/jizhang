@@ -187,6 +187,17 @@ afterEach(async () => {
 });
 
 describe('review', () => {
+  it('does not bypass account suspension by auto-creating a second platform account', async () => {
+    db.prepare("INSERT INTO accounts(id,name,type,disabled,updated_at) VALUES ('wallet','微信',4,1,1)").run();
+    const response = await inject('POST', `/api/v1/assistant/conversations/${conversationId}/import-batches`, {
+      files: [fileEntry('wechat.csv', wechatCsv)], clientRequestId: 'fixture-suspended', analyse: false,
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.message).toContain('已停用');
+    expect(db.prepare("SELECT id,disabled FROM accounts WHERE name='微信'").all()).toEqual([{ id: 'wallet', disabled: 1 }]);
+    expect(db.prepare('SELECT COUNT(*) FROM transactions').pluck().get()).toBe(0);
+  });
+
   it('rejects a review while analysis is running and requires an explicit assignment', async () => {
     const { batchId } = await createBatch();
     const rows = await allRows(batchId);

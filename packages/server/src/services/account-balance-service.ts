@@ -28,6 +28,9 @@ import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row
 
 export interface AccountBalanceDto {
   readonly accountId: string;
+  readonly disabled: boolean;
+  readonly isBuiltin: boolean;
+  readonly updatedAt: number;
   /** Sent along so a caller can render a row before master data has loaded. */
   readonly name: string;
   readonly type: number;
@@ -57,6 +60,9 @@ interface AccountRow {
   readonly name: string;
   readonly type: number;
   readonly initial_balance_cents: number;
+  readonly disabled: number;
+  readonly is_builtin: number;
+  readonly updated_at: number;
 }
 
 interface TransactionRow extends LedgerTransactionRow {
@@ -92,7 +98,7 @@ export class AccountBalanceService {
   balances(): AccountBalancesResult {
     const accounts = this.db
       .prepare(
-        'SELECT id, name, type, initial_balance_cents FROM accounts WHERE deleted = 0 ORDER BY sort_order, name',
+        'SELECT id, name, type, initial_balance_cents, disabled, is_builtin, updated_at FROM accounts WHERE deleted = 0 ORDER BY sort_order, name, id',
       )
       .all() as AccountRow[];
 
@@ -157,7 +163,10 @@ export class AccountBalanceService {
       if (flow === undefined) {
         throw new Error(`No balance was computed for account ${row.id}.`);
       }
-      return { ...flow, name: row.name, type: row.type };
+      return {
+        ...flow, name: row.name, type: row.type,
+        disabled: row.disabled === 1, isBuiltin: row.is_builtin === 1, updatedAt: row.updated_at,
+      };
     });
 
     // One call produces all three figures, so the net and its two parts cannot drift apart.

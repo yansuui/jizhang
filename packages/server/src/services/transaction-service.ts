@@ -344,7 +344,7 @@ export interface TransactionServiceOptions {
 }
 
 /**
- * Rejects a reference to an account that is missing or soft-deleted.
+ * Rejects a reference to an account that is missing, disabled or soft-deleted.
  *
  * Module-level and exported rather than a private method because three writers now need
  * exactly this rule: a bill, a salary and a recurring rule. The project's convention is one
@@ -354,11 +354,12 @@ export interface TransactionServiceOptions {
  */
 export function assertAccountUsable(db: Db, accountId: string): void {
   const row = db
-    .prepare('SELECT 1 AS x FROM accounts WHERE id = ? AND deleted = 0')
-    .get(accountId) as { x: number } | undefined;
+    .prepare('SELECT disabled FROM accounts WHERE id = ? AND deleted = 0')
+    .get(accountId) as { disabled: number } | undefined;
   if (row === undefined) {
     throw new ValidationError(`Unknown or deleted account: ${accountId}`);
   }
+  if (row.disabled) throw new ValidationError('账户已停用，请重新选择。');
 }
 
 export class TransactionService {

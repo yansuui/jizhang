@@ -24,6 +24,7 @@ import { closeDatabase, initializeDatabase, type Db } from '../src/db/index.js';
 import { SESSION_COOKIE } from '../src/plugins/auth.js';
 import { AuthService } from '../src/services/auth-service.js';
 import { FinancialPlanningService } from '../src/services/financial-planning-service.js';
+import { TransferService } from '../src/services/transfer-service.js';
 import { runFinancialOperation } from '../src/services/financial-operation-store.js';
 
 const PASSWORD = 'correct horse battery staple';
@@ -100,6 +101,26 @@ afterEach(async () => {
 });
 
 describe('financial operation recovery ownership', () => {
+  it('binds a transfer receipt to the signed-in actor even in a legacy ledger with stale users', async () => {
+    const headers = authed(await login());
+    const account = await app.inject({
+      method: 'POST', url: '/api/v1/accounts', headers,
+      payload: { name: '备用账户', type: 1, initialBalanceCents: 0 },
+    });
+    expect(account.statusCode).toBe(201);
+    const transfer = new TransferService(db).create({
+      fromAccountId: 'builtin-default-account', toAccountId: account.json().id,
+      amountCents: 1000, date: Date.UTC(2020, 0, 1),
+    });
+    const operationId = randomUUID();
+    const resource = '/api/v1/transfers/' + transfer.id;
+    const removed = await app.inject({ method: 'DELETE', url: resource, headers, payload: { operationId } });
+    expect(removed.statusCode).toBe(204);
+    const receipt = await app.inject({ method: 'GET', url: OPERATIONS + '/' + operationId, headers });
+    expect(receipt.statusCode).toBe(200);
+    expect(receipt.json()).toMatchObject({ operationId, resource, method: 'DELETE', statusCode: 204, response: null });
+  });
+
   it('recovers the signed-in account operation even when another row sorts first', async () => {
     const currentId = (
       db.prepare('SELECT id FROM users WHERE username = ?').get(CURRENT_USERNAME) as { id: string }

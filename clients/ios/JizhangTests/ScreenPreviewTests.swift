@@ -61,6 +61,142 @@ final class ScreenPreviewTests: XCTestCase {
     }
 
     @MainActor
+    func testHomeSimplifiedOverviewAt375PointsWithPrivacyAndLargeText() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        let privacy = HomePrivacyStore.shared
+        let previousPrivacy = privacy.isBalanceHidden
+        defer {
+            privacy.isBalanceHidden = previousPrivacy
+            api.invalidate()
+            CoreMockURLProtocol.setHandler(nil)
+        }
+
+        let rows = (0..<5).map { index in
+            #"{"id":"bill-\#(index)","type":0,"amountCents":2800,"categoryId":"food","accountId":"cash","date":1793836800000,"note":"午餐","tags":[],"isRefund":false,"fundPurpose":null,"fundIncomeAllocated":null,"refundSummary":null,"refundDetails":null,"refundLinkedTxIds":null,"updatedAt":1793836800000}"#
+        }.joined(separator: ",")
+
+        for (name, hidden, appearance, largeText, providesRecordAction) in [
+            ("home-simplified-375", false, UIUserInterfaceStyle.light, DynamicTypeSize.large, true),
+            ("home-simplified-375-hidden-large-dark", true, UIUserInterfaceStyle.dark, DynamicTypeSize.accessibility1, false)
+        ] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: name + " data")
+            ready.expectedFulfillmentCount = 5
+            CoreMockURLProtocol.setHandler { request in
+                let url = try XCTUnwrap(request.url)
+                let json: String
+                switch url.path {
+                case "/api/v1/accounts/balances":
+                    json = #"{"items":[{"accountId":"cash","name":"日常账户","type":0,"balanceCents":1268000,"initialBalanceCents":0,"incomeCents":860000,"expenseCents":324000,"salaryCents":0,"transferInCents":0,"transferOutCents":0}],"totalBalanceCents":1268000,"totalAssetsCents":1268000,"totalLiabilitiesCents":0}"#
+                case "/api/v1/stats/monthly-trend":
+                    json = #"{"items":[{"month":"2026-12","monthStart":1793836800000,"incomeCents":860000,"netExpenseCents":324000,"salaryIncomeCents":0,"refundIncomeCents":0,"surplusCents":536000}],"range":null,"truncated":false}"#
+                case "/api/v1/transactions":
+                    json = #"{"items":[\#(rows)],"total":5,"limit":5,"offset":0}"#
+                case "/api/v1/categories":
+                    json = #"{"items":[{"id":"food","name":"餐饮","type":0,"parentId":null,"icon":"food","color":8355711,"isBuiltin":true}],"total":1,"limit":100,"offset":0}"#
+                case "/api/v1/accounts":
+                    json = #"{"items":[{"id":"cash","name":"日常账户","type":0,"initialBalanceCents":0,"isBuiltin":true}],"total":1,"limit":100,"offset":0}"#
+                default:
+                    XCTFail("Unexpected home request: \(url.path)")
+                    throw URLError(.badURL)
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                             headerFields: ["Content-Type": "application/json"]))
+                ready.fulfill()
+                return (response, Data(json.utf8))
+            }
+
+            let onRecord: (() -> Void)? = providesRecordAction ? { () -> Void in } : nil
+            try await captureJizhangPreview(name, ready: ready, appearance: appearance, captureBottom: true) {
+                HomeView(api: api, username: "测试用户", onRecord: onRecord)
+                    .environment(\.dynamicTypeSize, largeText)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
+    func testTransferRecoveryAt375PointsWithLargeText() async throws {
+        let fixture = LedgerTransferFixture()
+        let api = try fixture.client()
+        defer { fixture.cleanup(api) }
+        let mutation = fixture.mutation(api)
+        let sent = await mutation.submit(.create, fields: LedgerTransferFields(fixture.row),
+                                         accountNames: "日常账户 → 备用卡", api: api)
+        XCTAssertFalse(sent)
+        XCTAssertTrue(mutation.canRetry)
+        try await captureJizhangPreview("transfer-recovery-375-large-dark", appearance: .dark) {
+            List {
+                LedgerTransferRecovery(api: api, mutation: mutation, allowManualCheck: true) {
+                    XCTFail("A preview must not resolve a transfer")
+                }.jizhangThemedRow()
+            }
+            .jizhangThemedList()
+            .navigationTitle("核对转账").navigationBarTitleDisplayMode(.inline)
+            .environment(\.dynamicTypeSize, .accessibility1)
+        }
+        XCTAssertEqual(fixture.writes.count, 1)
+        XCTAssertEqual(fixture.lookups.count, 1)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
+    func testAccountManagementAndSingleAccountTransferAt375Points() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+
+        let balances = """
+        {"items":[
+          {"accountId":"cash","name":"默认账户","type":0,"balanceCents":9000,"initialBalanceCents":10000,
+           "incomeCents":0,"expenseCents":0,"salaryCents":0,"transferInCents":0,"transferOutCents":1000,
+           "isBuiltin":true,"disabled":false,"updatedAt":1},
+          {"accountId":"bank","name":"备用储蓄卡","type":1,"balanceCents":800,"initialBalanceCents":0,
+           "incomeCents":0,"expenseCents":200,"salaryCents":0,"transferInCents":1000,"transferOutCents":0,
+           "isBuiltin":false,"disabled":true,"updatedAt":2}],
+          "totalBalanceCents":9800,"totalAssetsCents":9800,"totalLiabilitiesCents":0}
+        """
+        let overview = try JSONDecoder().decode(LedgerBalances.self, from: Data(balances.utf8))
+        let initial = try XCTUnwrap(overview.items.first)
+        let listReady = expectation(description: "Account overview")
+        let transferReady = expectation(description: "Only one usable account")
+        CoreMockURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            let json: String
+            switch url.path {
+            case "/api/v1/accounts/balances":
+                json = balances
+                listReady.fulfill()
+            case "/api/v1/accounts":
+                json = #"{"items":[{"id":"cash","name":"默认账户","type":0,"initialBalanceCents":10000,"isBuiltin":true}]}"#
+                transferReady.fulfill()
+            default:
+                XCTFail("Unexpected account request")
+                throw URLError(.badURL)
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                        headerFields: ["Content-Type": "application/json"]))
+            return (response, Data(json.utf8))
+        }
+        try await captureJizhangPreview("accounts-375", ready: listReady, appearance: .light) {
+            LedgerAccountsView(api: api)
+        }
+        try await captureJizhangPreview("account-editor-large-dark", wrapsInNavigationStack: false, appearance: .dark) {
+            LedgerAccountEditor(api: api, account: initial).environment(\.dynamicTypeSize, .accessibility1)
+        }
+        try await captureJizhangPreview("transfer-add-account", ready: transferReady, wrapsInNavigationStack: false) {
+            LedgerTransferEditor(api: api, mutation: LedgerTransferMutation(api: api, userID: nil), onSaved: { XCTFail("Preview must not write") })
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
     func testAssistantExecutionStepsAtCompactWidth() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CoreMockURLProtocol.self]

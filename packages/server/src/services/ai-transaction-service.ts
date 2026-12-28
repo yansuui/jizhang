@@ -205,7 +205,7 @@ export class AiTransactionService {
       .filter((row) => row.type === TYPE_INCOME || !parentIds.has(row.id))
       .map(({ id, name, type }) => ({ id, name, type }));
     const accounts = this.db
-      .prepare('SELECT id, name, type FROM accounts WHERE deleted = 0 ORDER BY sort_order, name')
+      .prepare('SELECT id, name, type FROM accounts WHERE deleted = 0 AND disabled = 0 ORDER BY sort_order, name')
       .all() as AccountRow[];
     return { categories, accounts };
   }

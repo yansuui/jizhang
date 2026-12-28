@@ -70,6 +70,12 @@ struct ProfileAvatar: View {
                         Text("账本工具").font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary).padding(.horizontal, 6)
                         VStack(spacing: 0) {
+                            NavigationLink(value: HomeDestination.items) {
+                                row("物品资产", "shippingbox.fill", palette.chartPalette[2],
+                                    detail: "物品清单、贴纸陈列柜与日均成本")
+                            }
+                            .accessibilityIdentifier("profile.items")
+                            Divider().padding(.leading, 66)
                             NavigationLink { ImportOptionsView(api: api) } label: {
                                 row("导入账单", "square.and.arrow.down.fill", palette.chartPalette[4],
                                     detail: "微信、支付宝、账本 CSV、图片识账")
@@ -122,7 +128,7 @@ struct ProfileAvatar: View {
             NavigationLink { LedgerAccountsView(api: api) } label: {
                 shortcut("账户", "creditcard.fill", palette.accent)
             }
-            NavigationLink { LedgerTransfersView(api: api) } label: {
+            NavigationLink { LedgerTransfersView(api: api, userID: user.id).id(api.identity) } label: {
                 shortcut("转账", "arrow.left.arrow.right", palette.chartPalette[4])
             }
             NavigationLink { LedgerCategoriesView(api: api) } label: {
@@ -330,6 +336,11 @@ struct ProfileAvatar: View {
 @MainActor struct LedgerAccountsView: View {
     let api: APIClient
     @StateObject private var resource = LedgerResource<LedgerBalances>()
+    @State private var creating = false
+    @State private var sorting = false
+    @State private var moving = false
+    @State private var moveError: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
@@ -365,33 +376,15 @@ struct ProfileAvatar: View {
                             LedgerEmptyView(title: "暂无账户", symbol: "creditcard")
                         } else {
                             LedgerCard {
-                                LedgerSectionHeading(title: "全部账户")
+                                LedgerSectionHeading(title: sorting ? "调整顺序" : "全部账户")
+                                if let moveError { Text(moveError).font(.footnote).foregroundStyle(.secondary) }
                                 VStack(spacing: 8) {
                                     ForEach(Array(value.items.enumerated()), id: \.element.id) { index, account in
-                                        NavigationLink {
-                                            accountDetail(account)
-                                        } label: {
-                                            HStack(spacing: 12) {
-                                                LedgerSymbol(
-                                                    name: "creditcard.fill",
-                                                    color: AccountBrandColor.color(name: account.name, type: account.type, fallbackIndex: index, palette: palette)
-                                                )
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    Text(account.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                                    Text(LedgerFormat.accountType(account.type)).font(.caption).foregroundStyle(.secondary)
-                                                }
-                                                Spacer()
-                                                Text(LedgerFormat.money(account.balanceCents))
-                                                    .font(.system(.subheadline, design: .rounded).weight(.bold))
-                                                    .monospacedDigit()
-                                                    .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
-                                                    .foregroundStyle(.primary)
-                                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                                            }
-                                            .padding(10)
-                                            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        if sorting {
+                                            orderRow(account, index: index, count: value.items.count)
+                                        } else {
+                                            accountRow(account, index: index, palette: palette)
                                         }
-                                        .buttonStyle(SpringCardButtonStyle(scale: 0.98))
                                     }
                                 }
                             }
@@ -413,9 +406,86 @@ struct ProfileAvatar: View {
         .jizhangSoftScrollEdge()
         .navigationTitle("账户")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if sorting || (resource.value?.items.count ?? 0) > 1 {
+                    Button(sorting ? "完成" : "排序") {
+                        moveError = nil
+                        sorting.toggle()
+                    }.disabled(moving)
+                }
+                if !sorting {
+                    Button { creating = true } label: { Label("新增账户", systemImage: "plus") }
+                        .accessibilityIdentifier("accounts.add")
+                }
+            }
+        }
+        .sheet(isPresented: $creating) { LedgerAccountEditor(api: api) }
         .task { await load() }
         .refreshable { await load() }
         .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await load() } }
+    }
+
+    private func accountRow(_ account: LedgerAccountBalance, index: Int, palette: AppThemePalette) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return NavigationLink {
+            accountDetail(account)
+        } label: {
+            HStack(spacing: 10) {
+                LedgerSymbol(name: "creditcard.fill", color: AccountBrandColor.color(
+                    name: account.name, type: account.type, fallbackIndex: index, palette: palette))
+                layout {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(account.name).font(.subheadline.weight(.semibold))
+                        Text(LedgerFormat.accountType(account.type) + (account.disabled == true ? " · 已停用" : ""))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Text(LedgerFormat.wrappingMoney(account.balanceCents))
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                        .monospacedDigit().minimumScaleFactor(0.8)
+                }
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.primary)
+            .padding(10)
+            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(SpringCardButtonStyle(scale: 0.98))
+    }
+
+    private func orderRow(_ account: LedgerAccountBalance, index: Int, count: Int) -> some View {
+        HStack {
+            Text(account.name).frame(maxWidth: .infinity, alignment: .leading)
+            ForEach([-1, 1], id: \.self) { direction in
+                Button {
+                    move(account, direction: direction)
+                } label: {
+                    Image(systemName: direction < 0 ? "arrow.up" : "arrow.down")
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel((direction < 0 ? "上移" : "下移") + account.name)
+                .disabled(moving || resource.loading || resource.error != nil || !(0..<count).contains(index + direction))
+            }
+        }
+    }
+
+    private func move(_ account: LedgerAccountBalance, direction: Int) {
+        guard !moving else { return }
+        moving = true
+        moveError = nil
+        Task {
+            defer { moving = false }
+            do {
+                let path = "/accounts/" + LedgerURL.segment(account.id) + "/move"
+                let _: LedgerPage<LedgerAccount> = try await api.request(path, method: "POST", body: .object(["dir": .integer(Int64(direction))]))
+                api.notifyLedgerChanged()
+            } catch {
+                moveError = "请核对账户顺序。" + error.localizedDescription
+                await load()
+            }
+        }
     }
 
     private func accountDetail(_ account: LedgerAccountBalance) -> some View {
@@ -437,6 +507,9 @@ struct ProfileAvatar: View {
                             color: .primary
                         )
                     }
+                    LedgerAccountActions(api: api, account: account,
+                                         usableCount: resource.value?.items.filter { $0.disabled != true }.count ?? 0)
+                        .id(account.updatedAt)
                     LedgerCard {
                         LedgerSectionHeading(title: "余额构成")
                         LedgerFieldRow(title: "初始余额", value: LedgerFormat.money(account.initialBalanceCents))

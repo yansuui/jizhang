@@ -10,6 +10,7 @@
 - 用户已将 AI 执行步骤和收支统计升级推送至 `9d9e3b7`。相关服务端、iOS 和测试文件清单见 `git diff --stat a039921 9d9e3b7`，功能和约束见 `PROJECT.md`，AI 验收计划见 `PLAN.md`。
 - 第 66 次构建曾在 `clients/ios/Jizhang/Features/My/LedgerStatisticsView.swift` 的分类排行链接处编译超时。本会话已拆出 `categoryLink`，分开计算明细查询、金额、占比与旁白，更新 `PROJECT.md`。用户已推送 `e65df1665e45b854627036f9f7b327a384f0a3e3`。第 67 次已通过该处编译和统计测试。
 - `e4073c6` 已推送至 `main`。`clients/ios/JizhangTests/ScreenPreviewTests.swift` 的 `testAssistantExecutionStepsAtCompactWidth` 仅为预览中的 `AssistantTraceView` 指定前台场景，通过 `progressChanged` 等待视图收到步骤，核对 GET 次数和 `ledgerRevision`。第 68 次通过后更新了 `PROJECT.md`、`PLAN.md` 和本交接记录。
+- 本轮继续首页窄屏验收。`HomeView.quickActionColumnCount` 让独立预览在动态大字号且只有三个快捷入口时保持单行，四个入口仍使用两列。`BillImportAndPrivacyAuditTests` 增加列数回归断言。重新生成 `clients/ios/Jizhang.xcodeproj/project.pbxproj`，补登记 `LedgerAccountEditing.swift`、`LedgerAccountEditor.swift`、`LedgerTransferMutation.swift` 和 `LedgerAccountEditingTests.swift`，连续两次生成哈希一致。
 
 # 3. 已运行验证与真实结果
 
@@ -28,12 +29,13 @@ ScreenPreviewTests.swift:546: XCTUnwrap failed: expected non-nil value of type "
 
 - 本次复核在 `clients/ios/build/downloads/51944910417/widgets/` 执行 `sha256sum -c SHA256SUMS.txt` 返回 `Jizhang-widgets.ipa: OK`。用 Python 的 zipfile、struct 和 plistlib 读取两个 Mach-O 签名的权限声明，均含 `group.com.yansuu1.jizhang.ios`，CI 包没有最终设备描述文件。无法据此推断 Sideloadly 重签后的实际权限。
 - 依据 AltStore 官方源文件 `AltStore/Operations/FetchProvisioningProfilesOperation.swift` 的团队后缀规则核对两个包名。临时 SwiftPM 包在 Linux 用 `swift test -j 2` 运行 `clients/ios/JizhangTests/LedgerWidgetTests.swift` 中快照和共享组解析测试，8 项通过。使用注入目录，未验证 iOS 实际授权。
+- 本轮在容器中运行 `python3 clients/ios/scripts/verify_palette.py`，5 项通过。`corepack pnpm --filter @jizhang/shared build` 与 `typecheck` 通过，首页静态断言、工程引用检查和相关文件 `git diff --check` 通过。共享 Vitest 因缺失 `@rollup/rollup-linux-x64-gnu` 可选二进制未启动。服务端 typecheck 因容器依赖链接不完整且 Fastify 插件类型版本不一致失败，不能归因于首页代码。容器没有 Xcode、Swift 或模拟器，因此没有运行原生 XCTest 或截图。
 
 # 4. 未完成事项与下一步第一条指令
 
-1. 先读用户对签名账号和扩展是否可见的最新回复。确认 Sideloadly 没有移除 `JizhangWidgets.appex`。若有日志，只看已脱敏的扩展、App Group 和描述文件相关错误行。不要要求账号密码、私钥、验证码或完整描述文件。
-2. 若保留扩展仍无权限，建议保留原安装和登录信息，在 Windows 上按同目录安装说明，用 AltStore Classic 导入原版 `Jizhang-widgets.ipa`，选择保留扩展。若要求撤销其他签名证书，先确认影响。核实主 App 的实际连接状态，再验证桌面汇总。不要将模拟测试当成真机验收。
-3. 如果有授权组名不匹配的具体证据，再针对两端的组名解析补最小修复与测试。`PLAN.md` 中真实 AI 对话的联调项目仍保留。
+1. 在 macOS CI 或本地 Xcode 26.6 执行 `bash clients/ios/scripts/ci-build.sh`，重点运行 `ScreenPreviewTests.testHomeSimplifiedOverviewAt375PointsWithPrivacyAndLargeText` 和 `BillImportAndPrivacyAuditTests`，检查 375pt、动态大字号、深色、隐藏金额和三个快捷入口的截图。
+2. 如果截图出现文字换行或入口间距问题，只做最小布局修复后重跑原生测试。保留现有空数据和隐私语义，不把金额隐藏扩大为隐藏分类、日期或入口。
+3. 真机小组件问题仍按签名账号、扩展可见性和最终 App Group 授权排查。不要要求账号密码、私钥、验证码或完整描述文件，也不要把模拟测试当成真机验收。
 
 # 5. 关键约束与已排雷结论
 

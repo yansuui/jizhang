@@ -367,6 +367,8 @@ struct MainTabView: View {
                 .navigationDestination(for: HomeDestination.self) { destination in
                     switch destination {
                     case .profile: MyView(api: api, user: user, onLogout: onLogout)
+                    case .statistics: LedgerStatisticsView(api: api)
+                    case .items: LedgerItemsView(api: api)
                     }
                 }
         }

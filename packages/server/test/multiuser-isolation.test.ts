@@ -69,6 +69,45 @@ afterEach(async () => {
 });
 
 describe('private account route ownership', () => {
+  it('recovers the member transfer once after reopening the ledger without sharing receipts', async () => {
+    const capabilities = '/api/v1/transfers/capabilities';
+    expect((await request(member, 'GET', capabilities)).json()).toEqual({ operationVersion: 1, userId: memberId });
+    expect((await request(owner, 'GET', capabilities)).json()).toEqual({ operationVersion: 1, userId: ownerId });
+    const bank = await request(member, 'POST', '/api/v1/accounts', { name: '备用账户', type: 1, initialBalanceCents: 0 });
+    expect(bank.statusCode).toBe(201);
+    const body = { fromAccountId: 'builtin-default-account', toAccountId: bank.json().id,
+      amountCents: 1_000, date: NOW - 1000, operationId: randomUUID() };
+    const url = '/api/v1/transfers';
+    const created = await request(member, 'POST', url, body);
+    expect(created.statusCode).toBe(201);
+    await app.close();
+    app = buildApp({ config, db, identityStore: identity, fetchImpl, now: () => NOW, secureCookies: false });
+    await app.ready();
+    const lookup = '/api/v1/financial-planning/operations/' + body.operationId;
+    const foreign = await request(owner, 'GET', lookup);
+    expect(foreign.statusCode).toBe(404);
+    expect(foreign.body).not.toContain(created.json().id);
+    const receipt = await request(member, 'GET', lookup);
+    expect(receipt.statusCode).toBe(200);
+    expect(receipt.json().response).toEqual(created.json());
+    expect((await request(member, 'POST', url, body)).json()).toEqual(created.json());
+    expect((await request(member, 'GET', url)).json().total).toBe(1);
+    expect((await request(owner, 'GET', url)).json().total).toBe(0);
+  });
+
+  it('isolates account status, usage and balance data by ledger', async () => {
+    const created = await request(owner, 'POST', '/api/v1/accounts', { name: '备用卡', type: 1, initialBalanceCents: 100 });
+    const { id, updatedAt } = created.json();
+    const path = `/api/v1/accounts/${id}`;
+    const disable = { disabled: true, expectedUpdatedAt: updatedAt };
+    expect((await request(member, 'POST', path + '/status', disable)).statusCode).toBe(404);
+    expect((await request(member, 'GET', path + '/usage')).statusCode).toBe(404);
+    expect((await request(owner, 'POST', path + '/status', disable)).statusCode).toBe(200);
+    expect((await request(owner, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(100);
+    expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(0);
+    expect((await request(member, 'GET', '/api/v1/accounts?includeDeleted=true')).body).not.toContain(id);
+  });
+
   it('keeps public health and signed-in/out unknown-route contracts', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/v1/health' })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/' })).statusCode).toBe(404);

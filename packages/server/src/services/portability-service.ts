@@ -25,6 +25,7 @@
  * owns the escaping rules.
  */
 import { randomUUID } from 'node:crypto';
+import { platformAccount } from './master-data-service.js';
 import { TagCatalogService } from './tag-catalog-service.js';
 import { basename, join } from 'node:path';
 import { mkdirSync, readdirSync, statSync } from 'node:fs';
@@ -545,7 +546,7 @@ export class PortabilityService {
       else sameName.push(row);
     }
     const accountsByName = new Map<string, string[]>();
-    for (const row of this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0').all() as {
+    for (const row of this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0 AND disabled = 0').all() as {
       id: string;
       name: string;
     }[]) {
@@ -807,7 +808,7 @@ export class PortabilityService {
     }
 
     const accountsByName = new Map<string, string[]>();
-    for (const row of this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0').all() as {
+    for (const row of this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0 AND disabled = 0').all() as {
       id: string;
       name: string;
     }[]) {
@@ -970,13 +971,7 @@ export class PortabilityService {
     // Soft-duplicate index: live rows on the target platform account, keyed by
     // local-date|type|amount. Catches hand-entered bills the platform id cannot see.
     const softDup = new Map<string, string>();
-    const liveAccountId = (
-      this.db
-        .prepare(
-          'SELECT id FROM accounts WHERE name = ? AND deleted = 0 ORDER BY sort_order LIMIT 1',
-        )
-        .get(accountName) as { id: string } | undefined
-    )?.id;
+    const liveAccountId = platformAccount(this.db, accountName)?.id;
     if (liveAccountId !== undefined) {
       const ledger = this.db
         .prepare(
@@ -1230,9 +1225,8 @@ export class PortabilityService {
     type: number,
     dryRun: boolean,
   ): { id: string; created: boolean } {
-    const live = this.db
-      .prepare('SELECT id FROM accounts WHERE name = ? AND deleted = 0 ORDER BY sort_order LIMIT 1')
-      .get(name) as { id: string } | undefined;
+    const live = platformAccount(this.db, name);
+    if (live?.disabled) throw new ValidationError(`${name}账户已停用，请先启用后再导入。`);
     if (live !== undefined) return { id: live.id, created: false };
 
     const soft = this.db

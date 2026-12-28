@@ -319,7 +319,7 @@ struct LedgerTransactionDraft: Equatable {
         if refundLinkedTxIds == previous.refundLinkedTxIds { refundLinkedTxIds = latest.refundLinkedTxIds }
     }
 
-    static func cents(_ text: String) throws -> Int64 {
+    static func cents(_ text: String, allowingZero: Bool = false) throws -> Int64 {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 1 || parts.count == 2,
@@ -328,7 +328,7 @@ struct LedgerTransactionDraft: Equatable {
               let whole = Int64(parts[0]), whole <= 90_071_992_547_409 else { throw LedgerBillEditError.invalidAmount }
         let fraction = parts.count == 2 ? (Int64(parts[1]) ?? 0) * (parts[1].count == 1 ? 10 : 1) : 0
         let amount = whole * 100 + fraction
-        guard amount > 0, amount <= 9_007_199_254_740_991 else { throw LedgerBillEditError.invalidAmount }
+        guard allowingZero || amount > 0, amount <= 9_007_199_254_740_991 else { throw LedgerBillEditError.invalidAmount }
         return amount
     }
 

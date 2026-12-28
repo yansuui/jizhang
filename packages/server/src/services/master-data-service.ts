@@ -47,6 +47,7 @@ interface AccountRow {
   readonly name: string;
   readonly type: number;
   readonly initial_balance_cents: number;
+  readonly disabled: number;
   readonly sort_order: number;
   readonly is_builtin: number;
   readonly deleted: number;
@@ -70,6 +71,7 @@ export interface AccountDto {
   readonly name: string;
   readonly type: number;
   readonly initialBalanceCents: number;
+  readonly disabled: boolean;
   readonly sortOrder: number;
   readonly isBuiltin: boolean;
   readonly updatedAt: number;
@@ -95,10 +97,18 @@ function toAccountDto(row: AccountRow): AccountDto {
     name: row.name,
     type: row.type,
     initialBalanceCents: row.initial_balance_cents,
+    disabled: row.disabled === 1,
     sortOrder: row.sort_order,
     isBuiltin: row.is_builtin === 1,
     updatedAt: row.updated_at,
   };
+}
+
+/** Platform imports may auto-create a missing account. A suspended match is not missing. */
+export function platformAccount(db: Db, name: string) {
+  return db.prepare(
+    'SELECT id, disabled FROM accounts WHERE name = ? AND deleted = 0 ORDER BY disabled, sort_order, id LIMIT 1',
+  ).get(name) as { id: string; disabled: number } | undefined;
 }
 
 export interface MasterDataServiceOptions {
@@ -320,14 +330,14 @@ export class MasterDataService {
 
   listAccounts(includeDeleted = false): AccountDto[] {
     const rows = this.db
-      .prepare('SELECT * FROM accounts ORDER BY sort_order, name')
+      .prepare('SELECT * FROM accounts ORDER BY sort_order, name, id')
       .all() as AccountRow[];
-    return rows.filter((row) => includeDeleted || row.deleted === 0).map(toAccountDto);
+    return rows.filter((row) => includeDeleted || (row.deleted === 0 && row.disabled === 0)).map(toAccountDto);
   }
 
   getAccount(id: string, includeDeleted = false): AccountDto | undefined {
     const row = this.db
-      .prepare(`SELECT * FROM accounts WHERE id = ?${includeDeleted ? '' : ' AND deleted = 0'}`)
+      .prepare(`SELECT * FROM accounts WHERE id = ?${includeDeleted ? '' : ' AND deleted = 0 AND disabled = 0'}`)
       .get(id) as AccountRow | undefined;
     return row === undefined ? undefined : toAccountDto(row);
   }
@@ -336,6 +346,45 @@ export class MasterDataService {
     const found = this.getAccount(id);
     if (found === undefined) throw new NotFoundError('Account not found.');
     return found;
+  }
+
+  /** Management includes suspended accounts. New entries only see usable accounts. */
+  private managedAccount(id: string): AccountDto {
+    const row = this.db.prepare('SELECT * FROM accounts WHERE id = ? AND deleted = 0').get(id) as AccountRow | undefined;
+    if (!row) throw new NotFoundError('Account not found.');
+    return toAccountDto(row);
+  }
+
+  private checkAccountVersion(account: AccountDto, expected: unknown): void {
+    if (!Number.isSafeInteger(expected)) throw new ValidationError('expectedUpdatedAt is required.');
+    if (account.updatedAt !== expected) throw new ConflictError('账户已变化，请刷新后重新核对。');
+  }
+
+  accountUsage(id: string) {
+    const account = this.managedAccount(id);
+    const counts = this.db.prepare(`
+      SELECT (SELECT COUNT(*) FROM salary_records WHERE deleted = 0 AND account_id = @id) AS salaries,
+             (SELECT COUNT(*) FROM transfers WHERE deleted = 0 AND (from_account_id = @id OR to_account_id = @id)) AS transfers,
+             (SELECT COUNT(*) FROM recurring_rules WHERE deleted = 0 AND account_id = @id) AS recurringRules,
+             (SELECT COUNT(*) FROM recurring_occurrences WHERE deleted = 0 AND status = 'pending' AND account_id = @id) AS pending
+    `).get({ id }) as { salaries: number; transfers: number; recurringRules: number; pending: number };
+    return { ...counts, transactions: this.countTransactionsForAccount(id), updatedAt: account.updatedAt };
+  }
+
+  setAccountDisabled(id: string, disabled: unknown, expectedUpdatedAt: unknown): AccountDto {
+    if (typeof disabled !== 'boolean') throw new ValidationError('disabled must be a boolean.');
+    return this.db.transaction(() => {
+      const current = this.managedAccount(id);
+      this.checkAccountVersion(current, expectedUpdatedAt);
+      if (current.disabled === disabled) return current;
+      if (disabled) {
+        if (current.isBuiltin) throw new ValidationError('默认账户不能停用。');
+        if (this.listAccounts().length <= 1) throw new ValidationError('至少保留一个可用账户。');
+      }
+      this.db.prepare('UPDATE accounts SET disabled = ?, updated_at = ? WHERE id = ?')
+        .run(disabled ? 1 : 0, Math.max(this.now(), current.updatedAt + 1), id);
+      return this.managedAccount(id);
+    }).immediate();
   }
 
   createAccount(input: {
@@ -370,9 +419,11 @@ export class MasterDataService {
       readonly type?: unknown;
       readonly initialBalanceCents?: unknown;
       readonly sortOrder?: unknown;
+      readonly expectedUpdatedAt?: unknown;
     },
   ): AccountDto {
-    const current = this.getAccountOrThrow(id);
+    const current = this.managedAccount(id);
+    if (input.expectedUpdatedAt !== undefined) this.checkAccountVersion(current, input.expectedUpdatedAt);
 
     const updates: string[] = [];
     const params: (string | number | null)[] = [];
@@ -401,11 +452,10 @@ export class MasterDataService {
     if (updates.length === 0) return current;
 
     updates.push('updated_at = ?');
-    params.push(this.now());
-    params.push(id);
-    this.db.prepare(`UPDATE accounts SET ${updates.join(', ')} WHERE id = ?`).run(...params);
-
-    return this.getAccountOrThrow(id);
+    params.push(Math.max(this.now(), current.updatedAt + 1), id, current.updatedAt);
+    const result = this.db.prepare(`UPDATE accounts SET ${updates.join(', ')} WHERE id = ? AND updated_at = ? AND deleted = 0`).run(...params);
+    if (!result.changes) throw new ConflictError('账户已变化，请刷新后重新核对。');
+    return this.managedAccount(id);
   }
 
   deleteAccount(id: string): void {
@@ -449,9 +499,29 @@ export class MasterDataService {
   }
 
   moveAccount(id: string, direction: -1 | 1): AccountDto[] {
-    this.getAccountOrThrow(id);
-    this.moveWithin('accounts', id, direction);
-    return this.listAccounts();
+    return this.db.transaction(() => {
+      // Old clients could submit the same sortOrder more than once. A strict </> lookup
+      // would then skip the adjacent row, including a suspended account still on screen.
+      const rows = this.db.prepare(
+        'SELECT id, sort_order FROM accounts WHERE deleted = 0 ORDER BY sort_order, name, id',
+      ).all() as { id: string; sort_order: number }[];
+      const index = rows.findIndex((row) => row.id === id);
+      if (index < 0) throw new NotFoundError('Account not found.');
+      if (!rows[index + direction]) return this.listAccounts();
+      if (rows.some((row, i) => row.sort_order === rows[i - 1]?.sort_order)) {
+        const update = this.db.prepare(
+          'UPDATE accounts SET sort_order = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ?',
+        );
+        const now = this.now();
+        rows.forEach((row, i) => {
+          const position = i === index ? i + direction : i === index + direction ? index : i;
+          if (position !== row.sort_order) update.run(position, now, row.id);
+        });
+      } else {
+        this.moveWithin('accounts', id, direction);
+      }
+      return this.listAccounts();
+    }).immediate();
   }
 
   /**
@@ -484,13 +554,11 @@ export class MasterDataService {
     if (neighbour === undefined) return;
 
     const nowMs = this.now();
+    const timestamp = table === 'accounts' ? 'MAX(updated_at + 1, ?)' : '?';
+    const update = this.db.prepare(`UPDATE ${table} SET sort_order = ?, updated_at = ${timestamp} WHERE id = ?`);
     const run = this.db.transaction((): void => {
-      this.db
-        .prepare(`UPDATE ${table} SET sort_order = ?, updated_at = ? WHERE id = ?`)
-        .run(neighbour.sort_order, nowMs, current.id);
-      this.db
-        .prepare(`UPDATE ${table} SET sort_order = ?, updated_at = ? WHERE id = ?`)
-        .run(current.sort_order, nowMs, neighbour.id);
+      update.run(neighbour.sort_order, nowMs, current.id);
+      update.run(current.sort_order, nowMs, neighbour.id);
     });
     run();
   }
@@ -651,7 +719,7 @@ export class MasterDataService {
 
   private requireBalance(value: unknown): number {
     if (value === undefined || value === null || value === '') return 0;
-    if (typeof value !== 'number' || !Number.isInteger(value)) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
       throw new ValidationError('initialBalanceCents must be an integer number of cents.');
     }
     return value;

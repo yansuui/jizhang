@@ -313,6 +313,22 @@ describe('GET /accounts/balances', () => {
 // ---------------------------------------------------------------------------
 
 describe('salary account', () => {
+  it('停用保留原有工资及余额，不接收新工资', async () => {
+    const accountId = await createAccount('工资卡', 100);
+    const payload = { amountCents: 2000, date: dayIn(0, 5), accountId };
+    expect((await createSalary(payload)).statusCode).toBe(201);
+    const path = `/api/v1/accounts/${accountId}`;
+    const usage = await app.inject({ method: 'GET', url: path + '/usage', headers: authed() });
+    expect(usage.json().salaries).toBe(1);
+    const disabled = await app.inject({
+      method: 'POST', url: path + '/status', headers: authed(),
+      payload: { disabled: true, expectedUpdatedAt: usage.json().updatedAt },
+    });
+    expect(disabled.statusCode).toBe(200);
+    expect((await createSalary(payload)).statusCode).toBe(400);
+    expect(balanceOf(await balances(), accountId)).toMatchObject({ salaryCents: 2000, balanceCents: 2100 });
+  });
+
   it('不带 accountId 时返回 400，并说明原因', async () => {
     const response = await createSalary({ amountCents: 1_000_000, date: dayIn(0, 5) });
     expect(response.statusCode).toBe(400);

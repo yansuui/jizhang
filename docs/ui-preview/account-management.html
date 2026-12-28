@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>账户管理 · 界面预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e8ede9;color:#1d2a23;font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif}
+main{max-width:1265px;margin:auto;padding:48px 24px}
+header{display:flex;align-items:baseline;gap:18px;flex-wrap:wrap;margin-bottom:28px}
+h1{font-size:32px;line-height:1.25;margin:0;letter-spacing:1px}
+header span{color:#526459;font-size:15px}
+.grid{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(min(100%,345px),1fr));justify-items:center}
+article{width:100%;max-width:375px}
+.screen{--bg:#f3f6f2;--card:#fff;--sub:#626c63;--accent:#38650c;--line:#e1e7e0;
+ height:710px;position:relative;border:1px solid #c8d2cb;border-radius:35px;padding:14px 18px 32px;
+ background:linear-gradient(#d9f792,transparent 190px),var(--bg);box-shadow:0 12px 34px #1e392110;overflow:hidden}
+.screen:after{content:"";position:absolute;bottom:9px;left:34%;width:32%;height:5px;border-radius:6px;background:currentColor;opacity:.9}
+.dark{--bg:#131714;--card:#222923;--sub:#b0bcb1;--accent:#bde869;--line:#384139;background:var(--bg);color:#f5f8f1}
+.bar,nav,.row,.money,.choices{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.bar{font:700 14px Arial,sans-serif;padding:0 9px}
+.bar svg{width:56px;height:16px;fill:currentColor}
+nav{display:grid;grid-template-columns:1fr auto 1fr;height:62px;margin-bottom:8px}
+nav span:last-child{text-align:right}nav span,.link{color:var(--accent);font-weight:600}
+h2,h3,p{margin:0}
+h2{font-size:17px}h3{font-size:16px}
+section{background:var(--card);border-radius:23px;margin:0 0 16px;padding:18px;border:1px solid #0f2c1c0b}
+strong,em,.amount{font-family:Arial,"Noto Sans SC",sans-serif;font-variant-numeric:tabular-nums}
+.amount{font-size:34px;font-weight:700;margin:12px 0 14px;line-height:1.2}
+small,.muted{display:block;color:var(--sub);font-size:13px}
+small{font-weight:400;margin-top:3px}
+.pill{font-size:12px;font-weight:600;background:#e9f6d1;border-radius:16px;padding:5px 11px;color:#41611c}
+hr{border:0;border-top:1px solid var(--line);margin:15px 0}
+.money>div{flex:1;font-size:18px;font-weight:600}
+.money>div:first-child{color:#197253}
+.money>div+div{color:#ad401d}
+.item{padding:12px 9px;margin-top:10px;border-radius:15px;background:#f4f7f4;font-size:15px}
+.item>div{flex:1}.item b{font-size:20px;color:#748277}
+.cardicon{display:grid;place-items:center;background:#e4edfc;width:38px;height:38px;border-radius:13px;color:#325bb0}
+.cardicon:before{content:"";width:19px;height:13px;border-radius:4px;background:linear-gradient(currentColor 25%,transparent 25% 40%,currentColor 40%)}
+.cash{color:#946a09;background:#f8ecd1}
+.caption{margin:22px 5px 9px;font-size:14px;color:var(--sub)}
+.dark section{padding:16px;border-radius:16px}
+.dark .row{min-height:31px}
+em{font-style:normal;font-size:21px}
+.footnote{color:var(--sub);font-size:14px;line-height:1.65;margin:0 7px}
+.alert{position:absolute;inset:0;display:grid;place-items:center;background:#1319134f;backdrop-filter:blur(3px)}
+.dialog{width:82%;border-radius:25px;background:#fffffffa;box-shadow:0 8px 38px #1114;text-align:center;padding:22px 18px 14px}
+.dialog p{font-size:14px;line-height:1.6;margin:10px 0 17px}
+.choices>*{flex:1;padding:10px;border-radius:23px;background:#ecefed;color:#284b17;font-size:15px}
+.choices b:last-child{background:#ffedec;color:#ba3021}
+article>p{font-weight:600;margin:20px 6px 0}
+article>p span{display:inline-block;font:700 13px Arial;color:#4c6540;border:1px solid #a6b49e;border-radius:14px;padding:4px 9px;margin-right:10px}
+@media(max-width:420px){main{padding:24px 10px}.screen{padding-left:12px;padding-right:12px}header{gap:8px}h1{font-size:26px}.item{gap:7px;font-size:14px}.dialog{width:88%}}
+</style>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg"><symbol id="signal" viewBox="0 0 56 16">
+<path d="M1 14V11H4V14ZM6 14V8H9V14ZM11 14V5H14V14ZM16 14V2H19V14Z"/>
+<path d="M22 6Q29 0 36 6L34 8Q29 4 24 8ZM25 9Q29 6 33 9L31 11Q29 10 27 11ZM27 12Q29 10 31 12L29 14Z"/>
+<rect x="39" y="4" width="15" height="9" rx="2"/><rect x="55" y="6" width="1" height="5"/>
+</symbol></svg>
+<main>
+<header><h1>账户管理</h1><span>界面示意 · 375 pt · 示例数据 · 非模拟器截图</span></header>
+<div class="grid">
+<article>
+<div class="screen">
+<div class="bar">9:41<svg><use href="#signal"/></svg></div>
+<nav><span>‹ 首页</span><h2>账户</h2><span>排序　＋</span></nav>
+<section>
+<div class="row"><h3>账户总余额</h3><span class="pill">2 个账户</span></div>
+<div class="amount">¥98.00</div><hr>
+<div class="money"><div><small>总资产</small>¥98.00</div><div><small>总负债</small>¥0.00</div></div>
+</section>
+<section>
+<h2>全部账户</h2>
+<div class="row item"><i class="cardicon cash"></i><div>默认账户<small>现金</small></div><strong>¥90.00</strong><b>›</b></div>
+<div class="row item"><i class="cardicon"></i><div>备用储蓄卡<small>储蓄卡 · 已停用</small></div><strong>¥8.00</strong><b>›</b></div>
+</section>
+</div>
+<p><span>01</span>已停用账户的余额仍计入总额</p>
+</article>
+<article>
+<div class="screen dark">
+<div class="bar">9:41<svg><use href="#signal"/></svg></div>
+<nav><span>取消</span><h2>编辑账户</h2><span>保存</span></nav>
+<div class="caption">账户信息</div>
+<section><div class="row">默认账户</div><hr><div class="row">账户类型<span class="muted">现金　⌄</span></div></section>
+<div class="caption">初始余额</div>
+<section>
+<div class="row"><em>¥　120.00</em><span class="link">正负号</span></div><hr>
+<div class="row">原初始余额<strong>¥100.00</strong></div><hr>
+<div>账户总余额将增加 ¥20.00，不计入收支。</div>
+</section>
+<p class="footnote">填写开始记账时的金额，欠款用负数。修改初始余额会影响当前余额，已有流水保持不变。</p>
+</div>
+<p><span>02</span>修改期初前核对金额变化</p>
+</article>
+<article>
+<div class="screen">
+<div class="bar">9:41<svg><use href="#signal"/></svg></div>
+<nav><span>‹ 账户</span><h2>备用储蓄卡</h2><span></span></nav>
+<section><div class="row"><h3>储蓄卡</h3><span class="pill">当前余额</span></div><div class="amount">¥8.00</div></section>
+<section class="link">编辑账户<hr>停用账户</section>
+<section><h2>余额构成</h2><hr><div class="row">初始余额<strong>¥0.00</strong></div><hr>
+<div class="row">账单支出<strong>¥2.00</strong></div><hr><div class="row">转入<strong>¥10.00</strong></div></section>
+<div class="alert"><div class="dialog"><h2>停用「备用储蓄卡」？</h2>
+<p>保留余额、1 笔账单、0 笔工资和 1 笔转账。停用后不能用于新记账或转账。<br>2 条周期规则暂停生成，1 笔待确认记录保留，重新启用后可继续核对。</p>
+<div class="choices"><b>取消</b><b>确认停用</b></div>
+</div></div>
+</div>
+<p><span>03</span>停用前查看历史和周期规则</p>
+</article>
+</div>
+</main>
+</html>

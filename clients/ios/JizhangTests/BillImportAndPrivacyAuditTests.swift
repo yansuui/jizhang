@@ -33,6 +33,13 @@ final class BillImportAndPrivacyAuditTests: XCTestCase {
         XCTAssertEqual(empty.liabilities, 0)
     }
 
+    func testHomeQuickActionsStayBalancedWhenStandaloneLargeTextPreviewHasThreeEntries() {
+        XCTAssertEqual(HomeView.quickActionColumnCount(actionCount: 3, dynamicTypeSize: .accessibility1), 3)
+        XCTAssertEqual(HomeView.quickActionColumnCount(actionCount: 4, dynamicTypeSize: .accessibility1), 2)
+        XCTAssertEqual(HomeView.quickActionColumnCount(actionCount: 4, dynamicTypeSize: .large), 4)
+        XCTAssertEqual(HomeView.quickActionColumnCount(actionCount: 0, dynamicTypeSize: .large), 1)
+    }
+
     func testThreeDetailActionsWrapAt375PointWidthBeforeShrinkingTheirLabels() {
         // 375pt screen - 36pt overlay margins - 36pt card content padding = 303pt.
         XCTAssertEqual(LedgerBillActionLayout.rowIndices(idealWidths: [64, 174, 66], availableWidth: 303),

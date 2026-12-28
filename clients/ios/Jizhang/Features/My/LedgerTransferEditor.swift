@@ -33,33 +33,49 @@ struct LedgerTransferDraft: Equatable {
     /// A transfer is neither income nor expense, so it only carries two accounts, an amount,
     /// a date and a note. The server remains authoritative for both accounts being usable.
     func body(usableAccounts: [LedgerAccount]) throws -> JSONValue {
+        .object(try validated(usableAccounts: usableAccounts).values)
+    }
+
+    func validated(usableAccounts: [LedgerAccount]) throws -> LedgerTransferFields {
         guard !fromAccountId.isEmpty else { throw LedgerTransferEditError.missingFromAccount }
         guard !toAccountId.isEmpty else { throw LedgerTransferEditError.missingToAccount }
         guard fromAccountId != toAccountId else { throw LedgerTransferEditError.sameAccount }
         guard usableAccounts.contains(where: { $0.id == fromAccountId }),
               usableAccounts.contains(where: { $0.id == toAccountId }) else { throw LedgerTransferEditError.reusedAccount }
-        return .object([
-            "fromAccountId": .string(fromAccountId),
-            "toAccountId": .string(toAccountId),
-            "amountCents": .integer(try LedgerTransactionDraft.cents(amount)),
-            "date": .integer(LedgerBillDates.milliseconds(date)),
-            "note": .string(note)
-        ])
+        return LedgerTransferFields(fromAccountId: fromAccountId, toAccountId: toAccountId,
+                                    amountCents: try LedgerTransactionDraft.cents(amount),
+                                    date: LedgerBillDates.milliseconds(date), note: note)
     }
 }
 
-/// `/transfers` has no idempotency key, so a save is attempted exactly once per explicit tap and
-/// an unconfirmed result is never retried blindly: a second POST would move the money again.
+struct LedgerTransferFields: Codable, Equatable {
+    let fromAccountId: String
+    let toAccountId: String
+    let amountCents: Int64
+    let date: Int64
+    let note: String
+
+    var values: [String: JSONValue] {
+        ["fromAccountId": .string(fromAccountId), "toAccountId": .string(toAccountId),
+         "amountCents": .integer(amountCents), "date": .integer(date), "note": .string(note)]
+    }
+}
+
+extension LedgerTransferFields {
+    init(_ row: LedgerTransfer) {
+        self.init(fromAccountId: row.fromAccountId, toAccountId: row.toAccountId,
+                  amountCents: row.amountCents, date: row.date, note: row.note)
+    }
+}
+
 @MainActor final class LedgerTransferEditorStore: ObservableObject {
     @Published var draft: LedgerTransferDraft
     @Published private(set) var accounts: [LedgerAccount] = []
     @Published private(set) var loading = false
     @Published private(set) var ready = false
+    @Published private(set) var needsAnotherAccount = false
     @Published private(set) var saving = false
     @Published private(set) var error: String?
-    /// Set when the outcome is unknown. `/transfers` has no operation ID, so the only safe
-    /// recovery is to read the list: re-submitting the frozen body could move the money twice.
-    @Published private(set) var needsVerification = false
     private let transfer: LedgerTransfer?
     private var owner: UUID?
     private var generation = 0
@@ -77,12 +93,14 @@ struct LedgerTransferDraft: Equatable {
         let ticket = generation
         loading = true
         ready = false
+        needsAnotherAccount = false
         error = nil
         defer { if ticket == generation { loading = false } }
         do {
             let page: LedgerPage<LedgerAccount> = try await api.request("/accounts")
             guard owner == api.identity, generation == ticket, !Task.isCancelled else { return }
-            accounts = page.items
+            accounts = page.items.filter { $0.disabled != true }
+            needsAnotherAccount = accounts.count < 2
             try prepareSelection()
             ready = true
         } catch {
@@ -91,47 +109,24 @@ struct LedgerTransferDraft: Equatable {
         }
     }
 
-    func save(api: APIClient) async -> Bool {
-        guard owner == api.identity, !saving, ready, !committed, !needsVerification else { return false }
+    func save(api: APIClient, mutation: LedgerTransferMutation) async -> Bool {
+        guard owner == api.identity, !saving, ready, !committed, !mutation.locked else { return false }
         error = nil
-        // Local validation happens before any request, so a rejected draft can never be an
-        // unconfirmed submission — the form must stay editable.
-        let body: JSONValue
+        let fields: LedgerTransferFields
         do {
-            body = try draft.body(usableAccounts: accounts)
+            fields = try draft.validated(usableAccounts: accounts)
         } catch {
             self.error = error.localizedDescription
             return false
         }
         saving = true
         defer { saving = false }
-        do {
-            let result: LedgerTransfer
-            if let transfer {
-                result = try await api.request("/transfers/" + LedgerURL.segment(transfer.id),
-                                               method: "PATCH", body: body)
-            } else {
-                result = try await api.request("/transfers", method: "POST", body: body)
-            }
-            try Task.checkCancellation()
-            guard owner == api.identity else { return false }
-            guard !result.id.isEmpty else { throw LedgerDataError.invalidResponse }
-            committed = true
-            api.notifyLedgerChanged()
-            return true
-        } catch {
-            // A rejection cannot have committed; an unknown outcome must be confirmed by the user.
-            if let failure = error as? APIError, (400..<500).contains(failure.status), failure.status != 408 {
-                self.error = error.localizedDescription
-            } else {
-                needsVerification = true
-                // Refresh the list behind the sheet: the only honest way to find out whether the
-                // write landed is to re-read it, and a stale list invites a duplicate transfer.
-                api.notifyLedgerChanged()
-                self.error = "提交结果尚未确认。请关闭后到「账户转账」列表（可下拉刷新）核对；确认没有这笔转账后，重新打开编辑再提交，避免重复转账。"
-            }
-            return false
-        }
+        let metadata = LedgerMetadata(categories: [], accounts: accounts)
+        let names = metadata.accountName(fields.fromAccountId) + " → " + metadata.accountName(fields.toAccountId)
+        let action = transfer.map { LedgerTransferWrite.Action.edit($0.id) } ?? .create
+        committed = await mutation.submit(action, fields: fields, accountNames: names, api: api)
+        if !committed, mutation.pending == nil { error = mutation.notice }
+        return committed
     }
 
     private func prepareSelection() throws {
@@ -149,73 +144,79 @@ struct LedgerTransferDraft: Equatable {
 
 @MainActor struct LedgerTransferEditor: View {
     let api: APIClient
+    @ObservedObject var mutation: LedgerTransferMutation
     let onSaved: () -> Void
     private let editing: Bool
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store: LedgerTransferEditorStore
+    @State private var creatingAccount = false
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
-    init(api: APIClient, transfer: LedgerTransfer? = nil, onSaved: @escaping () -> Void) {
+    init(api: APIClient, mutation: LedgerTransferMutation, transfer: LedgerTransfer? = nil, onSaved: @escaping () -> Void) {
         self.api = api
+        self.mutation = mutation
         self.onSaved = onSaved
         editing = transfer != nil
         _store = StateObject(wrappedValue: LedgerTransferEditorStore(transfer: transfer))
     }
 
-    private var blocked: Bool { store.loading || store.saving || !store.ready || store.needsVerification }
+    private var blocked: Bool { store.loading || store.saving || !store.ready || mutation.locked }
 
     var body: some View {
         NavigationStack {
             Form {
                 Group {
-                    if store.loading { ProgressView("正在读取账户…") }
-                    if let error = store.error {
-                        Section {
-                            Text(error).font(.subheadline).foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
-                            if !store.ready && !store.loading {
-                                Button("重新读取") { Task { await store.load(api: api) } }
-                            }
-                        }
+                    if mutation.pending != nil && !store.saving {
+                        LedgerTransferRecovery(api: api, mutation: mutation) { onSaved(); dismiss() }
                     }
-                    Group {
-                        Section {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text("¥").font(.title2)
-                                TextField("0.00", text: $store.draft.amount)
-                                    .font(.system(.largeTitle, design: .rounded).weight(.semibold))
-                                    .keyboardType(.decimalPad).monospacedDigit()
-                                    .accessibilityLabel("转账金额，单位元")
-                            }.padding(.vertical, 8)
-                        }
-                        Section("转账账户") {
-                            Picker("转出账户", selection: $store.draft.fromAccountId) {
-                                accountOption(store.draft.fromAccountId, placeholder: "请选择转出账户")
-                                ForEach(store.accounts) { Text($0.name).tag($0.id) }
-                            }
-                            Picker("转入账户", selection: $store.draft.toAccountId) {
-                                accountOption(store.draft.toAccountId, placeholder: "请选择转入账户")
-                                ForEach(store.accounts) { Text($0.name).tag($0.id) }
+                    if mutation.pending == nil || store.saving {
+                        if store.loading { ProgressView("正在读取账户…") }
+                        if let error = store.error {
+                            Section {
+                                Text(error).font(.subheadline).foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
+                                if store.needsAnotherAccount && !mutation.locked {
+                                    Button("新增账户") { creatingAccount = true }
+                                        .accessibilityIdentifier("transfer.addAccount")
+                                }
+                                if !store.ready && !store.loading {
+                                    Button("重新读取") { Task { await store.load(api: api) } }
+                                }
                             }
                         }
-                        Section("转账信息") {
-                            DatePicker("日期", selection: $store.draft.date, displayedComponents: [.date, .hourAndMinute])
-                                .environment(\.locale, Locale(identifier: "zh_CN"))
-                                .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
-                            TextField("备注（选填）", text: $store.draft.note, axis: .vertical).lineLimit(2...5)
-                        }
-                        Section {
-                            Text("转账只改变两个账户的余额，不计为收入或支出。")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if store.needsVerification {
-                            Section("待核对的提交") {
-                                Text("这份转账已冻结。请关闭后到「账户转账」列表核对是否已经生效。")
+                        Group {
+                            Section {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("¥").font(.title2)
+                                    TextField("0.00", text: $store.draft.amount)
+                                        .font(.system(.largeTitle, design: .rounded).weight(.semibold))
+                                        .keyboardType(.decimalPad).monospacedDigit()
+                                        .accessibilityLabel("转账金额，单位元")
+                                }.padding(.vertical, 8)
+                            }
+                            Section("转账账户") {
+                                Picker("转出账户", selection: $store.draft.fromAccountId) {
+                                    accountOption(store.draft.fromAccountId, placeholder: "请选择转出账户")
+                                    ForEach(store.accounts) { Text($0.name).tag($0.id) }
+                                }
+                                Picker("转入账户", selection: $store.draft.toAccountId) {
+                                    accountOption(store.draft.toAccountId, placeholder: "请选择转入账户")
+                                    ForEach(store.accounts) { Text($0.name).tag($0.id) }
+                                }
+                            }
+                            Section("转账信息") {
+                                DatePicker("日期", selection: $store.draft.date, displayedComponents: [.date, .hourAndMinute])
+                                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                                    .environment(\.timeZone, LedgerBillDates.calendar.timeZone)
+                                TextField("备注（选填）", text: $store.draft.note, axis: .vertical).lineLimit(2...5)
+                            }
+                            Section {
+                                Text("转账只改变两个账户的余额，不计为收入或支出。")
                                     .font(.footnote).foregroundStyle(.secondary)
                             }
-                        }
-                    }.disabled(blocked)
+                        }.disabled(blocked)
+                    }
                 }.jizhangThemedRow()
                     .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
             }
@@ -225,7 +226,7 @@ struct LedgerTransferDraft: Equatable {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(store.saving)
+                    Button(mutation.pending == nil ? "取消" : "关闭") { dismiss() }.disabled(mutation.busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button { save() } label: {
@@ -237,7 +238,12 @@ struct LedgerTransferDraft: Equatable {
                         .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
                 }
             }
-            .interactiveDismissDisabled(store.saving)
+            .interactiveDismissDisabled(mutation.busy)
+            .sheet(isPresented: $creatingAccount) {
+                LedgerAccountEditor(api: api) { _ in
+                    Task { await store.load(api: api) }
+                }
+            }
             .task { await store.load(api: api) }
         }
     }
@@ -250,5 +256,5 @@ struct LedgerTransferDraft: Equatable {
         }
     }
 
-    private func save() { Task { if await store.save(api: api) { onSaved(); dismiss() } } }
+    private func save() { Task { if await store.save(api: api, mutation: mutation) { onSaved(); dismiss() } } }
 }

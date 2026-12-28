@@ -19,6 +19,8 @@ import {
   requireNonEmptyString,
 } from './transaction-service.js';
 import { requireLedgerDate, requirePositiveSafeIntegerCents } from './ledger-input-validation.js';
+import { requireFinancialOperationId, runFinancialOperation } from './financial-operation-store.js';
+import { resolveFinancialActorId } from './financial-purpose-store.js';
 
 export const DEFAULT_TRANSFER_PAGE_SIZE = 50;
 export const MAX_TRANSFER_PAGE_SIZE = 500;
@@ -60,6 +62,7 @@ export interface ListTransfersResult {
 export interface TransferServiceOptions {
   /** Injectable clock, so date validation is deterministic in tests. */
   readonly now?: () => number;
+  readonly actorId?: string | undefined;
 }
 
 function toDto(row: TransferRow): TransferDto {
@@ -77,10 +80,16 @@ function toDto(row: TransferRow): TransferDto {
 export class TransferService {
   private readonly db: Db;
   private readonly now: () => number;
+  private readonly actorId: string | undefined;
 
   constructor(db: Db, options: TransferServiceOptions = {}) {
     this.db = db;
     this.now = options.now ?? (() => Date.now());
+    this.actorId = options.actorId;
+  }
+
+  private resolveActorId(): string {
+    return this.actorId ?? resolveFinancialActorId(this.db);
   }
 
   /**
@@ -156,6 +165,26 @@ export class TransferService {
     readonly amountCents?: unknown;
     readonly date?: unknown;
     readonly note?: unknown;
+    readonly operationId?: unknown;
+  }): TransferDto {
+    if (input.operationId !== undefined) {
+      const operationId = requireFinancialOperationId(input.operationId);
+      const payload = { fromAccountId: input.fromAccountId, toAccountId: input.toAccountId,
+        amountCents: input.amountCents, date: input.date, note: input.note };
+      return runFinancialOperation<TransferDto>(this.db, {
+        operationId, actorId: this.resolveActorId(), method: 'POST',
+        resource: '/api/v1/transfers', canonicalPayload: payload, now: this.now(),
+      }, () => ({ statusCode: 201, response: this.createOnce(input) })).response;
+    }
+    return this.createOnce(input);
+  }
+
+  private createOnce(input: {
+    readonly fromAccountId?: unknown;
+    readonly toAccountId?: unknown;
+    readonly amountCents?: unknown;
+    readonly date?: unknown;
+    readonly note?: unknown;
   }): TransferDto {
     const { fromAccountId, toAccountId } = this.requireAccountPair(
       input.fromAccountId,
@@ -192,6 +221,30 @@ export class TransferService {
       readonly amountCents?: unknown;
       readonly date?: unknown;
       readonly note?: unknown;
+      readonly operationId?: unknown;
+    },
+  ): TransferDto {
+    if (changes.operationId !== undefined) {
+      const operationId = requireFinancialOperationId(changes.operationId);
+      const payload = { fromAccountId: changes.fromAccountId, toAccountId: changes.toAccountId,
+        amountCents: changes.amountCents, date: changes.date, note: changes.note };
+      return runFinancialOperation<TransferDto>(this.db, {
+        operationId, actorId: this.resolveActorId(), method: 'PATCH',
+        resource: '/api/v1/transfers/' + id, canonicalPayload: payload, now: this.now(),
+      }, () => ({ statusCode: 200, response: this.updateOnce(id, changes) })).response;
+    }
+    return this.updateOnce(id, changes);
+  }
+
+  private updateOnce(
+    id: string,
+    changes: {
+      readonly fromAccountId?: unknown;
+      readonly toAccountId?: unknown;
+      readonly amountCents?: unknown;
+      readonly date?: unknown;
+      readonly note?: unknown;
+      readonly operationId?: unknown;
     },
   ): TransferDto {
     const current = this.getByIdOrThrow(id);
@@ -239,6 +292,21 @@ export class TransferService {
    * that are not bills.
    */
   softDelete(id: string): void {
+    this.softDeleteOnce(id);
+  }
+
+  softDeleteWithOperation(id: string, operationIdValue: unknown): void {
+    const operationId = requireFinancialOperationId(operationIdValue);
+    runFinancialOperation<null>(this.db, {
+      operationId, actorId: this.resolveActorId(), method: 'DELETE',
+      resource: '/api/v1/transfers/' + id, canonicalPayload: { id }, now: this.now(),
+    }, () => {
+      this.softDeleteOnce(id);
+      return { statusCode: 204, response: null };
+    });
+  }
+
+  private softDeleteOnce(id: string): void {
     this.getByIdOrThrow(id);
     this.db
       .prepare('UPDATE transfers SET deleted = 1, updated_at = ? WHERE id = ?')

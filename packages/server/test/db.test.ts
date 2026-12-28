@@ -72,6 +72,27 @@ function countRows(table: string): number {
 }
 
 describe('migrations', () => {
+  it('029 upgrades and restores existing accounts with their original balance, order and visibility', () => {
+    runMigrations(db, null, MIGRATIONS.filter((entry) => entry.version < 29));
+    db.exec("INSERT INTO accounts (id,name,type,initial_balance_cents,sort_order,is_builtin,deleted,updated_at) VALUES ('a','备用',1,-1234,5,0,0,10), ('b','旧卡',1,50,7,0,1,20)");
+    const columns = 'id,name,type,initial_balance_cents,sort_order,is_builtin,deleted,updated_at';
+    const before = db.prepare(`SELECT ${columns} FROM accounts ORDER BY id`).all();
+    const upgrade = runMigrations(db, makeTempDir('account-upgrade-'));
+    expect(upgrade.applied).toContain(29);
+    expect(db.prepare(`SELECT ${columns} FROM accounts ORDER BY id`).all()).toEqual(before);
+    expect(db.prepare('SELECT disabled FROM accounts').pluck().all()).toEqual([0, 0]);
+    db.exec("UPDATE accounts SET disabled = 1 WHERE id = 'a'");
+    expect(runMigrations(db, null).applied).toEqual([]);
+    expect(db.prepare("SELECT disabled FROM accounts WHERE id = 'a'").pluck().get()).toBe(1);
+    const restored = new Database(upgrade.backupPath!, { fileMustExist: true });
+    try {
+      expect(runMigrations(restored, null).applied).toContain(29);
+      expect(restored.prepare(`SELECT ${columns} FROM accounts ORDER BY id`).all()).toEqual(before);
+    } finally {
+      restored.close();
+    }
+  });
+
   it('027 preserves confirmed legacy action results with a nullable exact-message association', () => {
     runMigrations(db, null, MIGRATIONS.filter((migration) => migration.version < 27));
     db.prepare('INSERT INTO assistant_conversations(id,title,created_at,updated_at) VALUES(?,?,?,?)').run('legacy-chat', '', 1, 1);

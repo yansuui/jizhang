@@ -20,7 +20,7 @@ import { AssistantConversationService, createConversationWriteLock, type Convers
 import { AiConfigService } from './ai-config-service.js';
 import { decodeBillFile, DecodeBillLimitError } from './bill-decode.js';
 import { XlsxLimitError } from './xlsx-lite.js';
-import { MasterDataService } from './master-data-service.js';
+import { MasterDataService, platformAccount } from './master-data-service.js';
 import { allocateRefundIncome } from './financial-fund-refund-allocation.js';
 import {
   MERGED_MAX_CATEGORY_NAME_CHARS,
@@ -499,9 +499,8 @@ export class ImportBatchService {
 
   private liveAccountFor(source: PlatformBillSource): string | null {
     const name = source === 'wechat' ? '微信' : '支付宝';
-    const row = this.db
-      .prepare('SELECT id FROM accounts WHERE name = ? AND deleted = 0 ORDER BY sort_order LIMIT 1')
-      .get(name) as { id: string } | undefined;
+    const row = platformAccount(this.db, name);
+    if (row?.disabled) throw new ImportBatchInvalidError(`${name}账户已停用，请先启用后再导入。`);
     return row?.id ?? null;
   }
 
@@ -929,7 +928,7 @@ export class ImportBatchService {
   private computeViewRevision(batchId: string): string {
     const batch = this.batchRow(batchId);
     const existingIds = this.existingIds();
-    const liveAccounts = this.db.prepare('SELECT id, name, deleted FROM accounts ORDER BY id').all() as { id: string; name: string; deleted: number }[];
+    const liveAccounts = this.db.prepare('SELECT id, name, deleted FROM accounts WHERE disabled = 0 ORDER BY id').all() as { id: string; name: string; deleted: number }[];
     const accountByName = new Map(liveAccounts.filter((account) => account.deleted === 0).map((account) => [account.name, account.id]));
     const rows = this.storedRowProjections(batchId).map((row) => {
       const sources = row['sources'] as ImportBatchSourceRefDto[];
@@ -1158,7 +1157,7 @@ export class ImportBatchService {
         )
         .all(batchId, ...params, limit + 1) as StoredRow[];
       const accountByName = new Map(
-        (this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0 ORDER BY id').all() as { id: string; name: string }[])
+        (this.db.prepare('SELECT id, name FROM accounts WHERE deleted = 0 AND disabled = 0 ORDER BY id').all() as { id: string; name: string }[])
           .map((account) => [account.name, account.id]),
       );
       const page = rows.slice(0, limit);
@@ -2198,7 +2197,7 @@ export class ImportBatchService {
         const currentCategoryById = new Map(currentCategories.map((category) => [category.id, category]));
         const currentExistingIds = this.existingIds();
         const currentAccountByName = new Map(
-          (this.db.prepare('SELECT id, name, deleted FROM accounts ORDER BY id').all() as { id: string; name: string; deleted: number }[])
+          (this.db.prepare('SELECT id, name, deleted FROM accounts WHERE disabled = 0 ORDER BY id').all() as { id: string; name: string; deleted: number }[])
             .filter((account) => account.deleted === 0)
             .map((account) => [account.name, account.id]),
         );
@@ -2719,12 +2718,10 @@ export class ImportBatchService {
           if (cached !== undefined) return cached.id;
           const name = source === 'wechat' ? '微信' : '支付宝';
           const accountType = source === 'wechat' ? 4 : 5;
-          const existing = this.db
-            .prepare('SELECT id FROM accounts WHERE name = ? AND deleted = 0 ORDER BY sort_order LIMIT 1')
-            .get(name) as { id: string } | undefined;
-          if (existing !== undefined) {
-            accountCache.set(source, { id: existing.id, created: false });
-            return existing.id;
+          const existing = this.liveAccountFor(source);
+          if (existing !== null) {
+            accountCache.set(source, { id: existing, created: false });
+            return existing;
           }
           const id = randomUUID();
           this.db

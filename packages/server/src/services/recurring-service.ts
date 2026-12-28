@@ -30,6 +30,7 @@ import {
 } from '@jizhang/shared';
 import type { Db } from '../db/index.js';
 import {
+  assertAccountUsable,
   ConflictError,
   NotFoundError,
   TransactionService,
@@ -257,7 +258,9 @@ export class RecurringService {
       push('category_id', this.requireString(changes.categoryId, 'categoryId'));
     }
     if (changes.accountId !== undefined) {
-      push('account_id', this.requireString(changes.accountId, 'accountId'));
+      const accountId = this.requireString(changes.accountId, 'accountId');
+      assertAccountUsable(this.db, accountId);
+      push('account_id', accountId);
     }
     if (changes.frequency !== undefined) {
       push('frequency', this.requireFrequency(changes.frequency));
@@ -291,7 +294,8 @@ export class RecurringService {
    * not ask the user to dismiss six months of stale occurrences.
    */
   setRuleEnabled(id: string, enabled: boolean): RecurringRuleDto {
-    this.getRule(id);
+    const rule = this.getRule(id);
+    if (enabled) assertAccountUsable(this.db, rule.accountId);
     this.db
       .prepare('UPDATE recurring_rules SET enabled = ?, updated_at = ? WHERE id = ?')
       .run(enabled ? 1 : 0, this.now(), id);
@@ -345,7 +349,9 @@ export class RecurringService {
     const today = dateOnly(this.now());
     const rules = this.db
       .prepare(
-        'SELECT * FROM recurring_rules WHERE deleted = 0 AND enabled = 1 AND next_due_date <= ?',
+        // Suspension preserves the cursor, individual rule switches and pending occurrences.
+        `SELECT * FROM recurring_rules WHERE deleted = 0 AND enabled = 1 AND next_due_date <= ?
+           AND account_id IN (SELECT id FROM accounts WHERE deleted = 0 AND disabled = 0)`,
       )
       .all(today) as RuleRow[];
 

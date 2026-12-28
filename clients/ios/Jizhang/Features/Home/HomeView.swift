@@ -66,15 +66,24 @@ enum HomePrivacyPresentation {
     @StateObject private var balances = LedgerResource<LedgerBalances>()
     @StateObject private var month = LedgerResource<LedgerTrend>()
     @StateObject private var recent = LedgerResource<LedgerRecentData>()
-    @ObservedObject private var privacy = HomePrivacyStore.shared
+    @ObservedObject var privacy = HomePrivacyStore.shared
     @State private var selectedBill: LedgerBillSelection?
     @State private var showingBillOCR = false
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var balanceHidden: Bool { privacy.isBalanceHidden }
+
+    /// Keeps the compact action row balanced at 375pt while giving four actions enough room
+    /// when accessibility text sizes make each label wider.
+    static func quickActionColumnCount(actionCount: Int, dynamicTypeSize: DynamicTypeSize) -> Int {
+        guard actionCount > 0 else { return 1 }
+        if dynamicTypeSize.isAccessibilitySize && actionCount > 3 { return 2 }
+        return actionCount
+    }
 
     var body: some View {
         scroll
@@ -153,37 +162,32 @@ enum HomePrivacyPresentation {
         }
     }
 
-    @ViewBuilder
     private func overviewSection(palette: AppThemePalette) -> some View {
-        if let balance = balances.value {
-            let monthly = month.value?.items.last
-            HeroOverviewCard {
-                HStack(alignment: .center) {
-                    HStack(spacing: 8) {
-                        Text("资产总览")
-                            .font(.subheadline.weight(.bold))
-                        StatusBadgePill(title: "\(balance.items.count) 个账户", color: palette.accent)
-                    }
-                    Spacer()
-                    Button {
-                        privacy.toggleBalanceHidden()
-                    } label: {
-                        Image(systemName: balanceHidden ? "eye.slash.fill" : "eye.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
-                            .background(palette.elevatedRow, in: Capsule())
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SpringCardButtonStyle(scale: 0.92))
-                    .accessibilityLabel(balanceHidden ? "显示金额" : "隐藏金额")
-                    .accessibilityIdentifier("home-balance-privacy")
+        HeroOverviewCard {
+            HStack(spacing: 8) {
+                Text("资产总览").font(.subheadline.weight(.bold))
+                if let balance = balances.value {
+                    StatusBadgePill(title: "\(balance.items.count) 个账户", color: palette.accent)
                 }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("当前余额")
-                        .font(.caption)
+                Spacer(minLength: 0)
+                Button {
+                    privacy.toggleBalanceHidden()
+                } label: {
+                    Image(systemName: balanceHidden ? "eye.slash.fill" : "eye.fill")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .background(palette.elevatedRow, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SpringCardButtonStyle(scale: 0.92))
+                .accessibilityLabel(balanceHidden ? "显示金额" : "隐藏金额")
+                .accessibilityIdentifier("home-balance-privacy")
+            }
+
+            if let balance = balances.value {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("当前余额").font(.caption).foregroundStyle(.secondary)
                     RollingMoneyText(
                         text: HomePrivacyPresentation.money(balance.totalBalanceCents, hidden: balanceHidden),
                         font: .system(size: 34, weight: .bold, design: .rounded),
@@ -196,70 +200,88 @@ enum HomePrivacyPresentation {
                     .accessibilityLabel("当前余额")
                     .accessibilityValue(balanceHidden ? "金额已隐藏" : LedgerFormat.money(balance.totalBalanceCents))
                 }
-
-                if let monthly {
-                    Divider().opacity(0.6)
-                    let surplus = monthly.surplusCents ?? (monthly.incomeCents - monthly.netExpenseCents)
-                    HStack(spacing: 10) {
-                        LedgerMetric(
-                            title: "本月收入",
-                            value: HomePrivacyPresentation.money(monthly.incomeCents, hidden: balanceHidden),
-                            tint: balanceHidden ? .secondary : palette.incomeTint
-                        )
-                        LedgerMetric(
-                            title: "本月支出",
-                            value: HomePrivacyPresentation.money(monthly.netExpenseCents, hidden: balanceHidden),
-                            tint: balanceHidden ? .secondary : palette.expenseTint
-                        )
-                        LedgerMetric(
-                            title: "本月结余",
-                            value: HomePrivacyPresentation.money(surplus, hidden: balanceHidden),
-                            tint: balanceHidden ? .secondary : palette.accent
-                        )
-                    }
-                    .privacySensitive()
-                } else if month.loading {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在读取本月摘要…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                NavigationLink { LedgerAccountsView(api: api) } label: {
-                    HStack {
-                        Text("查看全部账户")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                        Spacer()
-                        Image(systemName: "arrow.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+            } else if balances.loading {
+                LedgerLoadingView(title: "正在读取账户余额…")
             }
-            .transaction { transaction in
-                if balanceHidden {
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
+            if let error = balances.error {
+                LedgerErrorView(message: error, showingPrevious: balances.value != nil) { Task { await loadBalances() } }
+            }
+
+            if let monthly = month.value?.items.last {
+                Divider().opacity(0.6)
+                monthMetrics(monthly, palette: palette)
+            } else if month.loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读取本月摘要…").font(.caption).foregroundStyle(.secondary)
                 }
             }
-        } else if balances.loading {
-            HeroOverviewCard { LedgerLoadingView(title: "正在读取账户余额…") }
-        } else if let error = balances.error {
-            LedgerErrorView(message: error, showingPrevious: false) { Task { await loadBalances() } }
+            // Neither endpoint controls access to the report or the account list.
+            overviewLinks(palette: palette)
+            if let error = month.error {
+                LedgerErrorView(message: error, showingPrevious: month.value != nil) { Task { await loadMonth() } }
+            }
         }
-        if let error = month.error, balances.value != nil {
-            LedgerErrorView(message: error, showingPrevious: month.value != nil) { Task { await loadMonth() } }
+        .transaction { transaction in
+            if balanceHidden {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
         }
     }
 
+    private func monthMetrics(_ monthly: LedgerTrendPoint, palette: AppThemePalette) -> some View {
+        let surplus = monthly.surplusCents ?? (monthly.incomeCents - monthly.netExpenseCents)
+        let layout = dynamicTypeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        return layout {
+            LedgerMetric(title: "本月收入", value: HomePrivacyPresentation.money(monthly.incomeCents, hidden: balanceHidden),
+                         tint: balanceHidden ? .secondary : palette.incomeTint)
+            LedgerMetric(title: "本月支出", value: HomePrivacyPresentation.money(monthly.netExpenseCents, hidden: balanceHidden),
+                         tint: balanceHidden ? .secondary : palette.expenseTint)
+            LedgerMetric(title: "本月结余", value: HomePrivacyPresentation.money(surplus, hidden: balanceHidden),
+                         tint: balanceHidden ? .secondary : palette.accent)
+        }
+        .privacySensitive()
+    }
+
+    private func overviewLinks(palette: AppThemePalette) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            NavigationLink { LedgerAccountsView(api: api) } label: {
+                HStack(spacing: 4) {
+                    Text("查看全部账户")
+                    Image(systemName: "chevron.right").font(.caption2.bold())
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            NavigationLink(value: HomeDestination.statistics) {
+                HStack(spacing: 5) {
+                    Image(systemName: "chart.bar.fill")
+                    Text("收支统计")
+                    Image(systemName: "chevron.right").font(.caption2.bold())
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("收支统计")
+            .accessibilityIdentifier("home.statistics")
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+        .buttonStyle(.plain)
+    }
+
     private func quickActions(palette: AppThemePalette) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+        // Standalone previews and deep-link tests do not provide the shell's recording callback.
+        // Keep the remaining actions balanced instead of leaving a blank fourth column.
+        let actionCount = onRecord == nil ? 3 : 4
+        let columnCount = Self.quickActionColumnCount(actionCount: actionCount, dynamicTypeSize: dynamicTypeSize)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount)
         return LazyVGrid(columns: columns, spacing: 8) {
             if let onRecord {
                 Button(action: onRecord) {

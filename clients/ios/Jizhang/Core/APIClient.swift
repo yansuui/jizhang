@@ -92,7 +92,8 @@ final class APIClient: ObservableObject {
         return cookie.matches(destination)
     }
 
-    func request<Response: Decodable>(_ path: String, method: String = "GET", body: JSONValue? = nil) async throws -> Response {
+    func request<Response: Decodable>(_ path: String, method: String = "GET", body: JSONValue? = nil,
+                                      expectedStatus: Int? = nil) async throws -> Response {
         do {
             try requireCurrent()
             let publicAuthentication = method.uppercased() == "POST" && ["/auth/login", "/auth/register"].contains(path)
@@ -102,6 +103,7 @@ final class APIClient: ObservableObject {
             try requireCurrent()
             let http = try checkedResponse(response)
             try checkStatus(http.statusCode, data: data, expiresSession: !publicAuthentication)
+            if let expectedStatus, http.statusCode != expectedStatus { throw APIError.invalidResponse }
             guard data.count <= maximumJSONResponseBytes else { throw APIError.invalidResponse }
             if !data.isEmpty {
                 let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased().components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""

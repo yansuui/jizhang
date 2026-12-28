@@ -210,7 +210,16 @@ import Combine
 
 @MainActor struct LedgerTransfersView: View {
     let api: APIClient
+    @StateObject private var mutation: LedgerTransferMutation
     @State private var creating = false
+    @State private var checking = false
+    @State private var confirmingRemoval = false
+
+    init(api: APIClient, userID: String?) {
+        self.api = api
+        _mutation = StateObject(wrappedValue: LedgerTransferMutation(api: api, userID: userID))
+    }
+
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
@@ -218,7 +227,7 @@ import Combine
     var body: some View {
         LedgerReadList(api: api, title: "账户转账", path: "/transfers", paginated: true, footer: "转账改变两个账户的余额，不计入收入或支出。") { (transfer: LedgerTransfer, metadata) in
             NavigationLink {
-                LedgerTransferDetailView(api: api, initial: transfer, metadata: metadata)
+                LedgerTransferDetailView(api: api, initial: transfer, metadata: metadata, mutation: mutation)
             } label: {
                 LedgerCatalogRow(title: metadata.accountName(transfer.fromAccountId) + " → " + metadata.accountName(transfer.toAccountId),
                                  subtitle: LedgerFormat.date(transfer.date), symbol: "arrow.left.arrow.right", detail: LedgerFormat.money(transfer.amountCents))
@@ -229,10 +238,54 @@ import Combine
             ToolbarItem(placement: .topBarTrailing) {
                 Button { creating = true } label: { Label("新建转账", systemImage: "plus") }
                     .accessibilityLabel("新建账户转账")
+                    .disabled(mutation.locked)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if mutation.storageUnavailable {
+                VStack {
+                    Text(mutation.notice ?? "无法读取待核对的转账。").font(.footnote)
+                    Button("重新读取") { mutation.restore() }
+                    if mutation.unreadableRecord {
+                        Button("我已核对列表和余额") { confirmingRemoval = true }
+                            .confirmationDialog("清除无法读取的本机记录？", isPresented: $confirmingRemoval, titleVisibility: .visible) {
+                                Button("已核对，清除本机记录", role: .destructive) {
+                                    mutation.acknowledgeUnreadableRecord(api: api)
+                                }
+                                Button("取消", role: .cancel) {}
+                            } message: {
+                                Text("清除后无法再用原编号核对。此操作不会撤销或重新提交转账。")
+                            }
+                    }
+                }.frame(maxWidth: .infinity).padding().background(.regularMaterial)
+            } else if mutation.pending != nil {
+                Button { checking = true } label: {
+                    Label("有一笔转账待核对", systemImage: "clock.arrow.circlepath")
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .disabled(mutation.busy)
+                .background(.regularMaterial)
+                .accessibilityIdentifier("transfers.checkPending")
+            }
+        }
+        .sheet(isPresented: $checking) {
+            NavigationStack {
+                List {
+                    LedgerTransferRecovery(api: api, mutation: mutation, allowManualCheck: true) { checking = false }
+                        .jizhangThemedRow()
+                }
+                .jizhangThemedList()
+                .navigationTitle("核对转账").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { checking = false }.disabled(mutation.busy)
+                    }
+                }
+            }
+            .interactiveDismissDisabled(mutation.busy)
+        }
         .sheet(isPresented: $creating) {
-            LedgerTransferEditor(api: api, onSaved: { creating = false })
+            LedgerTransferEditor(api: api, mutation: mutation, onSaved: { creating = false })
         }
     }
 }
@@ -244,7 +297,7 @@ import Combine
     @Environment(\.dismiss) private var dismiss
     @State private var editing: LedgerTransfer?
     @State private var confirmingDelete = false
-    @State private var deleting = false
+    @ObservedObject var mutation: LedgerTransferMutation
     @State private var deleteError: String?
 
     @Environment(\.jizhangThemePreset) private var preset
@@ -255,72 +308,121 @@ import Combine
         LedgerLiveDetail(api: api, initial: initial, metadata: metadata,
                          source: .item("/transfers/" + LedgerURL.segment(initial.id))) { transfer, metadata in
             List {
-                Section {
-                    LedgerFieldRow(title: "转出账户", value: metadata.accountName(transfer.fromAccountId))
-                    LedgerFieldRow(title: "转入账户", value: metadata.accountName(transfer.toAccountId))
-                    LedgerFieldRow(title: "金额", value: LedgerFormat.money(transfer.amountCents))
-                    LedgerFieldRow(title: "日期", value: LedgerFormat.date(transfer.date, time: true))
-                    LedgerFieldRow(title: "备注", value: transfer.note.isEmpty ? "无" : transfer.note)
-                }
-                .jizhangThemedRow()
-                if let deleteError {
+                if mutation.pending?.action == .delete(transfer.id) {
+                    LedgerTransferRecovery(api: api, mutation: mutation) { dismiss() }
+                        .jizhangThemedRow()
+                } else {
                     Section {
-                        Text(deleteError).font(.footnote).foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
-                        Button("重试删除") { remove(transfer) }.font(.footnote).disabled(deleting)
-                            .buttonStyle(.borderless).frame(minHeight: 44)
+                        LedgerFieldRow(title: "转出账户", value: metadata.accountName(transfer.fromAccountId))
+                        LedgerFieldRow(title: "转入账户", value: metadata.accountName(transfer.toAccountId))
+                        LedgerFieldRow(title: "金额", value: LedgerFormat.money(transfer.amountCents))
+                        LedgerFieldRow(title: "日期", value: LedgerFormat.date(transfer.date, time: true))
+                        LedgerFieldRow(title: "备注", value: transfer.note.isEmpty ? "无" : transfer.note)
+                    }
+                    .jizhangThemedRow()
+                    if let deleteError {
+                        Section {
+                            Text(deleteError).font(.footnote).foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
+                        }.jizhangThemedRow()
+                    }
+                    Section {
+                        Button(role: .destructive) { confirmingDelete = true } label: {
+                            HStack {
+                                Spacer()
+                                if mutation.busy { ProgressView() } else { Text("删除这笔转账") }
+                                Spacer()
+                            }
+                        }.disabled(mutation.locked).buttonStyle(.borderless).frame(minHeight: 44)
+                            .foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
                     }.jizhangThemedRow()
                 }
-                Section {
-                    Button(role: .destructive) { confirmingDelete = true } label: {
-                        HStack {
-                            Spacer()
-                            if deleting { ProgressView() } else { Text("删除这笔转账") }
-                            Spacer()
-                        }
-                    }.disabled(deleting).buttonStyle(.borderless).frame(minHeight: 44)
-                        .foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
-                }.jizhangThemedRow()
             }
             .jizhangThemedList()
             .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
             .navigationTitle("转账详情").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("编辑") { editing = transfer }.disabled(deleting)
+                    Button("编辑") { editing = transfer }.disabled(mutation.locked)
                 }
             }
             .confirmationDialog("删除这笔转账？", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("删除", role: .destructive) { remove(transfer) }
+                Button("删除", role: .destructive) { remove(transfer, metadata: metadata) }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("删除后这笔转账不再影响两个账户的余额。转账没有回收站。")
             }
             .sheet(item: $editing) { current in
-                LedgerTransferEditor(api: api, transfer: current, onSaved: { editing = nil })
+                LedgerTransferEditor(api: api, mutation: mutation, transfer: current, onSaved: { editing = nil })
             }
         }.background(palette.canvas)
     }
 
-    private func remove(_ transfer: LedgerTransfer) {
-        guard !deleting else { return }
-        deleting = true
+    private func remove(_ transfer: LedgerTransfer, metadata: LedgerMetadata) {
+        guard !mutation.locked else { return }
         deleteError = nil
+        let names = metadata.accountName(transfer.fromAccountId) + " → " + metadata.accountName(transfer.toAccountId)
         Task {
-            defer { deleting = false }
-            do {
-                let _: EmptyResponse = try await api.request("/transfers/" + LedgerURL.segment(transfer.id), method: "DELETE")
-                api.notifyLedgerChanged()
+            if await mutation.submit(.delete(transfer.id), fields: LedgerTransferFields(transfer),
+                                     accountNames: names, api: api) {
                 dismiss()
-            } catch let error as APIError where error.status == 404 {
-                // A lost 204 response, or another client already deleted it: the row is gone.
-                api.notifyLedgerChanged()
-                dismiss()
-            } catch {
-                // Re-read either way: the revision reloads this detail and reports whether the row
-                // still exists, which a blind retry cannot.
-                api.notifyLedgerChanged()
-                deleteError = "删除结果尚未确认：" + error.localizedDescription + " 已重新读取服务器，请以当前详情为准。"
+            } else if mutation.pending == nil {
+                deleteError = mutation.notice
             }
+        }
+    }
+}
+
+@MainActor struct LedgerTransferRecovery: View {
+    let api: APIClient
+    @ObservedObject var mutation: LedgerTransferMutation
+    var allowManualCheck = false
+    let onResolved: () -> Void
+    @State private var confirmingManualCheck = false
+
+    var body: some View {
+        if let write = mutation.pending {
+            Section("待核对 · " + write.action.title) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(write.accountNames).font(.headline)
+                    Text(LedgerFormat.money(write.fields.amountCents)).monospacedDigit()
+                    Text(LedgerFormat.date(write.fields.date, time: true)).font(.subheadline)
+                    if !write.fields.note.isEmpty { Text(write.fields.note).font(.subheadline) }
+                }.privacySensitive()
+                if mutation.busy {
+                    ProgressView("正在确认结果…")
+                } else {
+                    Text(mutation.notice ?? "上次提交的结果尚未确认。请先核对回执。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("核对回执") { check(retry: false) }
+                        .accessibilityIdentifier("transfer.reconcile")
+                    if mutation.canRetry {
+                        Button(write.action.method == "DELETE" ? "用原编号重试删除" : "用原编号重试",
+                               role: write.action.method == "DELETE" ? .destructive : nil) { check(retry: true) }
+                            .accessibilityIdentifier("transfer.retry")
+                    }
+                    if allowManualCheck {
+                        Button("我已核对列表和余额") { confirmingManualCheck = true }
+                            .confirmationDialog("清除这条待核对记录？", isPresented: $confirmingManualCheck, titleVisibility: .visible) {
+                                Button("已核对，清除本机记录", role: .destructive) {
+                                    mutation.acknowledgeManualCheck(api: api)
+                                    if mutation.pending == nil { onResolved() }
+                                }
+                                Button("取消", role: .cancel) {}
+                            } message: {
+                                Text("这只会移除本机的核对记录，不会撤销或重新提交转账。未确认结果前再次转账可能重复记账。")
+                            }
+                    } else {
+                        Text("也可以返回转账列表继续核对。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private func check(retry: Bool) {
+        Task {
+            if await mutation.reconcile(api: api, retry: retry) { onResolved() }
         }
     }
 }

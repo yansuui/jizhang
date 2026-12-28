@@ -91,6 +91,7 @@ struct LedgerAccount: Decodable, Identifiable {
     let type: Int
     let initialBalanceCents: Int64
     let isBuiltin: Bool
+    var disabled: Bool?
 }
 
 struct LedgerAccountBalance: Decodable, Identifiable {
@@ -104,6 +105,10 @@ struct LedgerAccountBalance: Decodable, Identifiable {
     let salaryCents: Int64
     let transferInCents: Int64
     let transferOutCents: Int64
+    // Older servers still provide readable balances, without status management.
+    var isBuiltin: Bool?
+    var disabled: Bool?
+    var updatedAt: Int64?
     var id: String { accountId }
 }
 

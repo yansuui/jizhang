@@ -486,7 +486,7 @@ export class AiBillOcrService {
         id, name, type, ...(parent_id === null ? {} : { parentName: names.get(parent_id) }),
       }));
     const accounts = this.db
-      .prepare('SELECT id, name, type FROM accounts WHERE deleted = 0 ORDER BY sort_order, name')
+      .prepare('SELECT id, name, type FROM accounts WHERE deleted = 0 AND disabled = 0 ORDER BY sort_order, name')
       .all() as AccountChoice[];
     return { categories, accounts };
   }

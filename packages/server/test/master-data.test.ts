@@ -572,6 +572,115 @@ describe('account management', () => {
     expect(response.json().transactions).toBe(1);
   });
 
+  it('sets opening balances, books, transfers and suspends without changing the balance sheet', async () => {
+    const cash = (await inject('GET', '/api/v1/accounts')).json().items;
+    expect(cash).toHaveLength(1);
+    const opened = await inject('PATCH', `/api/v1/accounts/${DEFAULT_ACCOUNT}`, {
+      initialBalanceCents: 10_000, expectedUpdatedAt: cash[0].updatedAt,
+    });
+    expect(opened.statusCode).toBe(200);
+    const account = (await inject('POST', '/api/v1/accounts', {
+      name: '备用', type: 1, initialBalanceCents: -300,
+    })).json();
+    const path = `/api/v1/accounts/${account.id}`;
+    const edited = await inject('PATCH', path, {
+      name: '备用卡', type: 2, initialBalanceCents: 0, expectedUpdatedAt: account.updatedAt,
+    });
+    expect(edited.statusCode).toBe(200);
+    await addTransaction(FOOD, { accountId: account.id, amountCents: 200 });
+    const transfer = {
+      fromAccountId: DEFAULT_ACCOUNT, toAccountId: account.id, amountCents: 1000, date: AUG(15),
+    };
+    expect((await inject('POST', '/api/v1/transfers', transfer)).statusCode).toBe(201);
+    const usage = (await inject('GET', path + '/usage')).json();
+    expect(usage).toMatchObject({ transactions: 1, salaries: 0, transfers: 1, recurringRules: 0, pending: 0 });
+    const disable = { disabled: true, expectedUpdatedAt: edited.json().updatedAt };
+    const disabled = await inject('POST', path + '/status', disable);
+    expect(disabled.statusCode).toBe(200);
+    expect(disabled.json()).toMatchObject({ disabled: true, name: '备用卡', type: 2 });
+    expect((await inject('GET', '/api/v1/accounts')).json().items).toHaveLength(1);
+    expect((await inject('GET', '/api/v1/accounts?includeDeleted=true')).json().items)
+      .toContainEqual(expect.objectContaining({ id: account.id, disabled: true }));
+    const balances = (await inject('GET', '/api/v1/accounts/balances')).json();
+    expect(balances.totalBalanceCents).toBe(9800);
+    expect(balances.items).toMatchObject([
+      { accountId: DEFAULT_ACCOUNT, balanceCents: 9000, isBuiltin: true, disabled: false },
+      { accountId: account.id, balanceCents: 800, disabled: true, updatedAt: disabled.json().updatedAt },
+    ]);
+    expect((await inject('POST', '/api/v1/transfers', transfer)).statusCode).toBe(400);
+    expect((await inject('POST', '/api/v1/transactions', {
+      type: 0, amountCents: 100, categoryId: FOOD, accountId: account.id, date: AUG(10),
+    })).statusCode).toBe(400);
+    expect((await inject('POST', path + '/status', {
+      disabled: false, expectedUpdatedAt: disabled.json().updatedAt,
+    })).json().disabled).toBe(false);
+    expect((await inject('GET', '/api/v1/accounts')).json().items).toHaveLength(2);
+    expect((await inject('GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(9800);
+  });
+
+  it('rejects unsafe opening balances, stale edits and attempts to suspend the default or last usable account', async () => {
+    const path = `/api/v1/accounts/${DEFAULT_ACCOUNT}`;
+    const current = service.getAccountOrThrow(DEFAULT_ACCOUNT);
+    const disable = { disabled: true, expectedUpdatedAt: current.updatedAt };
+    const other = service.createAccount({ name: '备用', type: 0 });
+    expect((await inject('POST', path + '/status', disable)).statusCode).toBe(400);
+    expect((await inject('PATCH', path, { initialBalanceCents: Number.MAX_SAFE_INTEGER + 1 })).statusCode).toBe(400);
+    expect((await inject('POST', '/api/v1/accounts', {
+      name: '超限', type: 0, initialBalanceCents: Number.MIN_SAFE_INTEGER - 1,
+    })).statusCode).toBe(400);
+    const otherPath = `/api/v1/accounts/${other.id}`;
+    expect((await inject('POST', otherPath + '/status', { disabled: 'true', expectedUpdatedAt: other.updatedAt })).statusCode).toBe(400);
+    const edit = await inject('PATCH', otherPath, { initialBalanceCents: 50, expectedUpdatedAt: other.updatedAt });
+    expect((await inject('PATCH', otherPath, { initialBalanceCents: 60, expectedUpdatedAt: other.updatedAt })).statusCode).toBe(409);
+    expect((await inject('POST', otherPath + '/status', { disabled: true, expectedUpdatedAt: other.updatedAt })).statusCode).toBe(409);
+    expect((await inject('POST', otherPath + '/status', { disabled: true, expectedUpdatedAt: edit.json().updatedAt })).statusCode).toBe(200);
+    db.prepare('UPDATE accounts SET is_builtin = 0 WHERE id = ?').run(DEFAULT_ACCOUNT);
+    expect((await inject('POST', path + '/status', disable)).statusCode).toBe(400);
+    expect((await inject('DELETE', path)).statusCode).toBe(400);
+    expect((await inject('GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(50);
+  });
+
+  it('pauses recurring generation and confirmation while keeping rules and pending records recoverable', async () => {
+    const account = service.createAccount({ name: '订阅', type: 1 });
+    const path = `/api/v1/accounts/${account.id}`;
+    const rule = {
+      name: '订阅', type: 0, amountCents: 100, categoryId: FOOD, accountId: account.id,
+      frequency: 'monthly', anchorDate: AUG(10),
+    };
+    expect((await inject('POST', '/api/v1/recurring/rules', rule)).statusCode).toBe(201);
+    await inject('POST', '/api/v1/recurring/generate');
+    const pending = (await inject('GET', '/api/v1/recurring/pending')).json().items;
+    expect(pending.length).toBeGreaterThan(0);
+    expect((await inject('POST', '/api/v1/recurring/rules', rule)).statusCode).toBe(201);
+    expect((await inject('GET', path + '/usage')).json()).toMatchObject({ recurringRules: 2, pending: pending.length });
+    const disabled = await inject('POST', path + '/status', { disabled: true, expectedUpdatedAt: account.updatedAt });
+    expect(disabled.statusCode).toBe(200);
+    expect((await inject('POST', '/api/v1/recurring/rules', rule)).statusCode).toBe(400);
+    await inject('POST', '/api/v1/recurring/generate');
+    expect((await inject('GET', '/api/v1/recurring/pending')).json().items).toEqual(pending);
+    const confirm = `/api/v1/recurring/occurrences/${pending[0].id}/confirm`;
+    expect((await inject('POST', confirm)).statusCode).toBe(400);
+    expect((await inject('POST', path + '/status', { disabled: false, expectedUpdatedAt: disabled.json().updatedAt })).statusCode).toBe(200);
+    await inject('POST', '/api/v1/recurring/generate');
+    expect((await inject('GET', '/api/v1/recurring/pending')).json().items.length).toBeGreaterThan(pending.length);
+    expect((await inject('POST', confirm)).statusCode).toBeLessThan(300);
+  });
+
+  it('moves a suspended account by one displayed position when legacy sort keys tie', async () => {
+    const first = service.createAccount({ name: 'A', type: 1, sortOrder: 5 });
+    const second = service.createAccount({ name: 'B', type: 1, sortOrder: 5 });
+    const third = service.createAccount({ name: 'C', type: 1, sortOrder: 6 });
+    const path = `/api/v1/accounts/${second.id}`;
+    const disabled = await inject('POST', path + '/status', { disabled: true, expectedUpdatedAt: second.updatedAt });
+    expect(disabled.statusCode).toBe(200);
+    const order = async () => (await inject('GET', '/api/v1/accounts/balances')).json().items
+      .map((item: { accountId: string }) => item.accountId);
+    expect(await order()).toEqual([DEFAULT_ACCOUNT, first.id, second.id, third.id]);
+    expect((await inject('POST', path + '/move', { dir: -1 })).statusCode).toBe(200);
+    expect(await order()).toEqual([DEFAULT_ACCOUNT, second.id, first.id, third.id]);
+    expect(service.listAccounts().map(({ id }) => id)).toEqual([DEFAULT_ACCOUNT, first.id, third.id]);
+  });
+
   it('AC9 reorders accounts', async () => {
     const second = (await inject('POST', '/api/v1/accounts', { name: '第二', type: 0 })).json();
     const third = (await inject('POST', '/api/v1/accounts', { name: '第三', type: 0 })).json();

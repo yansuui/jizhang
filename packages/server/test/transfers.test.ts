@@ -8,6 +8,7 @@
  * `routes/budget.ts` 一行都没改，所以「别忘了过滤转账」这个问题不存在。AC4 是用来证明这一点
  * 的断言，不是靠约定维持的。
  */
+import { randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -160,12 +161,13 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe('转帐端点受会话保护', () => {
-  it('五个端点在没有会话时全部 401', async () => {
+  it('转账端点在没有会话时全部 401', async () => {
     // 写端点必须带 CSRF 头才能测到**会话**守卫：CSRF 检查跑在鉴权之前，一个既没会话又没
     // CSRF 头的 POST 会答 403，那条断言就只证明了 CSRF 守卫。
     const attempts: { method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; url: string }[] = [
       { method: 'GET', url: '/api/v1/transfers' },
       { method: 'GET', url: '/api/v1/transfers/some-id' },
+      { method: 'GET', url: '/api/v1/transfers/capabilities' },
       { method: 'POST', url: '/api/v1/transfers' },
       { method: 'PATCH', url: '/api/v1/transfers/some-id' },
       { method: 'DELETE', url: '/api/v1/transfers/some-id' },
@@ -305,6 +307,111 @@ describe('转账校验', () => {
       (await app.inject({ method: 'GET', url: `/api/v1/transfers/${id}`, headers: authed() }))
         .statusCode,
     ).toBe(404);
+  });
+});
+
+describe('转账操作回执', () => {
+  let bank: string;
+
+  beforeEach(async () => {
+    bank = await createAccount('上海银行', 0);
+  });
+
+  it('并发重试只移动一次余额，新编号允许相同的第二次转账', async () => {
+    const fromAccountId = await createAccount('转出', 10_000);
+    const input = { fromAccountId, toAccountId: bank, amountCents: 1_000, date: dayIn(0, 3), operationId: randomUUID() };
+    const before = await accountingSnapshot();
+    const [first, replay] = await Promise.all([createTransfer(input), createTransfer(input)]);
+    expect(first.statusCode).toBe(201);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(first.json());
+    const receipt = await getJson('/api/v1/financial-planning/operations/' + input.operationId);
+    expect(receipt).toMatchObject({
+      operationId: input.operationId, method: 'POST', resource: '/api/v1/transfers',
+      statusCode: 201, response: first.json(),
+    });
+    expect((await balanceOf(fromAccountId)).balanceCents).toBe(9_000);
+    expect((await balanceOf(bank)).balanceCents).toBe(1_000);
+    expect((await balances()).totalBalanceCents).toBe(10_000);
+    const second = await createTransfer({ ...input, operationId: randomUUID() });
+    expect(second.statusCode).toBe(201);
+    expect(second.json().id).not.toBe(first.json().id);
+    expect((await balanceOf(fromAccountId)).balanceCents).toBe(8_000);
+    expect((await balanceOf(bank)).balanceCents).toBe(2_000);
+    expect((await balances()).totalBalanceCents).toBe(10_000);
+    expect(await accountingSnapshot()).toEqual(before);
+  });
+
+  it('回执写入失败时回滚转账，原编号可再用', async () => {
+    const payload = { fromAccountId: DEFAULT_ACCOUNT, toAccountId: bank, amountCents: 1_000,
+      date: dayIn(0, 3), operationId: randomUUID() };
+    db.exec(`CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON financial_operations
+      BEGIN SELECT RAISE(ABORT, 'fixture receipt failure'); END`);
+    expect((await createTransfer(payload)).statusCode).toBe(500);
+    db.exec('DROP TRIGGER fail_receipt');
+    expect((await getJson<{total: number}>('/api/v1/transfers')).total).toBe(0);
+    expect((await balanceOf(bank)).balanceCents).toBe(0);
+    expect((await createTransfer(payload)).statusCode).toBe(201);
+    expect((await balanceOf(bank)).balanceCents).toBe(1_000);
+  });
+
+  it('同一 operationId 重试创建只保留一笔，并拒绝改内容复用', async () => {
+    const operationId = randomUUID();
+    const payload = {
+      fromAccountId: DEFAULT_ACCOUNT,
+      toAccountId: bank,
+      amountCents: 10_000,
+      date: dayIn(0, 3),
+      note: 'fixture-transfer',
+      operationId,
+    };
+
+    const first = await createTransfer(payload);
+    const replay = await createTransfer(payload);
+    expect(first.statusCode).toBe(201);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(first.json());
+    expect((await getJson<{ total: number }>('/api/v1/transfers')).total).toBe(1);
+
+    const mismatch = await createTransfer({ ...payload, amountCents: 20_000 });
+    expect(mismatch.statusCode).toBe(409);
+    expect(mismatch.json().error.message).toMatch(/different request/i);
+    expect((await getJson<{ total: number }>('/api/v1/transfers')).total).toBe(1);
+  });
+
+  it('同一 operationId 重试编辑和删除不会重复应用', async () => {
+    const created = await createTransfer({
+      fromAccountId: DEFAULT_ACCOUNT,
+      toAccountId: bank,
+      amountCents: 10_000,
+      date: dayIn(0, 3),
+    });
+    const id = (created.json() as TransferBody).id;
+
+    const patchOperationId = randomUUID();
+    const patchPayload = { amountCents: 7_000, note: 'fixture-edited', operationId: patchOperationId };
+    const firstPatch = await send('PATCH', `/api/v1/transfers/${id}`, patchPayload);
+    const replayPatch = await send('PATCH', `/api/v1/transfers/${id}`, patchPayload);
+    expect(firstPatch.statusCode).toBe(200);
+    expect(replayPatch.statusCode).toBe(200);
+    expect(replayPatch.json()).toEqual(firstPatch.json());
+    expect(await getJson('/api/v1/financial-planning/operations/' + patchOperationId)).toMatchObject({
+      method: 'PATCH', resource: '/api/v1/transfers/' + id, statusCode: 200, response: firstPatch.json(),
+    });
+    expect((await send('DELETE', '/api/v1/transfers/' + id, { operationId: patchOperationId })).statusCode).toBe(409);
+    expect((await balanceOf(DEFAULT_ACCOUNT)).balanceCents).toBe(-7_000);
+
+    const deleteOperationId = randomUUID();
+    const firstDelete = await send('DELETE', `/api/v1/transfers/${id}`, { operationId: deleteOperationId });
+    const replayDelete = await send('DELETE', `/api/v1/transfers/${id}`, { operationId: deleteOperationId });
+    expect(firstDelete.statusCode).toBe(204);
+    expect(replayDelete.statusCode).toBe(204);
+    expect(await getJson('/api/v1/financial-planning/operations/' + deleteOperationId)).toMatchObject({
+      method: 'DELETE', resource: '/api/v1/transfers/' + id, statusCode: 204, response: null,
+    });
+    const delayedPatch = await send('PATCH', '/api/v1/transfers/' + id, patchPayload);
+    expect(delayedPatch.json()).toEqual(firstPatch.json());
+    expect((await getJson<{ total: number }>('/api/v1/transfers')).total).toBe(0);
   });
 });
 

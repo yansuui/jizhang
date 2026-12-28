@@ -55,6 +55,13 @@ afterEach(() => {
 });
 
 describe('importPlatformBills — WeChat UTF-8 CSV', () => {
+  it('never recreates or writes to a suspended platform account', () => {
+    db.prepare("INSERT INTO accounts(id,name,type,disabled,updated_at) VALUES ('wallet','微信',4,1,1)").run();
+    expect(() => service.importPlatformBills(wechatText, { source: 'auto' })).toThrow(/已停用/);
+    expect(liveTxnCount()).toBe(0);
+    expect(db.prepare("SELECT id,disabled FROM accounts WHERE name='微信'").all()).toEqual([{ id: 'wallet', disabled: 1 }]);
+  });
+
   it('imports bookable rows, creates the 微信 account, ignores neutral and preserves real refunds', () => {
     const result = service.importPlatformBills(wechatText, { source: 'auto' });
 

@@ -424,6 +424,17 @@ describe('AC6/AC7 invalid input is rejected, never silently skipped', () => {
     ).toThrow(/unknown category "不存在的分类"/i);
   });
 
+  it('refuses CSV bills and transfers to a disabled account without a partial write', () => {
+    addAccount(WALLET, '备用');
+    db.prepare('UPDATE accounts SET disabled = 1 WHERE id = ?').run(WALLET);
+    const bills = `${header}\nx1,2026-09-01,expense,1.00,餐饮,默认账户,,[],false\nx2,2026-09-01,expense,2.00,餐饮,备用,,[],false`;
+    expect(() => service.importTransactionsCsv(bills)).toThrow(/unknown account "备用"/i);
+    expect(() => service.importTransfersCsv('id,date,amount,from,to,note\nt1,2026-09-01,1.00,默认账户,备用,'))
+      .toThrow(/unknown account "备用"/i);
+    expect(db.prepare('SELECT COUNT(*) FROM transactions').pluck().get()).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) FROM transfers').pluck().get()).toBe(0);
+  });
+
   it('AC7 rejects an unknown ACCOUNT and names it', () => {
     expect(() =>
       service.importTransactionsCsv(
