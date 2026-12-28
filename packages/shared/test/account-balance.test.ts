@@ -480,4 +480,19 @@ describe('computeAccountBalances 纳入转账', () => {
     // 58_935 + 4_500 + 800_000 + 0 − 10_000 − 600_000
     expect(flow?.balanceCents).toBe(58_935 + 4_500 + 800_000 - 10_000 - 600_000);
   });
+
+  it('对账调整只改变余额，不进入收入或支出', () => {
+    const [flow] = computeAccountBalances({
+      accounts: [alipay],
+      transactions: [txn({ accountId: alipay.id, type: TYPE_EXPENSE, amountCents: 3_000 })],
+      salaries: [],
+      adjustments: [{ accountId: alipay.id, amountCents: -500 }],
+    });
+    expect(flow).toMatchObject({
+      incomeCents: 0,
+      expenseCents: 3_000,
+      adjustmentCents: -500,
+      balanceCents: 58_935 - 3_000 - 500,
+    });
+  });
 });

@@ -58,8 +58,9 @@ export function seedDatabase(db: Db): SeedResult {
 
   const insertAccount = db.prepare(`
     INSERT INTO accounts
-      (id, name, type, initial_balance_cents, sort_order, is_builtin, deleted, updated_at)
-    VALUES (?, ?, ?, ?, ?, 1, 0, ?)
+      (id, name, type, initial_balance_cents, sort_order, is_builtin, deleted, updated_at,
+       is_default_payment, icon, color, include_in_assets)
+    VALUES (?, ?, ?, ?, ?, 1, 0, ?, 1, '', 0, 1)
     ON CONFLICT(id) DO NOTHING
   `);
 

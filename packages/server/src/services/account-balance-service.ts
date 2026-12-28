@@ -6,7 +6,7 @@
  * owns rows, `shared` owns money (`spec/backend/index.md`: "The accounting rules live in
  * `@jizhang/shared`, not here. The server reads rows and hands them to pure functions").
  *
- * Three reads, one pass, no date filter — see the module comment on
+ * Four reads, one pass, no date filter — see the module comment on
  * `computeAccountBalances` for why the whole ledger counts rather than a window.
  *
  * Soft-deleted accounts are excluded from the query entirely, so their balance leaves the
@@ -18,6 +18,7 @@
 import {
   computeAccountBalances,
   computeBalanceSheet,
+  type AccountAdjustmentLike,
   type AccountFlow,
   type AccountFlowTransaction,
   type SalaryReceipt,
@@ -38,11 +39,16 @@ export interface AccountBalanceDto {
   readonly incomeCents: number;
   readonly expenseCents: number;
   readonly salaryCents: number;
+  readonly adjustmentCents: number;
   /** Transfers received into this account. */
   readonly transferInCents: number;
   /** Transfers sent out of this account. */
   readonly transferOutCents: number;
   readonly balanceCents: number;
+  readonly isDefaultPayment: boolean;
+  readonly icon: string;
+  readonly color: number;
+  readonly includeInAssets: boolean;
 }
 
 export interface AccountBalancesResult {
@@ -63,6 +69,10 @@ interface AccountRow {
   readonly disabled: number;
   readonly is_builtin: number;
   readonly updated_at: number;
+  readonly is_default_payment: number;
+  readonly icon: string;
+  readonly color: number;
+  readonly include_in_assets: number;
 }
 
 interface TransactionRow extends LedgerTransactionRow {
@@ -78,6 +88,11 @@ interface TransferRow {
   readonly from_account_id: string;
   readonly to_account_id: string;
   readonly amount_cents: number;
+}
+
+interface AdjustmentRow {
+  readonly account_id: string;
+  readonly adjustment_cents: number;
 }
 
 export class AccountBalanceService {
@@ -98,7 +113,9 @@ export class AccountBalanceService {
   balances(): AccountBalancesResult {
     const accounts = this.db
       .prepare(
-        'SELECT id, name, type, initial_balance_cents, disabled, is_builtin, updated_at FROM accounts WHERE deleted = 0 ORDER BY sort_order, name, id',
+        `SELECT id, name, type, initial_balance_cents, disabled, is_builtin, updated_at,
+                is_default_payment, icon, color, include_in_assets
+           FROM accounts WHERE deleted = 0 ORDER BY sort_order, name, id`,
       )
       .all() as AccountRow[];
 
@@ -122,6 +139,14 @@ export class AccountBalanceService {
       )
       .all() as TransferRow[];
 
+    const adjustmentRows = this.db
+      .prepare(
+        `SELECT account_id, adjustment_cents
+           FROM account_reconciliation_adjustments
+          WHERE reversed_at IS NULL`,
+      )
+      .all() as AdjustmentRow[];
+
     const transactions: AccountFlowTransaction[] = transactionRows.map((row) => ({
       ...mapLedgerTransactionRow(row),
       accountId: row.account_id,
@@ -142,6 +167,11 @@ export class AccountBalanceService {
       amountCents: row.amount_cents,
     }));
 
+    const adjustments: AccountAdjustmentLike[] = adjustmentRows.map((row) => ({
+      accountId: row.account_id,
+      amountCents: row.adjustment_cents,
+    }));
+
     const flows = computeAccountBalances({
       accounts: accounts.map((row) => ({
         id: row.id,
@@ -149,6 +179,7 @@ export class AccountBalanceService {
       })),
       transactions,
       salaries,
+      adjustments,
       transfers,
     });
 
@@ -166,11 +197,18 @@ export class AccountBalanceService {
       return {
         ...flow, name: row.name, type: row.type,
         disabled: row.disabled === 1, isBuiltin: row.is_builtin === 1, updatedAt: row.updated_at,
+        isDefaultPayment: row.is_default_payment === 1,
+        icon: row.icon,
+        color: row.color,
+        includeInAssets: row.include_in_assets === 1,
       };
     });
 
     // One call produces all three figures, so the net and its two parts cannot drift apart.
-    const sheet = computeBalanceSheet(flows);
+    const includedAccountIds = new Set(
+      accounts.filter((row) => row.include_in_assets === 1).map((row) => row.id),
+    );
+    const sheet = computeBalanceSheet(flows.filter((flow) => includedAccountIds.has(flow.accountId)));
 
     return {
       items,

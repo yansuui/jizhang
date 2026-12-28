@@ -35,6 +35,20 @@ import SwiftUI
                     }
                 }.jizhangThemedRow()
 
+                Section("账户外观与范围") {
+                    TextField("图标名称（可选）", text: $store.draft.icon)
+                        .textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("account.icon")
+                    TextField("颜色十六进制（可选）", text: $store.draft.colorHex)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("account.color")
+                    Toggle("设为默认支付账户", isOn: $store.draft.isDefaultPayment)
+                    Toggle("计入资产总览", isOn: $store.draft.includeInAssets)
+                } footer: {
+                    Text("默认支付账户用于新建账单的首选账户。取消计入资产总览后，账户本身和对账仍保留，但不会进入首页资产合计。")
+                }.jizhangThemedRow()
+
                 Section {
                     HStack {
                         Text("¥")

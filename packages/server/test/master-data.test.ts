@@ -490,9 +490,21 @@ describe('account management', () => {
     expect(response.json().error.message).toMatch(/default account/i);
   });
 
+  it('refuses to delete the active default payment account', async () => {
+    const created = (await inject('POST', '/api/v1/accounts', {
+      name: '默认卡', type: 1, isDefaultPayment: true,
+    })).json();
+    const response = await inject('DELETE', `/api/v1/accounts/${created.id}`);
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.message).toMatch(/默认支付账户/);
+    const items = (await inject('GET', '/api/v1/accounts?includeDeleted=true')).json().items;
+    expect(items.some((item: { id: string; isDefaultPayment: boolean }) =>
+      item.id === created.id && item.isDefaultPayment)).toBe(true);
+  });
+
   it('refuses to delete the last remaining account', async () => {
     // Make the only account non-builtin so the builtin guard does not fire first.
-    db.prepare('UPDATE accounts SET is_builtin = 0 WHERE id = ?').run(DEFAULT_ACCOUNT);
+    db.prepare('UPDATE accounts SET is_builtin = 0, is_default_payment = 0 WHERE id = ?').run(DEFAULT_ACCOUNT);
     const response = await inject('DELETE', `/api/v1/accounts/${DEFAULT_ACCOUNT}`);
     expect(response.statusCode).toBe(400);
     expect(response.json().error.message).toMatch(/at least one account/i);
@@ -679,6 +691,110 @@ describe('account management', () => {
     expect((await inject('POST', path + '/move', { dir: -1 })).statusCode).toBe(200);
     expect(await order()).toEqual([DEFAULT_ACCOUNT, second.id, first.id, third.id]);
     expect(service.listAccounts().map(({ id }) => id)).toEqual([DEFAULT_ACCOUNT, first.id, third.id]);
+  });
+
+  it('stores account personalization and keeps a single default payment account', async () => {
+    const created = await inject('POST', '/api/v1/accounts', {
+      name: '日常卡', type: 1, icon: 'creditcard.fill', color: 0x336699,
+      includeInAssets: false, isDefaultPayment: true,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      isDefaultPayment: true, icon: 'creditcard.fill', color: 0x336699, includeInAssets: false,
+    });
+
+    const builtin = (await inject('GET', '/api/v1/accounts?includeDeleted=true')).json().items
+      .find((item: { id: string }) => item.id === DEFAULT_ACCOUNT);
+    expect(builtin.isDefaultPayment).toBe(false);
+
+    const updated = await inject('PATCH', `/api/v1/accounts/${DEFAULT_ACCOUNT}`, {
+      isDefaultPayment: true, expectedUpdatedAt: builtin.updatedAt,
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().isDefaultPayment).toBe(true);
+    const refreshed = (await inject('GET', '/api/v1/accounts?includeDeleted=true')).json().items;
+    expect(refreshed.filter((item: { isDefaultPayment: boolean }) => item.isDefaultPayment)).toHaveLength(1);
+  });
+
+  it('excludes a deliberately omitted account from the asset overview without changing its balance', async () => {
+    const created = await inject('POST', '/api/v1/accounts', {
+      name: '不计入总览', type: 1, initialBalanceCents: 12_345, includeInAssets: false,
+    });
+    expect(created.statusCode).toBe(201);
+    const balances = (await inject('GET', '/api/v1/accounts/balances')).json();
+    expect(balances.items.find((item: { accountId: string }) => item.accountId === created.json().id).balanceCents)
+      .toBe(12_345);
+    expect(balances.totalBalanceCents).toBe(0);
+  });
+
+  it('records, applies and reverses a traceable reconciliation adjustment', async () => {
+    const account = (await inject('POST', '/api/v1/accounts', {
+      name: '对账卡', type: 1, initialBalanceCents: 10_000,
+    })).json();
+    const path = `/api/v1/accounts/${account.id}`;
+    const listBefore = await inject('GET', path + '/reconciliation');
+    expect(listBefore.statusCode).toBe(200);
+    expect(listBefore.json()).toMatchObject({ currentBalanceCents: 10_000, items: [] });
+
+    const created = await inject('POST', path + '/reconciliation', {
+      actualBalanceCents: 9_250, expectedBalanceCents: 10_000,
+      expectedUpdatedAt: account.updatedAt, reason: '月底盘点', recordedAt: NOW,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json()).toMatchObject({ bookBalanceCents: 10_000, actualBalanceCents: 9_250, adjustmentCents: -750, reason: '月底盘点' });
+    const adjustmentId = created.json().id as string;
+
+    const after = await inject('GET', '/api/v1/accounts/balances');
+    expect(after.json().items.find((item: { accountId: string }) => item.accountId === account.id).balanceCents)
+      .toBe(9_250);
+    const listed = await inject('GET', path + '/reconciliation');
+    expect(listed.json().items[0]).toMatchObject({ id: adjustmentId, reversedAt: null });
+
+    const reversed = await inject('POST', `${path}/reconciliation/${adjustmentId}/reverse`, {
+      expectedBalanceCents: 9_250,
+      expectedUpdatedAt: listed.json().accountUpdatedAt,
+      reason: '重新核对',
+    });
+    expect(reversed.statusCode, reversed.body).toBe(200);
+    expect(reversed.json()).toMatchObject({ id: adjustmentId, reversedAt: NOW, reversalReason: '重新核对' });
+    const restored = await inject('GET', '/api/v1/accounts/balances');
+    expect(restored.json().items.find((item: { accountId: string }) => item.accountId === account.id).balanceCents)
+      .toBe(10_000);
+  });
+
+  it('keeps positive and zero adjustments traceable outside the asset overview', async () => {
+    const account = (await inject('POST', '/api/v1/accounts', {
+      name: '不计入资产的对账卡', type: 1, initialBalanceCents: 10_000, includeInAssets: false,
+    })).json();
+    const path = `/api/v1/accounts/${account.id}`;
+    const positive = await inject('POST', path + '/reconciliation', {
+      actualBalanceCents: 10_500, expectedBalanceCents: 10_000,
+      expectedUpdatedAt: account.updatedAt, reason: '补记盘点差额', recordedAt: NOW,
+    });
+    expect(positive.statusCode, positive.body).toBe(201);
+    expect(positive.json()).toMatchObject({ adjustmentCents: 500, actualBalanceCents: 10_500 });
+
+    const afterPositive = (await inject('GET', '/api/v1/accounts/balances')).json();
+    expect(afterPositive.items.find((item: { accountId: string }) => item.accountId === account.id))
+      .toMatchObject({ balanceCents: 10_500, adjustmentCents: 500, includeInAssets: false });
+    expect(afterPositive.totalBalanceCents).toBe(0);
+
+    const listed = (await inject('GET', path + '/reconciliation')).json();
+    const zero = await inject('POST', path + '/reconciliation', {
+      actualBalanceCents: 10_500, expectedBalanceCents: listed.currentBalanceCents,
+      expectedUpdatedAt: listed.accountUpdatedAt, reason: '零差额复核', recordedAt: NOW,
+    });
+    expect(zero.statusCode, zero.body).toBe(201);
+    expect(zero.json()).toMatchObject({ adjustmentCents: 0, actualBalanceCents: 10_500 });
+    expect((await inject('GET', path + '/reconciliation')).json().items).toHaveLength(2);
+  });
+
+  it('rejects an adjustment when the displayed balance is stale', async () => {
+    const account = (await inject('POST', '/api/v1/accounts', { name: '过期核对', type: 1 })).json();
+    const response = await inject('POST', `/api/v1/accounts/${account.id}/reconciliation`, {
+      actualBalanceCents: 1, expectedBalanceCents: 99, expectedUpdatedAt: account.updatedAt, reason: '旧读数',
+    });
+    expect(response.statusCode).toBe(409);
   });
 
   it('AC9 reorders accounts', async () => {

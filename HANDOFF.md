@@ -46,11 +46,13 @@ ScreenPreviewTests.swift:546: XCTUnwrap failed: expected non-nil value of type "
 - P0-04 复现并验证只登记工资时旧列表 0 笔、统一收入 1 笔。隔离目录补齐 `docs/migrations/022-template-to-tag.sql` 后，服务端 1,724 项、共享 410 项全通过，两个包的构建、类型检查、lint 通过。Linux 临时 SwiftPM 包三时区各 49 项通过，含 Fastify 内存账本三页联调。162 份 Swift 文件两种语法、工程引用、plist、色板和浏览器四种宽度检查通过。隔离运行原生脚本仍报 `xcodebuild: command not found`，未执行原生编译、模拟器、真机或发布。
 
 - P1-01 在同锁文件隔离目录中执行两包 build、typecheck、lint、test，服务端 1,726 项、共享 410 项通过。服务端上海时区全量复验通过。Linux SwiftPM 适配测试在上海、UTC、洛杉矶各 67 项通过，含服务端真实响应解码。162 份 Swift 文件两种条件语法、工程同步、plist、色板 5 项及浏览器四种宽度交互检查通过。隔离原生脚本仍报 `xcodebuild: command not found`，未运行模拟器或真机。首轮历史报表用例取错趋势末月，已按实际月份核对边界。
+- 本次 Linux 回归使用单 worker 避免容器进程上限。共享余额 29 项通过，服务端账户余额 26 项、账户管理 59 项、数据库迁移 29 项全部通过，共 114 项。服务端 `tsc -p tsconfig.json` 仍有既有 Fastify 类型错误 19 项，未归因于 P1-02。共享 build 通过。
+- 2026-12-28 继续核对 P1-02。默认支付账户现在禁止直接软删除，必须先切换到其他账户。`packages/server/test/master-data.test.ts` 新增默认账户删除保护、正差额、零差额及不计入资产总览账户的对账用例。
 
 # 4. 未完成事项与下一步第一条指令
 
 1. 在 macOS CI 勾选「运行测试和模拟器截图」，或在本地 Xcode 26.6 执行 `RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh`。脚本默认跳过模拟器。重点运行 `ScreenPreviewTests.testHomeSimplifiedOverviewAt375PointsWithPrivacyAndLargeText`、`BillImportAndPrivacyAuditTests`、`LedgerEditorAuditTests.testSharedRefundSelectionAt375Points`、`LedgerEntriesTests` 和 `ScreenPreviewTests.testLedgerEntriesAt375PointsWithPrivacyAndLargeText`，检查 375pt、动态大字号、深色、隐藏金额、三入口与四入口、共享退款提示和快捷金额。
-2. 核对「账单 → 统一流水」沿用账户、日期，工资进入详情，转账编辑或删除、普通账单恢复后刷新。旧服务器提示升级，登录切换不串账。运行 `LedgerStatisticsTests`、`ScreenPreviewTests.testNetConsumptionAt375PointsWithRefundOnlyAndHiddenIncome` 和 `testStatisticsFiltersAndReportAtCompactWidth`。从首页展开净消费，确认隐藏金额时旁白和屏幕均不露出金额或正负号，筛选统计页后跨月退款按实际到账期计入。仅有 Linux 时按 `PROJECT.md` 第 5 节继续 P1-02，先设计可追溯调整如何参与派生余额。
+2. 核对「账单 → 统一流水」沿用账户、日期，工资进入详情，转账编辑或删除、普通账单恢复后刷新。旧服务器提示升级，登录切换不串账。运行 `LedgerStatisticsTests`、`ScreenPreviewTests.testNetConsumptionAt375PointsWithRefundOnlyAndHiddenIncome` 和 `testStatisticsFiltersAndReportAtCompactWidth`。从首页展开净消费，确认隐藏金额时旁白和屏幕均不露出金额或正负号，筛选统计页后跨月退款按实际到账期计入。仅有 Linux 时按 `PROJECT.md` 第 5 节继续 P1-03 月度预算或 P1-05 净资产历史趋势。
 3. 真机小组件问题仍按签名账号、扩展可见性和最终 App Group 授权排查。不要要求账号密码、私钥、验证码或完整描述文件，也不要把模拟测试当成真机验收。
 
 # 5. 关键约束与已排雷结论
@@ -74,4 +76,4 @@ ScreenPreviewTests.swift:546: XCTUnwrap failed: expected non-nil value of type "
 
 本轮已完成首页第一版收敛。修改 `clients/ios/Jizhang/Features/Home/HomeView.swift`，将首页压缩为一个总览卡、四个紧凑入口和最多五条最近账单。隐私开关只遮蔽金额，空的最近账单模块不占位。预览图与源文件分别为 `docs/ui-preview/home-simplified-preview.png` 和 `docs/ui-preview/home-simplified-preview.svg`。`PROJECT.md` 已同步记录。
 
-下一步第一条指令是使用 Xcode 原生构建和模拟器预览检查首页在 375pt、动态字体和深色模式下的实际布局，再根据截图微调间距或文字换行。当前环境可运行 Linux Swift 适配测试，缺少 Xcode 和 iOS 模拟器。原生验收仍待完成。仅有 Linux 时，下一项按 `PROJECT.md` 第 5 节继续 P1-02 账户对账和个性化。
+下一步第一条指令是使用 Xcode 原生构建和模拟器预览检查首页在 375pt、动态字体和深色模式下的实际布局，再根据截图微调间距或文字换行。当前环境可运行 Linux Swift 适配测试，缺少 Xcode 和 iOS 模拟器。原生验收仍待完成。仅有 Linux 时，下一项按 `PROJECT.md` 第 5 节继续 P1-03 月度预算或 P1-05 净资产历史趋势。

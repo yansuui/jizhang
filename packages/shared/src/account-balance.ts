@@ -12,7 +12,7 @@
  * ## The rule
  *
  * ```
- * balance = initialBalance + income − netExpense + salaries
+ * balance = initialBalance + income − netExpense + salaries + active adjustments
  * ```
  *
  * The one thing that is easy to get wrong: a **refund** is an income-typed row
@@ -66,6 +66,13 @@ export interface SalaryReceipt {
   readonly amountCents: number;
 }
 
+/** A traceable reconciliation correction for one account. */
+export interface AccountAdjustmentLike {
+  readonly accountId: string;
+  /** Signed correction. Positive adds money, negative removes it. */
+  readonly amountCents: number;
+}
+
 /**
  * A movement of money between two of the user's own accounts.
  *
@@ -88,6 +95,8 @@ export interface AccountFlow {
   readonly expenseCents: number;
   /** Salaries recorded into this account. */
   readonly salaryCents: number;
+  /** Traceable reconciliation corrections, excluded from income and expense. */
+  readonly adjustmentCents: number;
   /** Transfers received into this account. */
   readonly transferInCents: number;
   /** Transfers sent out of this account. */
@@ -100,6 +109,8 @@ export interface AccountBalanceInput {
   readonly accounts: readonly AccountLike[];
   readonly transactions: readonly AccountFlowTransaction[];
   readonly salaries: readonly SalaryReceipt[];
+  /** Active reconciliation corrections, if the caller has an adjustment table. */
+  readonly adjustments?: readonly AccountAdjustmentLike[] | undefined;
   /** Optional so a caller with no transfer table (or no transfers) needs no special case. */
   readonly transfers?: readonly TransferLike[] | undefined;
 }
@@ -159,6 +170,7 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
     income: number;
     expense: number;
     salary: number;
+    adjustment: number;
     transferIn: number;
     transferOut: number;
   }
@@ -167,6 +179,7 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
     income: 0,
     expense: 0,
     salary: 0,
+    adjustment: 0,
     transferIn: 0,
     transferOut: 0,
   });
@@ -187,6 +200,12 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
     const bucket = buckets.get(salary.accountId);
     if (bucket === undefined) continue;
     bucket.salary += salary.amountCents;
+  }
+
+  for (const adjustment of input.adjustments ?? []) {
+    const bucket = buckets.get(adjustment.accountId);
+    if (bucket === undefined) continue;
+    bucket.adjustment += adjustment.amountCents;
   }
 
   for (const transfer of input.transfers ?? []) {
@@ -212,12 +231,14 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
       incomeCents: bucket.income,
       expenseCents: bucket.expense,
       salaryCents: bucket.salary,
+      adjustmentCents: bucket.adjustment,
       transferInCents: bucket.transferIn,
       transferOutCents: bucket.transferOut,
       balanceCents:
         account.initialBalanceCents +
         bucket.income +
         bucket.salary +
+        bucket.adjustment +
         bucket.transferIn -
         bucket.expense -
         bucket.transferOut,

@@ -430,12 +430,16 @@ struct ProfileAvatar: View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 10))
+        let symbol = account.icon?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? account.icon! : "creditcard.fill"
+        let symbolColor = LedgerCategoryVisuals.color(
+            hexInt: account.color ?? 0, fallbackIndex: index, palette: palette,
+        )
         return NavigationLink {
             accountDetail(account)
         } label: {
             HStack(spacing: 10) {
-                LedgerSymbol(name: "creditcard.fill", color: AccountBrandColor.color(
-                    name: account.name, type: account.type, fallbackIndex: index, palette: palette))
+                LedgerSymbol(name: symbol, color: symbolColor)
                 layout {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(account.name).font(.subheadline.weight(.semibold))
@@ -518,7 +522,11 @@ struct ProfileAvatar: View {
                         LedgerFieldRow(title: "账单支出", value: LedgerFormat.money(account.expenseCents))
                         LedgerFieldRow(title: "转入", value: LedgerFormat.money(account.transferInCents))
                         LedgerFieldRow(title: "转出", value: LedgerFormat.money(account.transferOutCents))
+                        if let adjustment = account.adjustmentCents, adjustment != 0 {
+                            LedgerFieldRow(title: "对账调整", value: LedgerFormat.money(adjustment))
+                        }
                     }
+                    LedgerAccountReconciliationView(api: api, account: account)
                     LedgerCard {
                         NavigationLink {
                             BillsView(api: api, initialQuery: LedgerBillQuery(accountId: account.id))

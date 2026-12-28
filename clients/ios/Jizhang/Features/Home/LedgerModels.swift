@@ -136,6 +136,11 @@ struct LedgerAccount: Decodable, Identifiable {
     let initialBalanceCents: Int64
     let isBuiltin: Bool
     var disabled: Bool?
+    var isDefaultPayment: Bool? = nil
+    var icon: String? = nil
+    var color: Int64? = nil
+    var includeInAssets: Bool? = nil
+    var updatedAt: Int64? = nil
 }
 
 struct LedgerAccountBalance: Decodable, Identifiable {
@@ -147,12 +152,17 @@ struct LedgerAccountBalance: Decodable, Identifiable {
     let incomeCents: Int64
     let expenseCents: Int64
     let salaryCents: Int64
+    var adjustmentCents: Int64? = nil
     let transferInCents: Int64
     let transferOutCents: Int64
     // Older servers still provide readable balances, without status management.
     var isBuiltin: Bool?
     var disabled: Bool?
     var updatedAt: Int64?
+    var isDefaultPayment: Bool? = nil
+    var icon: String? = nil
+    var color: Int64? = nil
+    var includeInAssets: Bool? = nil
     var id: String { accountId }
 }
 

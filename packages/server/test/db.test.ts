@@ -30,6 +30,7 @@ const EXPECTED_TABLES = [
   'asset_item_photos',
   'asset_items',
   'accounts',
+  'account_reconciliation_adjustments',
   'budget_allocations',
   'budget_templates',
   'categories',

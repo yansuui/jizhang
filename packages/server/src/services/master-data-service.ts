@@ -48,6 +48,10 @@ interface AccountRow {
   readonly type: number;
   readonly initial_balance_cents: number;
   readonly disabled: number;
+  readonly is_default_payment: number;
+  readonly icon: string;
+  readonly color: number;
+  readonly include_in_assets: number;
   readonly sort_order: number;
   readonly is_builtin: number;
   readonly deleted: number;
@@ -72,6 +76,10 @@ export interface AccountDto {
   readonly type: number;
   readonly initialBalanceCents: number;
   readonly disabled: boolean;
+  readonly isDefaultPayment: boolean;
+  readonly icon: string;
+  readonly color: number;
+  readonly includeInAssets: boolean;
   readonly sortOrder: number;
   readonly isBuiltin: boolean;
   readonly updatedAt: number;
@@ -98,6 +106,10 @@ function toAccountDto(row: AccountRow): AccountDto {
     type: row.type,
     initialBalanceCents: row.initial_balance_cents,
     disabled: row.disabled === 1,
+    isDefaultPayment: row.is_default_payment === 1,
+    icon: row.icon,
+    color: row.color,
+    includeInAssets: row.include_in_assets === 1,
     sortOrder: row.sort_order,
     isBuiltin: row.is_builtin === 1,
     updatedAt: row.updated_at,
@@ -365,9 +377,10 @@ export class MasterDataService {
     const counts = this.db.prepare(`
       SELECT (SELECT COUNT(*) FROM salary_records WHERE deleted = 0 AND account_id = @id) AS salaries,
              (SELECT COUNT(*) FROM transfers WHERE deleted = 0 AND (from_account_id = @id OR to_account_id = @id)) AS transfers,
+             (SELECT COUNT(*) FROM account_reconciliation_adjustments WHERE account_id = @id AND reversed_at IS NULL) AS adjustments,
              (SELECT COUNT(*) FROM recurring_rules WHERE deleted = 0 AND account_id = @id) AS recurringRules,
              (SELECT COUNT(*) FROM recurring_occurrences WHERE deleted = 0 AND status = 'pending' AND account_id = @id) AS pending
-    `).get({ id }) as { salaries: number; transfers: number; recurringRules: number; pending: number };
+    `).get({ id }) as { salaries: number; transfers: number; adjustments: number; recurringRules: number; pending: number };
     return { ...counts, transactions: this.countTransactionsForAccount(id), updatedAt: account.updatedAt };
   }
 
@@ -379,6 +392,7 @@ export class MasterDataService {
       if (current.disabled === disabled) return current;
       if (disabled) {
         if (current.isBuiltin) throw new ValidationError('默认账户不能停用。');
+        if (current.isDefaultPayment) throw new ValidationError('请先更换默认支付账户，再停用当前账户。');
         if (this.listAccounts().length <= 1) throw new ValidationError('至少保留一个可用账户。');
       }
       this.db.prepare('UPDATE accounts SET disabled = ?, updated_at = ? WHERE id = ?')
@@ -392,6 +406,10 @@ export class MasterDataService {
     readonly type?: unknown;
     readonly initialBalanceCents?: unknown;
     readonly sortOrder?: unknown;
+    readonly isDefaultPayment?: unknown;
+    readonly icon?: unknown;
+    readonly color?: unknown;
+    readonly includeInAssets?: unknown;
   }): AccountDto {
     const name = this.requireName(input.name);
     const type = this.requireAccountType(input.type);
@@ -400,14 +418,26 @@ export class MasterDataService {
       typeof input.sortOrder === 'number' && Number.isInteger(input.sortOrder)
         ? input.sortOrder
         : this.nextSortOrder('accounts');
+    const isDefaultPayment = this.requireBoolean(input.isDefaultPayment, false);
+    const icon = this.requireIcon(input.icon);
+    const color = this.requireColor(input.color);
+    const includeInAssets = this.requireBoolean(input.includeInAssets, true);
 
     const id = randomUUID();
-    this.db
-      .prepare(
-        `INSERT INTO accounts (id, name, type, initial_balance_cents, sort_order, is_builtin, deleted, updated_at)
-         VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
-      )
-      .run(id, name, type, balance, sortOrder, this.now());
+    this.db.transaction(() => {
+      if (isDefaultPayment) {
+        this.clearDefaultPayment();
+      }
+      this.db
+        .prepare(
+          `INSERT INTO accounts
+             (id, name, type, initial_balance_cents, sort_order, is_builtin, deleted,
+              updated_at, is_default_payment, icon, color, include_in_assets)
+           VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, name, type, balance, sortOrder, this.now(), isDefaultPayment ? 1 : 0,
+          icon, color, includeInAssets ? 1 : 0);
+    }).immediate();
 
     return this.getAccountOrThrow(id);
   }
@@ -420,6 +450,10 @@ export class MasterDataService {
       readonly initialBalanceCents?: unknown;
       readonly sortOrder?: unknown;
       readonly expectedUpdatedAt?: unknown;
+      readonly isDefaultPayment?: unknown;
+      readonly icon?: unknown;
+      readonly color?: unknown;
+      readonly includeInAssets?: unknown;
     },
   ): AccountDto {
     const current = this.managedAccount(id);
@@ -449,11 +483,34 @@ export class MasterDataService {
       params.push(input.sortOrder);
     }
 
+    let nextDefault: boolean | undefined;
+    if (input.isDefaultPayment !== undefined) {
+      nextDefault = this.requireBoolean(input.isDefaultPayment);
+      if (nextDefault && current.disabled) throw new ValidationError('停用账户不能设为默认支付账户。');
+      updates.push('is_default_payment = ?');
+      params.push(nextDefault ? 1 : 0);
+    }
+    if (input.icon !== undefined) {
+      updates.push('icon = ?');
+      params.push(this.requireIcon(input.icon));
+    }
+    if (input.color !== undefined) {
+      updates.push('color = ?');
+      params.push(this.requireColor(input.color));
+    }
+    if (input.includeInAssets !== undefined) {
+      updates.push('include_in_assets = ?');
+      params.push(this.requireBoolean(input.includeInAssets) ? 1 : 0);
+    }
+
     if (updates.length === 0) return current;
 
     updates.push('updated_at = ?');
     params.push(Math.max(this.now(), current.updatedAt + 1), id, current.updatedAt);
-    const result = this.db.prepare(`UPDATE accounts SET ${updates.join(', ')} WHERE id = ? AND updated_at = ? AND deleted = 0`).run(...params);
+    const result = this.db.transaction(() => {
+      if (nextDefault === true) this.clearDefaultPayment(id);
+      return this.db.prepare(`UPDATE accounts SET ${updates.join(', ')} WHERE id = ? AND updated_at = ? AND deleted = 0`).run(...params);
+    }).immediate();
     if (!result.changes) throw new ConflictError('账户已变化，请刷新后重新核对。');
     return this.managedAccount(id);
   }
@@ -462,6 +519,9 @@ export class MasterDataService {
     const account = this.getAccountOrThrow(id);
     if (account.isBuiltin) {
       throw new ValidationError('The default account cannot be deleted.');
+    }
+    if (account.isDefaultPayment) {
+      throw new ValidationError('请先更换默认支付账户，再删除当前账户。');
     }
     // The last remaining account must survive, or a new transaction has nothing to
     // be filed under.
@@ -699,6 +759,20 @@ export class MasterDataService {
       throw new ValidationError(`Account type must be one of ${ACCOUNT_TYPES.join(', ')}.`);
     }
     return value;
+  }
+
+  private requireBoolean(value: unknown, fallback?: boolean): boolean {
+    if (value === undefined && fallback !== undefined) return fallback;
+    if (typeof value !== 'boolean') throw new ValidationError('Expected a boolean value.');
+    return value;
+  }
+
+  private clearDefaultPayment(exceptId?: string): void {
+    this.db.prepare(
+      `UPDATE accounts SET is_default_payment = 0,
+         updated_at = MAX(updated_at + 1, ?)
+       WHERE is_default_payment = 1 AND deleted = 0${exceptId === undefined ? '' : ' AND id <> ?'}`,
+    ).run(...(exceptId === undefined ? [this.now()] : [this.now(), exceptId]));
   }
 
   private requireIcon(value: unknown): string {

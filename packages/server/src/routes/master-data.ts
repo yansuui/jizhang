@@ -12,6 +12,9 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  *   POST   /api/v1/accounts              create
  *   PATCH  /api/v1/accounts/:id          edit
  *   POST   /api/v1/accounts/:id/status   suspend or resume without removing history or balances
+ *   GET    /api/v1/accounts/:id/reconciliation             read balance checks and adjustments
+ *   POST   /api/v1/accounts/:id/reconciliation             record counted balance difference
+ *   POST   /api/v1/accounts/:id/reconciliation/:adjustmentId/reverse  reverse a correction
  *   DELETE /api/v1/accounts/:id          soft delete (builtin + last-one refuse)
  *   POST   /api/v1/accounts/:id/move     `{dir:-1|1}`
  *   GET    /api/v1/tags                  vocabulary with usage counts
@@ -23,6 +26,7 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
 import { AccountBalanceService } from '../services/account-balance-service.js';
+import { AccountReconciliationService } from '../services/account-reconciliation-service.js';
 import {
   CATEGORY_TYPE_EXPENSE,
   CATEGORY_TYPE_INCOME,
@@ -32,6 +36,7 @@ import { ValidationError } from '../services/transaction-service.js';
 
 interface IdParams {
   id?: string;
+  adjustmentId?: string;
 }
 
 function requireId(request: FastifyRequest): string {
@@ -82,10 +87,11 @@ export async function registerMasterDataRoutes(
   const getServices = createRouteServices(app, options, (options, _lifecycle) => {
     const service = new MasterDataService(options.db, options);
     const balances = new AccountBalanceService(options.db);
+    const reconciliation = new AccountReconciliationService(options.db, options);
 
     // ── categories ────────────────────────────────────────────────────────────
 
-    return { service, balances, options };
+    return { service, balances, reconciliation, options };
   });
 
   app.get('/api/v1/categories', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -233,5 +239,30 @@ export async function registerMasterDataRoutes(
   app.get('/api/v1/accounts/:id/usage', async (request: FastifyRequest, reply: FastifyReply) => {
     const { service } = getServices(request);
     return reply.send(service.accountUsage(requireId(request)));
+  });
+
+  app.get('/api/v1/accounts/:id/reconciliation', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { reconciliation } = getServices(request);
+    return reply.send(reconciliation.list(requireId(request)));
+  });
+
+  app.post('/api/v1/accounts/:id/reconciliation', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { reconciliation } = getServices(request);
+    const adjustment = reconciliation.create(requireId(request), (request.body ?? {}) as Record<string, unknown>);
+    return reply.status(201).send(adjustment);
+  });
+
+  app.post('/api/v1/accounts/:id/reconciliation/:adjustmentId/reverse', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { reconciliation } = getServices(request);
+    const params = request.params as IdParams;
+    if (typeof params.adjustmentId !== 'string' || params.adjustmentId.trim() === '') {
+      throw new ValidationError('An adjustment id is required.');
+    }
+    const adjustment = reconciliation.reverse(
+      requireId(request),
+      params.adjustmentId,
+      (request.body ?? {}) as Record<string, unknown>,
+    );
+    return reply.send(adjustment);
   });
 }

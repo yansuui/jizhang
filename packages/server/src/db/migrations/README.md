@@ -28,6 +28,11 @@ Migrations run automatically on server start, before the app accepts traffic.
    default template live in `packages/shared/src/seed-data.ts` and are applied by
    `seed.ts`, which is idempotent and safe to run on every boot.
 
+Migration 031 keeps account reconciliation corrections in their own table. The
+correction row stores the pre-adjustment book balance, counted balance, signed
+difference, reason and reversal timestamp. It is consumed by the derived balance
+reader and never becomes a transaction, salary or transfer.
+
 ## Execution semantics
 
 - Each migration runs inside its own transaction; a failure rolls back and the
