@@ -80,6 +80,7 @@ final class ScreenPreviewTests: XCTestCase {
 
         for (name, hidden, appearance, largeText, providesRecordAction) in [
             ("home-simplified-375", false, UIUserInterfaceStyle.light, DynamicTypeSize.large, true),
+            ("home-simplified-375-four-actions-large-dark", true, UIUserInterfaceStyle.dark, DynamicTypeSize.accessibility1, true),
             ("home-simplified-375-hidden-large-dark", true, UIUserInterfaceStyle.dark, DynamicTypeSize.accessibility1, false)
         ] {
             privacy.isBalanceHidden = hidden
@@ -92,7 +93,11 @@ final class ScreenPreviewTests: XCTestCase {
                 case "/api/v1/accounts/balances":
                     json = #"{"items":[{"accountId":"cash","name":"日常账户","type":0,"balanceCents":1268000,"initialBalanceCents":0,"incomeCents":860000,"expenseCents":324000,"salaryCents":0,"transferInCents":0,"transferOutCents":0}],"totalBalanceCents":1268000,"totalAssetsCents":1268000,"totalLiabilitiesCents":0}"#
                 case "/api/v1/stats/monthly-trend":
-                    json = #"{"items":[{"month":"2026-12","monthStart":1793836800000,"incomeCents":860000,"netExpenseCents":324000,"salaryIncomeCents":0,"refundIncomeCents":0,"surplusCents":536000}],"range":null,"truncated":false}"#
+                    json = """
+                    {"items":[{"month":"2026-12","monthStart":1796054400000,"incomeCents":860000,"netExpenseCents":324000,
+                      "salaryIncomeCents":800000,"refundIncomeCents":3000,"surplusCents":536000,"ordinaryIncomeCents":57000,
+                      "incomeExcludingRefundsCents":857000,"netConsumptionCents":321000}],"range":null,"truncated":false}
+                    """
                 case "/api/v1/transactions":
                     json = #"{"items":[\#(rows)],"total":5,"limit":5,"offset":0}"#
                 case "/api/v1/categories":
@@ -113,6 +118,72 @@ final class ScreenPreviewTests: XCTestCase {
             try await captureJizhangPreview(name, ready: ready, appearance: appearance, captureBottom: true) {
                 HomeView(api: api, username: "测试用户", onRecord: onRecord)
                     .environment(\.dynamicTypeSize, largeText)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
+    func testNetConsumptionAt375PointsWithRefundOnlyAndHiddenIncome() async throws {
+        let trend = try JSONDecoder().decode(LedgerTrend.self, from: Data(LedgerStatisticsFixture.refundMonth.utf8))
+        let refund = try XCTUnwrap(trend.items.last?.breakdown)
+        let income = try XCTUnwrap(LedgerStatisticsFixture.report().summary.breakdown)
+        for hidden in [false, true] {
+            let name = hidden ? "income-breakdown-hidden-large-dark" : "net-consumption-negative"
+            try await captureJizhangPreview(name, appearance: hidden ? .dark : .light) {
+                ScrollView {
+                    HeroOverviewCard {
+                        LedgerIncomeBreakdownView(amounts: hidden ? income : refund, hidden: hidden, collapsible: false)
+                    }
+                    .padding(18)
+                }
+                .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+                .navigationTitle("收支拆解")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+    }
+
+    @MainActor
+    func testLedgerEntriesAt375PointsWithPrivacyAndLargeText() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        let transfers = LedgerTransferMutation(api: api, userID: nil)
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer {
+            privacy.isBalanceHidden = previous
+            api.invalidate()
+            CoreMockURLProtocol.setHandler(nil)
+        }
+        for hidden in [false, true] {
+            let name = hidden ? "ledger-entries-375-hidden-large-dark" : "ledger-entries-375"
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: name)
+            ready.expectedFulfillmentCount = 3
+            CoreMockURLProtocol.setHandler { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                let url = try XCTUnwrap(request.url)
+                let json: String
+                switch url.path {
+                case "/api/v1/ledger-entries": json = LedgerEntriesFixture.page()
+                case "/api/v1/accounts": json = LedgerEntriesFixture.accounts
+                case "/api/v1/categories": json = LedgerEntriesFixture.categories
+                default:
+                    XCTFail("Unexpected ledger request: \(url.path)")
+                    throw URLError(.badURL)
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                             headerFields: ["Content-Type": "application/json"]))
+                ready.fulfill()
+                return (response, Data(json.utf8))
+            }
+            try await captureJizhangPreview(name, ready: ready, appearance: hidden ? .dark : .light, captureBottom: true) {
+                LedgerEntriesView(api: api, bills: LedgerBillQuery())
+                    .environmentObject(transfers)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
             }
         }
         XCTAssertEqual(api.ledgerRevision, 0)

@@ -128,7 +128,7 @@ struct ProfileAvatar: View {
             NavigationLink { LedgerAccountsView(api: api) } label: {
                 shortcut("账户", "creditcard.fill", palette.accent)
             }
-            NavigationLink { LedgerTransfersView(api: api, userID: user.id).id(api.identity) } label: {
+            NavigationLink { LedgerTransfersView(api: api).id(api.identity) } label: {
                 shortcut("转账", "arrow.left.arrow.right", palette.chartPalette[4])
             }
             NavigationLink { LedgerCategoriesView(api: api) } label: {

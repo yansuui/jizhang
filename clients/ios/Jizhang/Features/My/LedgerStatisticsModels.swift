@@ -120,6 +120,16 @@ struct LedgerStatisticsReport: Decodable {
         let categorizedIncomeCents: Int64
         let incomeCount: Int
         let expenseCount: Int
+        var ordinaryIncomeCents: Int64?
+        var incomeExcludingRefundsCents: Int64?
+        var netConsumptionCents: Int64?
+
+        var breakdown: LedgerIncomeBreakdown? {
+            LedgerIncomeBreakdown(income: incomeCents, expense: expenseCents,
+                                  salary: salaryIncomeCents, refund: refundIncomeCents,
+                                  ordinary: ordinaryIncomeCents, excludingRefunds: incomeExcludingRefundsCents,
+                                  netConsumption: netConsumptionCents)
+        }
     }
 
     struct Previous: Decodable {

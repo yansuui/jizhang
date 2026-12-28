@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>统一流水 · 记账界面示意</title>
+<style>
+*{box-sizing:border-box}body{background:#eaf0e9;color:#1c2a20;margin:0;font:15px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif}
+h1,h2,h3,p{margin:0}main{max-width:1250px;margin:auto;padding:30px 24px}header,footer,.line,nav,.row,.pills{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header,footer{flex-wrap:wrap}h1{font-size:30px;letter-spacing:.03em}header p,footer{font-size:14px;color:#47594a}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,335px),1fr));justify-items:center;gap:24px;margin:24px 0 18px}
+article{width:100%;max-width:375px;display:flex;flex-direction:column}h2{font-size:17px;margin:0 0 12px 2px}h2 b{display:inline-block;font:600 13px ui-monospace,monospace;color:#324e1b;background:#d7e7c6;margin-right:9px;border-radius:7px;padding:6px 9px}
+.device{--paper:#fff;--ink:#1c271d;--muted:#556553;--link:#3c641b;--rule:#e6ede3;--green:#1f714e;--red:#b93f22;--soft:#eef6e5;flex:1;overflow:hidden;border-radius:33px;background:linear-gradient(#daf3a1,transparent 240px),#f5f7f3;border:1px solid #d1dccd;padding:17px;color:var(--ink);box-shadow:0 10px 24px #223f1810}
+.dark{--paper:#242c26;--ink:#f2f6ef;--muted:#bfcbbe;--link:#c6ee87;--rule:#374337;--green:#9de8bc;--red:#ffab96;--soft:#333d2e;background:#141914}
+nav{min-height:40px;margin-bottom:16px;color:var(--link);font-weight:600}nav strong{font-size:19px;color:var(--ink)}nav span{min-width:42px}section{border-radius:21px;background:var(--paper);padding:10px 16px;margin-bottom:13px;box-shadow:0 2px 9px #14350808}h3{font-size:17px;padding:6px 0}.line{min-height:37px}.line+.line,.row+.row{border-top:1px solid var(--rule)}
+.line b,.value{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.device p,small{font-size:12px;color:var(--muted)}.device>p{margin:0 10px 11px}.device>p.hint{margin-top:-5px}.link{color:var(--link);font-weight:600}
+.green{color:var(--green)}.red{color:var(--red)}.amount{font-size:33px;margin:0 0 13px;display:block;letter-spacing:-.025em}.metrics{display:flex;flex-wrap:wrap;justify-content:space-between;gap:9px;padding:12px 0;border-top:1px solid var(--rule)}
+.metrics p{margin-bottom:5px}.metrics b{font-size:15px}.row{padding:11px 0}.row div{flex:1;min-width:0}.row small{display:block;margin-top:4px}.row strong{font-size:14px}
+i{display:grid;place-items:center;background:var(--soft);font:600 18px/1.25 sans-serif;min-width:35px;height:35px;border-radius:13px;color:var(--link);font-style:normal}
+.pills{background:var(--soft);border-radius:19px;padding:4px;margin:6px 0 10px}.pills span{flex:1;text-align:center;padding:6px 0;font-size:14px}.pills span:first-child{background:var(--ink);color:var(--paper);border-radius:18px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.chips span{padding:7px 11px;font-size:13px;border-radius:15px;background:var(--soft)}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:12px 6px;text-align:center;font-size:13px}.tiles i{max-width:38px;margin:0 auto 6px}
+button{background:var(--soft);color:var(--link);border:0;border-radius:18px;padding:7px 10px;font:inherit;font-size:13px;cursor:pointer}
+footer{border-top:1px solid #cfd9cc;padding-top:15px}
+@media(max-width:410px){main{padding:20px 12px}.device{padding:12px}section{padding:9px 12px}.row{flex-wrap:wrap}.row div{min-width:88px}.line{flex-wrap:wrap;padding:6px 0}.value{font-size:14px}}
+</style>
+<main>
+<header><h1>统一流水</h1><p>同一个账本　/　2026 年 12 月　/　界面示意</p></header>
+<div class="grid">
+<article><h2><b>01</b>首页看本月收支</h2>
+<div class="device">
+<nav><span>我的</span><strong>首页</strong><span>识图　＋</span></nav>
+<section>
+<div class="line"><h3>资产总览</h3><small>2 个账户</small></div>
+<p>当前余额</p><strong class="amount">¥7,930.00</strong>
+<div class="metrics"><div><p>本月收入</p><b class="green">¥8,030.00</b></div><div><p>本月支出</p><b class="red">¥100.00</b></div><div><p>本月结余</p><b>¥7,930.00</b></div></div>
+<div class="line"><p>本月收入含工资和退款</p><span class="link">工资明细</span></div>
+<div class="line link"><span>查看全部账户 ›</span><span>收支统计 ›</span></div>
+</section>
+<section class="tiles"><span><i>＋</i>记一笔</span><span><i>◎</i>识图</span><span><i>≡</i>账单</span><span><i>◷</i>计划</span></section>
+<section><div class="line"><h3>最近普通账单</h3><span class="link">查看全部 ›</span></div>
+<div class="row"><i>↩</i><div><strong>两笔订单退款</strong><small>日常账户 · 12 月 15 日</small></div><b class="value green">+¥30.00</b></div>
+<div class="row"><i>餐</i><div><strong>午餐</strong><small>日常账户 · 12 月 14 日</small></div><b class="value red">−¥60.00</b></div>
+<div class="row"><i>餐</i><div><strong>晚餐</strong><small>日常账户 · 12 月 13 日</small></div><b class="value red">−¥40.00</b></div>
+</section></div></article>
+<article><h2><b>02</b>从账单进入统一流水</h2>
+<div class="device">
+<nav><span>识图</span><strong>账单</strong><span>　＋</span></nav>
+<section>
+<div class="pills"><span>全部</span><span>支出</span><span>收入</span></div>
+<div class="chips"><span>全部账户 ﹀</span><span>2026 年 12 月 ﹀</span></div>
+<p>普通账单含退款，不含独立工资和转账。</p>
+<div class="line link"><span>☷　统一流水</span><span>工资明细</span></div>
+</section>
+<section><div class="line"><strong>12 月 15 日</strong><small>收入 ¥30.00</small></div>
+<div class="row"><i>↩</i><div><strong>两笔订单退款</strong><small>日常账户 · 12:00</small></div><b class="value green">+¥30.00</b></div></section>
+<section><div class="line"><strong>12 月 14 日</strong><small>支出 ¥60.00</small></div>
+<div class="row"><i>餐</i><div><strong>午餐</strong><small>日常账户 · 12:15</small></div><b class="value red">−¥60.00</b></div></section>
+<section><div class="line"><strong>12 月 13 日</strong><small>支出 ¥40.00</small></div>
+<div class="row"><i>餐</i><div><strong>晚餐</strong><small>日常账户 · 18:30</small></div><b class="value red">−¥40.00</b></div></section>
+<p style="text-align:center">已显示 3 / 3 笔</p>
+</div></article>
+<article><h2><b>03</b>按来源核对每一笔</h2>
+<div class="device dark" id="entries">
+<nav><span>‹ 账单</span><strong>统一流水</strong><button type="button" aria-pressed="false">隐藏金额</button></nav>
+<section>
+<div class="line">类型<span class="link">全部流水 ﹀</span></div>
+<div class="line">账户<span>全部账户</span></div>
+<div class="line">日期<span>2026 年 12 月</span></div>
+</section>
+<p class="hint">全部收入含工资、普通收入和退款。转账按转出或转入账户筛选，不计入收支。</p>
+<p>筛选合计 · 5 笔</p>
+<section>
+<div class="line">收入<b class="green">¥8,030.00</b></div>
+<div class="line">支出<b class="red">¥100.00</b></div>
+<div class="line">结余<b>¥7,930.00</b></div>
+<div class="line">转账<b>¥10.00</b></div>
+</section>
+<section>
+<div class="row"><i>薪</i><div><strong>工资</strong><small>日常账户 · 12 月 15 日</small></div><b class="value green">+¥8,000.00</b></div>
+<div class="row"><i>↩</i><div><strong>退款</strong><small>日常账户 · 12 月 15 日</small></div><b class="value green">+¥30.00</b></div>
+<div class="row"><i>⇄</i><div><strong>转账</strong><small>日常账户 → 储蓄卡<br>12 月 15 日</small></div><b class="value">¥10.00</b></div>
+<div class="row"><i>餐</i><div><strong>支出 · 餐饮</strong><small>日常账户 · 12 月 14 日</small></div><b class="value red">−¥60.00</b></div>
+<div class="row"><i>餐</i><div><strong>支出 · 餐饮</strong><small>日常账户 · 12 月 13 日</small></div><b class="value red">−¥40.00</b></div>
+</section></div></article>
+</div>
+<footer><span>示例账本期初余额为零。两张原单共享一笔退款，转账只计一次。</span><span>浏览器预览 · 示例数据</span></footer>
+</main>
+<script>
+const button=document.querySelector('button');
+const amounts=[...document.querySelectorAll('article:first-child .amount, article:first-child b:not(h2 b), #entries section b')].map(node=>[node,node.textContent]);
+button.onclick=()=>{
+  const hidden=button.getAttribute('aria-pressed')==='false';
+  button.setAttribute('aria-pressed',String(hidden));
+  button.textContent=hidden?'显示金额':'隐藏金额';
+  for (const [node,amount] of amounts) node.textContent=hidden?'••••':amount;
+};
+</script>
+</html>

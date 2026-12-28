@@ -625,6 +625,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "B970ED2BBF72BCF97D0BEF67";
 		};
+		"E522F63D5B638F586EEF81CC" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/Bills/LedgerEntries.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"EBC1B906078DF9D00B39BC4D" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "E522F63D5B638F586EEF81CC";
+		};
+		"400A4D82091D564FBE12D734" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/Bills/LedgerEntriesView.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"45A6451494146135D30DF031" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "400A4D82091D564FBE12D734";
+		};
 		"872B08558A7CAAF5DBD83142" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1493,6 +1513,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "0B4D4B5305653ECA9BADF138";
 		};
+		"F0D1694D28BE62FD7F4B2BCD" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "JizhangTests/LedgerEntriesTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"2E03A7ED176751464581B1CD" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "F0D1694D28BE62FD7F4B2BCD";
+		};
 		"FB66042220C4A9F702D5A838" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1753,6 +1783,8 @@
 				"46A3811AF0F3F8CE38C0DA01",
 				"02E967631515EC10896AEEEF",
 				"B970ED2BBF72BCF97D0BEF67",
+				"E522F63D5B638F586EEF81CC",
+				"400A4D82091D564FBE12D734",
 				"872B08558A7CAAF5DBD83142",
 				"DE907A471057653F683C34CF",
 				"EB4E9F5AF62597BC69B66BF0",
@@ -1860,6 +1892,7 @@
 				"3970FCF72A734DB5E284EBE7",
 				"9CF388E4CB51230F09FACF8E",
 				"0B4D4B5305653ECA9BADF138",
+				"F0D1694D28BE62FD7F4B2BCD",
 				"FB66042220C4A9F702D5A838",
 				"D83B05755FB367A33F4567A7",
 				"32F4D6066FFA662257AC445F",
@@ -1976,6 +2009,8 @@
 				"7B617E27D8DECE5A725E32EF",
 				"747EE455E15BE59A14FB1EA1",
 				"E82BD57C07CA7D2F7E91763E",
+				"EBC1B906078DF9D00B39BC4D",
+				"45A6451494146135D30DF031",
 				"47F39B3FFAA39FC676C9D20B",
 				"C4CB407D742E3FA9A65A9D16",
 				"D6101BDC8585A18B74676635",
@@ -2081,6 +2116,7 @@
 				"E058F942726A7B7CEE57C96D",
 				"DA384E7C340730541A8D6252",
 				"205AB4523599A411D37879AE",
+				"2E03A7ED176751464581B1CD",
 				"51E7CA8058E31EECD3A7538B",
 				"91B0CCA1A128CF10BB8A9242",
 				"1B61B353E9B12B3AE49C8DC4",

@@ -141,7 +141,7 @@ import Combine
     }
 }
 
-@MainActor private struct LedgerSalaryDetailView: View {
+@MainActor struct LedgerSalaryDetailView: View {
     let api: APIClient
     let salaryID: String
     let metadata: LedgerMetadata
@@ -210,15 +210,10 @@ import Combine
 
 @MainActor struct LedgerTransfersView: View {
     let api: APIClient
-    @StateObject private var mutation: LedgerTransferMutation
+    @EnvironmentObject private var mutation: LedgerTransferMutation
     @State private var creating = false
     @State private var checking = false
     @State private var confirmingRemoval = false
-
-    init(api: APIClient, userID: String?) {
-        self.api = api
-        _mutation = StateObject(wrappedValue: LedgerTransferMutation(api: api, userID: userID))
-    }
 
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
@@ -241,6 +236,7 @@ import Combine
                     .disabled(mutation.locked)
             }
         }
+        .onAppear { mutation.restore() }
         .safeAreaInset(edge: .bottom) {
             if mutation.storageUnavailable {
                 VStack {
@@ -290,7 +286,7 @@ import Combine
     }
 }
 
-@MainActor private struct LedgerTransferDetailView: View {
+@MainActor struct LedgerTransferDetailView: View {
     let api: APIClient
     let initial: LedgerTransfer
     let metadata: LedgerMetadata

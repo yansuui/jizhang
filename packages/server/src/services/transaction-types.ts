@@ -7,10 +7,19 @@ export interface RefundSummary {
   readonly totalRefundCents: number;
   /** Number of linked refund transactions. */
   readonly refundCount: number;
+  readonly hasSharedRefund: boolean;
+  /** Only the known part belonging to this expense, excluding any unresolved remainder. */
+  readonly attributedRefundCents: number;
+  /** Null while any receipt still needs review. */
+  readonly remainingRefundableCents: number | null;
 }
 
 /** One linked refund row for an original expense (forward-view detail). */
 export interface RefundDetail {
+  /** Whole receipt amount stays in amountCents for older clients and ID-based deduplication. */
+  readonly attributedCents: number | null;
+  readonly originalCount: number;
+  readonly attribution: 'direct' | 'split' | 'shared' | 'review';
   readonly id: string;
   readonly amountCents: number;
   readonly date: number;

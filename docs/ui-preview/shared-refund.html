@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>共享退款 · 原单显示示意</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eef2eb;color:#1c281d;font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif}
+main{max-width:1248px;margin:auto;padding:36px 24px 40px}
+header{display:flex;align-items:baseline;gap:6px 24px;flex-wrap:wrap;margin:0 0 29px}
+h1,h2,h3,p{margin:0}
+h1{font-size:32px;letter-spacing:1px}
+header p,footer{color:#465945;font-size:15px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));justify-items:center;gap:24px}
+article{width:100%;max-width:375px}
+h2{font-size:18px;font-weight:600;margin:0 0 13px 4px}
+h2 b{font:600 13px ui-monospace,monospace;background:#d3e5bf;color:#345923;padding:5px 8px;border-radius:8px;margin-right:10px;vertical-align:2px}
+.device{--card:#fff;--line:#dee6da;--ink:#172517;--muted:#596b58;--accent:#3f6811;--soft:#e7f2d8;--income:#1c7046;--expense:#b23b1c;
+ color:var(--ink);background:linear-gradient(165deg,#e2efce,#f5f7f2 34%);border:1px solid #17251724;border-radius:36px;min-height:620px;padding:18px 16px 38px;box-shadow:0 14px 28px #1d381d0d;position:relative;font-variant-numeric:tabular-nums}
+.device:after{content:"";width:34%;bottom:10px;left:33%;background:currentColor;height:5px;position:absolute;border-radius:6px}
+.dark{--ink:#f7fbf4;--muted:#bdc9b8;--card:#242c25;--line:#3c493c;--soft:#364824;--accent:#c4eb86;--expense:#ff976d;--income:#81e5ae;background:linear-gradient(150deg,#283521,#131815 43%)}
+nav,.line,.source,.chips{display:flex;align-items:center;justify-content:space-between;gap:8px}
+nav{font-size:18px;font-weight:700;padding:5px 2px 19px}
+nav i,.source i{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;font-style:normal;font-size:21px;font-weight:400;background:var(--card)}
+nav i:last-child{font-size:15px;letter-spacing:1px}
+section{background:var(--card);border-radius:22px;padding:17px 16px}
+.hero{padding:17px 5px 22px;background:linear-gradient(180deg,#db7d4215,transparent);text-align:center;border-radius:14px}
+.hero strong{font-size:33px;color:var(--expense);letter-spacing:-.5px}
+.line{font-size:14px;margin:13px 0;align-items:baseline;flex-wrap:wrap}
+.line span,small,.foot{color:var(--muted)}
+.line b{font-weight:600}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.foot{font-size:13px;line-height:1.65}
+.link{margin-top:8px;padding:6px 0;font-size:14px}
+.link b{color:var(--income);display:block;font-size:15px;margin-top:3px}
+.link:after{content:"›";float:right;font-size:22px;color:var(--muted);margin-top:-38px}
+h3{font-size:16px;font-weight:600}
+.source{background:var(--soft);border-radius:16px;align-items:flex-start;padding:13px;margin-top:13px}
+.source div{min-width:0}
+.source i{flex:none;width:26px;height:26px;font-size:16px}
+.source small{display:block;font-size:13px;margin-top:5px}
+.source p{color:var(--accent);font-size:14px;margin-top:5px;font-weight:600}
+.chips{flex-wrap:wrap;justify-content:start;margin-top:13px}
+.chips span{background:var(--soft);color:var(--accent);border-radius:24px;font-size:13px;font-weight:600;padding:11px 12px}
+.chips .active{color:#25370e;background:#c1eb79}
+.amount{font-size:34px;font-weight:700;margin:2px 0 16px}
+footer{margin-top:24px;padding:0 4px}
+@media(max-width:440px){main{padding:24px 10px}h1{font-size:26px}.device{min-height:auto}header,footer{padding:0 8px}}
+</style>
+<main>
+<header><h1>一笔退款，两张原单</h1><p>界面示意 · 两笔支出分别为 60 元和 40 元，共收到 30 元退款</p></header>
+<div class="grid">
+<article><h2><b>01</b>尚未分摊</h2>
+<div class="device">
+<nav><i>×</i>账单详情<i><svg width="22" height="8" fill="currentColor" aria-label="更多"><circle cx="4" cy="4" r="2"/><circle cx="11" cy="4" r="2"/><circle cx="18" cy="4" r="2"/></svg></i></nav>
+<section>
+<div class="hero">日用品<div><strong>−¥60.00</strong></div></div>
+<div class="line"><span>账户</span><b>日常账户</b></div>
+<div class="line"><span>备注</span><b>收纳盒</b></div>
+<hr>
+<div class="line"><span>关联退款</span><b>1 笔 · 整笔合计 ¥30.00</b></div>
+<div class="line"><span>本单退款</span><b>多单共享，待核对</b></div>
+<p class="foot">普通收支中，退款单独计入收入，原支出金额保持不变。</p>
+<hr>
+<small>退款明细</small>
+<div class="link">2026年9月21日 12:00<b>整笔 ¥30.00 · 待核对</b></div>
+</section>
+</div></article>
+<article><h2><b>02</b>确认本单分摊 18 元</h2>
+<div class="device dark">
+<nav><i>×</i>账单详情<i><svg width="22" height="8" fill="currentColor" aria-label="更多"><circle cx="4" cy="4" r="2"/><circle cx="11" cy="4" r="2"/><circle cx="18" cy="4" r="2"/></svg></i></nav>
+<section>
+<div class="hero">日用品<div><strong>−¥60.00</strong></div></div>
+<div class="line"><span>账户</span><b>日常账户</b></div>
+<div class="line"><span>备注</span><b>收纳盒</b></div>
+<hr>
+<div class="line"><span>关联退款</span><b>1 笔 · 整笔合计 ¥30.00</b></div>
+<div class="line"><span>本单退款</span><b>本单已退 ¥18.00 · 剩余 ¥42.00</b></div>
+<p class="foot">普通收支中，退款单独计入收入，原支出金额保持不变。</p>
+<hr>
+<small>退款明细</small>
+<div class="link">2026年9月21日 12:00<b>整笔 ¥30.00 · 本单 ¥18.00</b></div>
+</section>
+</div></article>
+<article><h2><b>03</b>再次选择两张原单</h2>
+<div class="device">
+<nav><i>×</i>退款<i><svg width="22" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-label="确认"><path d="M3 10L9 16L19 4"/></svg></i></nav>
+<section>
+<small>退款金额</small><div class="amount">¥70.00</div>
+<h3>关联原支出</h3>
+<div class="source"><div><b>收纳盒</b><small>2026年9月20日 · 原额 ¥60.00</small><p>本单已退 ¥18.00 · 剩余 ¥42.00</p></div><i>×</i></div>
+<div class="source"><div><b>毛巾</b><small>2026年9月20日 · 原额 ¥40.00</small><p>本单已退 ¥12.00 · 剩余 ¥28.00</p></div><i>×</i></div>
+<hr>
+<div class="chips"><span class="active">剩余 ¥70.00</span><span>全额 ¥100.00</span></div>
+</section>
+</div></article>
+</div>
+<footer>分摊只说明退款归属。账户收入增加 30 元，原始支出仍为 100 元。编辑原单金额导致分摊失效时，单笔剩余额会再次隐藏。</footer>
+</main>
+</html>

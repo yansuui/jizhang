@@ -362,9 +362,8 @@ enum LedgerRefundSourceRows {
                             .monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                         if let refund = transaction.refundSummary, refund.refundCount > 0 {
-                            let remaining = max(0, transaction.amountCents - refund.totalRefundCents)
-                            Text("已退 \(LedgerFormat.wrappingMoney(refund.totalRefundCents))（\(refund.refundCount) 笔）· 剩余 \(LedgerFormat.wrappingMoney(remaining))")
-                                .accessibilityLabel("已退 \(LedgerFormat.money(refund.totalRefundCents))（\(refund.refundCount) 笔），剩余 \(LedgerFormat.money(remaining))")
+                            Text(refund.originalText(wrapping: true))
+                                .accessibilityLabel(refund.originalText())
                                 .font(.caption2)
                                 .foregroundStyle(accent)
                                 .monospacedDigit()
@@ -402,9 +401,7 @@ enum LedgerRefundSourceRows {
 
     private func remember(_ items: [LedgerTransaction]) {
         for item in items where item.type == .expense && !item.isRefund {
-            if resolvedById[item.id]?.refundDetails == nil || item.refundDetails != nil {
-                resolvedById[item.id] = item
-            }
+            resolvedById[item.id] = item.refundSource(replacing: resolvedById[item.id])
         }
         onResolvedTransactions?(items)
     }

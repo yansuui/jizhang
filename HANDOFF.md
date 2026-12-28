@@ -1,5 +1,7 @@
 # 1. 当前总目标与验收标准
 
+当前已推进至 P1-01 净消费与收入构成。首页、报表按同一统计范围核对收入、原始支出、退款和净消费，跨月退款只计入收款账户的到账期。P0-04 统一流水和 P1-01 已完成 Linux 回归，原生与小组件真机验收仍保留。
+
 解决用户在 Windows 用 Sideloadly 安装第 68 版 `widgets/Jizhang-widgets.ipa` 后「主 App 无法访问共享容器」的问题，以真机主 App 显示已连接、同步成功且桌面小组件显示当前账号的正确汇总为准。
 
 # 2. 已完成改动清单
@@ -11,6 +13,14 @@
 - 第 66 次构建曾在 `clients/ios/Jizhang/Features/My/LedgerStatisticsView.swift` 的分类排行链接处编译超时。本会话已拆出 `categoryLink`，分开计算明细查询、金额、占比与旁白，更新 `PROJECT.md`。用户已推送 `e65df1665e45b854627036f9f7b327a384f0a3e3`。第 67 次已通过该处编译和统计测试。
 - `e4073c6` 已推送至 `main`。`clients/ios/JizhangTests/ScreenPreviewTests.swift` 的 `testAssistantExecutionStepsAtCompactWidth` 仅为预览中的 `AssistantTraceView` 指定前台场景，通过 `progressChanged` 等待视图收到步骤，核对 GET 次数和 `ledgerRevision`。第 68 次通过后更新了 `PROJECT.md`、`PLAN.md` 和本交接记录。
 - 本轮继续首页窄屏验收。`HomeView.quickActionColumnCount` 让独立预览在动态大字号且只有三个快捷入口时保持单行，四个入口仍使用两列。`BillImportAndPrivacyAuditTests` 增加列数回归断言。重新生成 `clients/ios/Jizhang.xcodeproj/project.pbxproj`，补登记 `LedgerAccountEditing.swift`、`LedgerAccountEditor.swift`、`LedgerTransferMutation.swift` 和 `LedgerAccountEditingTests.swift`，连续两次生成哈希一致。
+
+- 2026-12-28 按 `PROJECT.md` 的 Linux 顺序完成 P0-05 代码和非原生回归。迁移 030 保留退款原单数量，账单和理财规划共用分摊校验，iOS 区分整笔与本单。首页预览补测正式四入口大字号。改动和验收范围见 `PROJECT.md` 第 2、5、6 节。
+
+- 2026-12-28 继续 P0-04。`packages/server/src/routes/transactions.ts` 注册 `/ledger-entries`，`services/ledger-entries.ts` 负责跨来源查询和版本，`services/report-totals.ts` 与 `services/stats-service.ts` 共用收支累计。新增 `packages/server/test/ledger-entries.test.ts`，在 `multiuser-isolation.test.ts` 核对隔离。无新增迁移。
+- `clients/ios/Jizhang/Features/Bills/LedgerEntries.swift` 与 `LedgerEntriesView.swift` 实现筛选、汇总、分页和来源详情，`BillsView.swift`、`Features/Home/HomeView.swift` 说明范围并直达工资。通过 `App/JizhangApp.swift`、`Features/My/MyView.swift` 和 `LedgerCatalogViews.swift` 让两个转账入口共用当前会话的 `LedgerTransferMutation`。新增 `JizhangTests/LedgerEntriesTests.swift`、扩展 `ScreenPreviewTests.swift`，重新生成工程。`docs/ui-preview/ledger-entries.html` 和同名 PNG 是示意图。
+
+- 2026-12-28 P1-01。服务端 `packages/server/src/services/stats-service.ts` 的 `breakdown`、`trendAmounts`、`report` 和 `monthlyTrendSeries` 复用 `ReportTotals` 并提供普通收入、不含退款的收入和净消费。测试在 `packages/server/test/{stats,ledger-entries,multiuser-isolation}.test.ts`。无新增迁移。
+- `clients/ios/Jizhang/Features/Home/{LedgerModels,LedgerUI,HomeView}.swift`、`Features/My/{LedgerStatisticsModels,LedgerStatisticsView}.swift` 校验并展示收入构成。首页折叠，统计页展开。补充 `clients/ios/JizhangTests/{LedgerStatisticsTests,ScreenPreviewTests}.swift`，预览在 `docs/ui-preview/net-consumption.html` 和同名 PNG。已同步 `PROJECT.md`。
 
 # 3. 已运行验证与真实结果
 
@@ -31,10 +41,16 @@ ScreenPreviewTests.swift:546: XCTUnwrap failed: expected non-nil value of type "
 - 依据 AltStore 官方源文件 `AltStore/Operations/FetchProvisioningProfilesOperation.swift` 的团队后缀规则核对两个包名。临时 SwiftPM 包在 Linux 用 `swift test -j 2` 运行 `clients/ios/JizhangTests/LedgerWidgetTests.swift` 中快照和共享组解析测试，8 项通过。使用注入目录，未验证 iOS 实际授权。
 - 本轮在容器中运行 `python3 clients/ios/scripts/verify_palette.py`，5 项通过。`corepack pnpm --filter @jizhang/shared build` 与 `typecheck` 通过，首页静态断言、工程引用检查和相关文件 `git diff --check` 通过。共享 Vitest 因缺失 `@rollup/rollup-linux-x64-gnu` 可选二进制未启动。服务端 typecheck 因容器依赖链接不完整且 Fastify 插件类型版本不一致失败，不能归因于首页代码。容器没有 Xcode、Swift 或模拟器，因此没有运行原生 XCTest 或截图。
 
+- 2026-12-28 隔离目录按锁文件复用依赖并补齐迁移 SQL，服务端 1,719 项和共享 410 项通过。Linux Swift 适配包三时区各 42 项通过，含快照和服务端共享退款响应联调。159 份 Swift 源码两种条件语法、工程、plist 和 5 项色板检查通过。第 68 版原始小组件包校验通过，仍无最终设备描述文件。
+
+- P0-04 复现并验证只登记工资时旧列表 0 笔、统一收入 1 笔。隔离目录补齐 `docs/migrations/022-template-to-tag.sql` 后，服务端 1,724 项、共享 410 项全通过，两个包的构建、类型检查、lint 通过。Linux 临时 SwiftPM 包三时区各 49 项通过，含 Fastify 内存账本三页联调。162 份 Swift 文件两种语法、工程引用、plist、色板和浏览器四种宽度检查通过。隔离运行原生脚本仍报 `xcodebuild: command not found`，未执行原生编译、模拟器、真机或发布。
+
+- P1-01 在同锁文件隔离目录中执行两包 build、typecheck、lint、test，服务端 1,726 项、共享 410 项通过。服务端上海时区全量复验通过。Linux SwiftPM 适配测试在上海、UTC、洛杉矶各 67 项通过，含服务端真实响应解码。162 份 Swift 文件两种条件语法、工程同步、plist、色板 5 项及浏览器四种宽度交互检查通过。隔离原生脚本仍报 `xcodebuild: command not found`，未运行模拟器或真机。首轮历史报表用例取错趋势末月，已按实际月份核对边界。
+
 # 4. 未完成事项与下一步第一条指令
 
-1. 在 macOS CI 或本地 Xcode 26.6 执行 `bash clients/ios/scripts/ci-build.sh`，重点运行 `ScreenPreviewTests.testHomeSimplifiedOverviewAt375PointsWithPrivacyAndLargeText` 和 `BillImportAndPrivacyAuditTests`，检查 375pt、动态大字号、深色、隐藏金额和三个快捷入口的截图。
-2. 如果截图出现文字换行或入口间距问题，只做最小布局修复后重跑原生测试。保留现有空数据和隐私语义，不把金额隐藏扩大为隐藏分类、日期或入口。
+1. 在 macOS CI 勾选「运行测试和模拟器截图」，或在本地 Xcode 26.6 执行 `RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh`。脚本默认跳过模拟器。重点运行 `ScreenPreviewTests.testHomeSimplifiedOverviewAt375PointsWithPrivacyAndLargeText`、`BillImportAndPrivacyAuditTests`、`LedgerEditorAuditTests.testSharedRefundSelectionAt375Points`、`LedgerEntriesTests` 和 `ScreenPreviewTests.testLedgerEntriesAt375PointsWithPrivacyAndLargeText`，检查 375pt、动态大字号、深色、隐藏金额、三入口与四入口、共享退款提示和快捷金额。
+2. 核对「账单 → 统一流水」沿用账户、日期，工资进入详情，转账编辑或删除、普通账单恢复后刷新。旧服务器提示升级，登录切换不串账。运行 `LedgerStatisticsTests`、`ScreenPreviewTests.testNetConsumptionAt375PointsWithRefundOnlyAndHiddenIncome` 和 `testStatisticsFiltersAndReportAtCompactWidth`。从首页展开净消费，确认隐藏金额时旁白和屏幕均不露出金额或正负号，筛选统计页后跨月退款按实际到账期计入。仅有 Linux 时按 `PROJECT.md` 第 5 节继续 P1-02，先设计可追溯调整如何参与派生余额。
 3. 真机小组件问题仍按签名账号、扩展可见性和最终 App Group 授权排查。不要要求账号密码、私钥、验证码或完整描述文件，也不要把模拟测试当成真机验收。
 
 # 5. 关键约束与已排雷结论
@@ -58,4 +74,4 @@ ScreenPreviewTests.swift:546: XCTUnwrap failed: expected non-nil value of type "
 
 本轮已完成首页第一版收敛。修改 `clients/ios/Jizhang/Features/Home/HomeView.swift`，将首页压缩为一个总览卡、四个紧凑入口和最多五条最近账单。隐私开关只遮蔽金额，空的最近账单模块不占位。预览图与源文件分别为 `docs/ui-preview/home-simplified-preview.png` 和 `docs/ui-preview/home-simplified-preview.svg`。`PROJECT.md` 已同步记录。
 
-下一步第一条指令是使用 Xcode 原生构建和模拟器预览检查首页在 375pt、动态字体和深色模式下的实际布局，再根据截图微调间距或文字换行。当前环境没有 Swift/Xcode，尚未完成原生编译、XCTest 和真实模拟器截图验收。
+下一步第一条指令是使用 Xcode 原生构建和模拟器预览检查首页在 375pt、动态字体和深色模式下的实际布局，再根据截图微调间距或文字换行。当前环境可运行 Linux Swift 适配测试，缺少 Xcode 和 iOS 模拟器。原生验收仍待完成。仅有 Linux 时，下一项按 `PROJECT.md` 第 5 节继续 P1-02 账户对账和个性化。

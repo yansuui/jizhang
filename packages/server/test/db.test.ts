@@ -72,6 +72,26 @@ function countRows(table: string): number {
 }
 
 describe('migrations', () => {
+  it('030 preserves original counts across migration, sibling removal, restart and backup restore', () => {
+    runMigrations(db, null, MIGRATIONS.filter((entry) => entry.version < 30));
+    db.exec(`INSERT INTO refund_links (id,refund_tx_id,original_tx_id,created_at)
+      VALUES ('1','shared','a',10), ('2','shared','b',10), ('3','direct','a',11)`);
+    const upgrade = runMigrations(db, makeTempDir('refund-link-upgrade-'));
+    expect(upgrade.applied).toContain(30);
+    const counts = 'SELECT original_count FROM refund_links ORDER BY id';
+    expect(db.prepare(counts).pluck().all()).toEqual([2, 2, 1]);
+    db.exec("DELETE FROM refund_links WHERE original_tx_id = 'b'");
+    expect(runMigrations(db, null).applied).toEqual([]);
+    expect(db.prepare(counts).pluck().all()).toEqual([2, 1]);
+    const restored = new Database(upgrade.backupPath!, { fileMustExist: true });
+    try {
+      expect(runMigrations(restored, null).applied).toContain(30);
+      expect(restored.prepare(counts).pluck().all()).toEqual([2, 2, 1]);
+    } finally {
+      restored.close();
+    }
+  });
+
   it('029 upgrades and restores existing accounts with their original balance, order and visibility', () => {
     runMigrations(db, null, MIGRATIONS.filter((entry) => entry.version < 29));
     db.exec("INSERT INTO accounts (id,name,type,initial_balance_cents,sort_order,is_builtin,deleted,updated_at) VALUES ('a','备用',1,-1234,5,0,0,10), ('b','旧卡',1,50,7,0,1,20)");

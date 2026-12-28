@@ -183,35 +183,61 @@ struct RefundQuickAmountOption: Identifiable, Equatable, Sendable {
 /// Computes exact integer-cent quick refund chips (`上次`, `剩余`, `全额`, `1/2`, `1/3`, `1/4`)
 /// from live original expense details. Never emits 0 cents and deduplicates equal amounts by priority.
 enum RefundQuickAmountCalculator {
-    /// A single refund can link to multiple originals. Each original's server summary includes
-    /// the entire refund, so only distinct refund IDs yield a meaningful combined remainder.
-    private static func refundedCents(for originals: [LedgerTransaction]) -> Int64? {
-        if originals.count == 1 { return originals.first?.refundSummary?.totalRefundCents ?? 0 }
-        var seen: [String: Int64] = [:]
-        var total: Int64 = 0
+    /// One expense uses the server's remainder. With multiple expenses, group by receipt ID:
+    /// count selected confirmed shares, or the gross amount once for a fully selected group.
+    private static func remainingCents(for originals: [LedgerTransaction], total: Int64) -> Int64? {
+        if originals.count == 1 {
+            guard let summary = originals[0].refundSummary, summary.attributedRefundCents != nil else { return nil }
+            return summary.remainingRefundableCents
+        }
+        var groups: [String: [LedgerRefundDetail]] = [:]
         for original in originals {
             guard let summary = original.refundSummary, summary.refundCount > 0 else { continue }
-            // Paged rows may have a summary but no details. Wait for hydration instead of
-            // presenting an amount that could double-count a shared refund.
-            guard let details = original.refundDetails, details.count == summary.refundCount else { return nil }
+            guard let details = original.refundDetails, details.count == summary.refundCount,
+                  Set(details.map(\.id)).count == details.count else { return nil }
             for detail in details {
                 guard detail.amountCents > 0, !detail.id.isEmpty else { return nil }
-                if let previous = seen[detail.id] {
-                    guard previous == detail.amountCents else { return nil }
-                    continue
-                }
-                let (sum, overflow) = total.addingReportingOverflow(detail.amountCents)
-                guard !overflow else { return nil }
-                total = sum
-                seen[detail.id] = detail.amountCents
+                groups[detail.id, default: []].append(detail)
             }
         }
-        return total
+
+        var remaining = total
+        for group in groups.values {
+            guard let first = group.first, group.allSatisfy({
+                $0.amountCents == first.amountCents && $0.originalCount == first.originalCount &&
+                $0.attribution == first.attribution
+            }) else { return nil }
+            let used: Int64
+            switch first.attribution {
+            case "direct", "split":
+                guard let count = first.originalCount, group.count <= count else { return nil }
+                var sum: Int64 = 0
+                for detail in group {
+                    guard let share = detail.originalAmount, share <= first.amountCents - sum else { return nil }
+                    sum += share
+                }
+                if group.count == count && sum != first.amountCents { return nil }
+                used = sum
+            case "shared":
+                guard group.count == first.originalCount else { return nil }
+                used = first.amountCents
+            case nil:
+                // Legacy responses lack the group size. Retain ID deduplication only when
+                // the same receipt is actually visible on multiple selected expenses.
+                guard group.count > 1 else { return nil }
+                used = first.amountCents
+            default:
+                return nil
+            }
+            guard used < remaining else { return nil }
+            remaining -= used
+        }
+        return remaining
     }
 
     static func options(for originals: [LedgerTransaction]) -> [RefundQuickAmountOption] {
         let valid = originals.filter { $0.type == .expense && !$0.isRefund && $0.amountCents > 0 }
-        guard !valid.isEmpty, valid.count == originals.count else { return [] }
+        guard !valid.isEmpty, valid.count == originals.count, Set(valid.map(\.id)).count == valid.count else { return [] }
 
         var totalOriginalCents: Int64 = 0
         for original in valid {
@@ -223,21 +249,23 @@ enum RefundQuickAmountCalculator {
         var candidates: [(id: String, title: String, cents: Int64)] = []
 
         // 1. Most recent historical refund amount (single original expense only — ideal for daily cashback).
-        if valid.count == 1, let details = valid[0].refundDetails, !details.isEmpty {
+        if valid.count == 1, let summary = valid[0].refundSummary, summary.remainingRefundableCents != nil,
+           let details = valid[0].refundDetails, details.count == summary.refundCount {
             let latest = details.enumerated().max { lhs, rhs in
                 if lhs.element.date != rhs.element.date {
                     return lhs.element.date < rhs.element.date
                 }
                 return lhs.offset < rhs.offset
             }?.element
-            if let lastCents = latest?.amountCents, lastCents > 0 {
+            if let lastCents = latest?.originalAmount, lastCents > 0 {
                 candidates.append(("last", "上次", lastCents))
             }
         }
 
         // 2. Remaining refundable amount when partially refunded.
-        if let refunded = refundedCents(for: valid), refunded > 0, refunded < totalOriginalCents {
-            candidates.append(("remaining", "剩余", totalOriginalCents - refunded))
+        if let remaining = remainingCents(for: valid, total: totalOriginalCents),
+           remaining > 0, remaining < totalOriginalCents {
+            candidates.append(("remaining", "剩余", remaining))
         }
 
         // 3. Full amount & standard exact integer-cent fractions (rounded to nearest cent).

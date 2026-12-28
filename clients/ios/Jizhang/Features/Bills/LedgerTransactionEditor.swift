@@ -192,11 +192,9 @@ import UIKit
 
     private func remember(_ items: [LedgerTransaction]) {
         for item in items {
-            // A list DTO must never overwrite hydrated refundDetails used by quick amounts.
-            if resolvedOriginals[item.id]?.refundDetails == nil || item.refundDetails != nil {
-                resolvedOriginals[item.id] = item
-            }
+            resolvedOriginals[item.id] = item.refundSource(replacing: resolvedOriginals[item.id])
         }
+        updateLocalSourceGroups()
     }
 
     private func toggleRefundSource(_ transaction: LedgerTransaction) {
@@ -230,7 +228,6 @@ import UIKit
         let loaded = await RefundSourceDetailLoader.load(ids: missing, api: api, pinStore: pinStore, scope: accountScope)
         guard !Task.isCancelled else { return }
         remember(loaded)
-        updateLocalSourceGroups()
     }
 
     /// Fetches full details (`refundDetails` for「上次」quick amount) only for selected original
@@ -248,9 +245,7 @@ import UIKit
             scope: accountScope
         )
         guard !Task.isCancelled else { return }
-        for item in loaded {
-            resolvedOriginals[item.id] = item
-        }
+        remember(loaded)
     }
 
     private func requestDismiss() {

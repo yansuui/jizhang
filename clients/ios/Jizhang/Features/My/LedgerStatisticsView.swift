@@ -174,13 +174,17 @@ private struct StatisticsReadKey: Equatable {
             moneyText(totals.surplusCents, font: .system(.largeTitle, design: .rounded).weight(.bold),
                       color: totals.surplusCents < 0 ? palette.readableTint(palette.expenseTint, minimumContrast: 4.5) : .primary)
             amountPair(firstTitle: "收入", firstCents: totals.incomeCents, firstTint: palette.incomeTint,
-                       secondTitle: "支出", secondCents: totals.expenseCents, secondTint: palette.expenseTint,
+                       secondTitle: "原始支出", secondCents: totals.expenseCents, secondTint: palette.expenseTint,
                        palette: palette, background: palette.cardSurface)
             Divider().overlay(palette.cardBorder)
-            Text("收入中含工资 " + LedgerFormat.wrappingMoney(totals.salaryIncomeCents)
-                 + "、退款 " + LedgerFormat.wrappingMoney(totals.refundIncomeCents))
-                .font(.footnote).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let breakdown = totals.breakdown {
+                LedgerIncomeBreakdownView(amounts: breakdown, hidden: false, collapsible: false)
+            } else {
+                Text("收入中含工资 " + LedgerFormat.wrappingMoney(totals.salaryIncomeCents)
+                     + "、退款 " + LedgerFormat.wrappingMoney(totals.refundIncomeCents))
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

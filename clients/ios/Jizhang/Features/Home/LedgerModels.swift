@@ -46,13 +46,41 @@ struct LedgerTransaction: Decodable, Identifiable {
     let refundLinkedTxIds: [String]?
     let updatedAt: Int64
 
+    /// Splits can change without touching the expense's own updatedAt. Keep hydrated
+    /// details only while the list still describes the same refund amounts and state.
+    func refundSource(replacing cached: LedgerTransaction?) -> LedgerTransaction {
+        guard refundDetails == nil, let cached, cached.refundDetails != nil, id == cached.id,
+              updatedAt == cached.updatedAt, amountCents == cached.amountCents,
+              refundSummary == cached.refundSummary else { return self }
+        return cached
+    }
+
     var kindTitle: String { isRefund ? "退款收入" : type.title }
     var sign: String { type == .income ? "+" : "−" }
 }
 
-struct LedgerRefundSummary: Decodable {
+struct LedgerRefundSummary: Decodable, Equatable {
+    /// The gross value of the linked receipts, never the amount refunded to this expense.
     let totalRefundCents: Int64
     let refundCount: Int
+    let hasSharedRefund: Bool?
+    let attributedRefundCents: Int64?
+    let remainingRefundableCents: Int64?
+
+    var receiptText: String {
+        "\(refundCount) 笔 · 整笔合计 " + LedgerFormat.money(totalRefundCents)
+    }
+
+    func originalText(wrapping: Bool = false) -> String {
+        let money = wrapping ? LedgerFormat.wrappingMoney : LedgerFormat.money
+        guard let attributedRefundCents else { return "本单退款待核对，请升级服务端" }
+        guard let remainingRefundableCents else {
+            let status = hasSharedRefund == true ? "多单共享，待核对" : "退款待核对"
+            return attributedRefundCents > 0 ? status + " · 本单已确认 " + money(attributedRefundCents) : status
+        }
+        let label = hasSharedRefund == true ? "本单已退 " : "已退 "
+        return label + money(attributedRefundCents) + " · 剩余 " + money(remainingRefundableCents)
+    }
 }
 
 struct LedgerRefundDetail: Decodable, Identifiable {
@@ -60,6 +88,22 @@ struct LedgerRefundDetail: Decodable, Identifiable {
     let amountCents: Int64
     let date: Int64
     let note: String
+    let originalCount: Int?
+    let attribution: String?
+    let attributedCents: Int64?
+
+    var originalAmount: Int64? {
+        guard attribution == "direct" || attribution == "split",
+              let attributedCents, attributedCents >= 0, attributedCents <= amountCents else { return nil }
+        return attributedCents
+    }
+
+    var receiptText: String {
+        let receipt = "整笔 " + LedgerFormat.wrappingMoney(amountCents)
+        guard let originalAmount else { return receipt + " · 待核对" }
+        if attribution == "direct" { return "+" + LedgerFormat.wrappingMoney(originalAmount) }
+        return receipt + " · 本单 " + LedgerFormat.wrappingMoney(originalAmount)
+    }
 }
 
 struct LedgerCategory: Decodable, Identifiable {
@@ -140,6 +184,29 @@ struct LedgerMetadata {
     }
 }
 
+/// Only present the complete server breakdown for one scope. Never fill missing amounts
+/// from a page of transactions, or assume missing values on a legacy server mean zero.
+struct LedgerIncomeBreakdown: Equatable {
+    let ordinaryIncomeCents: Int64
+    let salaryIncomeCents: Int64
+    let refundIncomeCents: Int64
+    let incomeExcludingRefundsCents: Int64
+    let netConsumptionCents: Int64
+
+    init?(income: Int64, expense: Int64, salary: Int64?, refund: Int64?,
+          ordinary: Int64?, excludingRefunds: Int64?, netConsumption: Int64?) {
+        guard let salary, let refund, let ordinary, let excludingRefunds, let netConsumption,
+              income >= 0, expense >= 0, salary >= 0, refund >= 0, ordinary >= 0,
+              refund <= income, excludingRefunds == income - refund,
+              ordinary == excludingRefunds - salary, netConsumption == expense - refund else { return nil }
+        ordinaryIncomeCents = ordinary
+        salaryIncomeCents = salary
+        refundIncomeCents = refund
+        incomeExcludingRefundsCents = excludingRefunds
+        netConsumptionCents = netConsumption
+    }
+}
+
 struct LedgerTrendPoint: Decodable, Identifiable {
     let month: String
     let monthStart: Int64
@@ -148,7 +215,18 @@ struct LedgerTrendPoint: Decodable, Identifiable {
     let salaryIncomeCents: Int64?
     let refundIncomeCents: Int64?
     var surplusCents: Int64?
+    var ordinaryIncomeCents: Int64?
+    var incomeExcludingRefundsCents: Int64?
+    var netConsumptionCents: Int64?
     var id: String { month }
+
+    var breakdown: LedgerIncomeBreakdown? {
+        // netExpenseCents is the historical name of the *gross* expense field.
+        LedgerIncomeBreakdown(income: incomeCents, expense: netExpenseCents,
+                              salary: salaryIncomeCents, refund: refundIncomeCents,
+                              ordinary: ordinaryIncomeCents, excludingRefunds: incomeExcludingRefundsCents,
+                              netConsumption: netConsumptionCents)
+    }
 }
 
 struct LedgerTrendRange: Decodable {

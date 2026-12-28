@@ -154,6 +154,7 @@ struct LedgerTransactionPage: Decodable {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.jizhangAccountScope) private var accountScope
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var pinStore = RefundSourcePinStore.shared
 
     private enum BillsSheet: Identifiable {
@@ -421,6 +422,7 @@ struct LedgerTransactionPage: Decodable {
                     .accessibilityIdentifier("bill-filter-clear")
                 }
             }
+            ledgerLinks(palette: palette)
             dailySummaryStatus
         }
         .padding(12)
@@ -432,6 +434,37 @@ struct LedgerTransactionPage: Decodable {
         .shadow(color: Color.black.opacity(palette.isDark ? 0.24 : 0.05), radius: 14, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bill-filters")
+    }
+
+    private func ledgerLinks(palette: AppThemePalette) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 16))
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("普通账单含退款，不含独立工资和转账。")
+                .font(.caption).foregroundStyle(.secondary)
+            layout {
+                NavigationLink {
+                    LedgerEntriesView(api: api, bills: query).id(api.identity)
+                } label: {
+                    Label("统一流水", systemImage: "list.bullet.rectangle")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("bills.entries")
+                .accessibilityHint("沿用当前账户和日期，查看全部来源")
+                NavigationLink { LedgerSalariesView(api: api) } label: {
+                    Label("工资明细", systemImage: "banknote")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("bills.salaries")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+            .buttonStyle(.plain)
+            if query.categoryId != nil || query.tag != nil || !query.text.isEmpty || query.type != nil {
+                Text("统一流水仅沿用账户和日期。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     /// 每日合计的可用性说明：范围不满足整月/32 天时明确提示，读取失败时给出原因。
@@ -656,7 +689,8 @@ struct LedgerBillDetailContent: View {
                 }
                 if let refund = transaction.refundSummary, refund.refundCount > 0 {
                     Divider()
-                    LedgerFieldRow(title: "关联退款合计", value: LedgerFormat.money(refund.totalRefundCents))
+                    LedgerFieldRow(title: "关联退款", value: refund.receiptText)
+                    LedgerFieldRow(title: "本单退款", value: refund.originalText(wrapping: true))
                     Text("普通收支中，退款单独计入收入，原支出金额保持不变。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }

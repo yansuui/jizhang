@@ -9,7 +9,8 @@ enum LedgerStatisticsFixture {
       "accountId":null,
       "window":{"kind":"month","from":1788192000000,"to":1790784000000,"label":"2026年9月","timeZone":"Asia/Shanghai","calculatedAt":1789876800000},
       "previousWindow":{"kind":"month","from":1785513600000,"to":1788192000000,"label":"2026年8月","timeZone":"Asia/Shanghai","calculatedAt":1789876800000},
-      "summary":{"incomeCents":995000,"expenseCents":15500,"refundIncomeCents":3000,"salaryIncomeCents":980000,"surplusCents":979500,"expenseCount":2,"incomeCount":2,"categorizedIncomeCents":15000},
+      "summary":{"incomeCents":995000,"expenseCents":15500,"refundIncomeCents":3000,"salaryIncomeCents":980000,"surplusCents":979500,"expenseCount":2,"incomeCount":2,"categorizedIncomeCents":15000,
+        "ordinaryIncomeCents":12000,"incomeExcludingRefundsCents":992000,"netConsumptionCents":12500},
       "previous":{"incomeCents":29300,"expenseCents":21900,"surplusCents":7400},
       "changes":{"income":{"deltaCents":965700,"rate":32.95904436860068},"expense":{"deltaCents":-6400,"rate":-0.2922374429223744},"surplus":{"deltaCents":972100,"rate":131.36486486486487}},
       "expenseCategories":[
@@ -22,9 +23,16 @@ enum LedgerStatisticsFixture {
       ],
       "trend":{"truncated":false,"items":[
         {"month":"2026-08","monthStart":1785513600000,"incomeCents":29300,"netExpenseCents":21900,"salaryIncomeCents":0,"refundIncomeCents":0,"surplusCents":7400},
-        {"month":"2026-09","monthStart":1788192000000,"incomeCents":995000,"netExpenseCents":15500,"salaryIncomeCents":980000,"refundIncomeCents":3000,"surplusCents":979500}
+        {"month":"2026-09","monthStart":1788192000000,"incomeCents":995000,"netExpenseCents":15500,"salaryIncomeCents":980000,"refundIncomeCents":3000,"surplusCents":979500,
+         "ordinaryIncomeCents":12000,"incomeExcludingRefundsCents":992000,"netConsumptionCents":12500}
       ]}
     }
+    """
+
+    static let refundMonth = """
+    {"items":[{"month":"2026-10","monthStart":1790784000000,"incomeCents":3000,"netExpenseCents":0,
+      "salaryIncomeCents":0,"refundIncomeCents":3000,"surplusCents":3000,
+      "ordinaryIncomeCents":0,"incomeExcludingRefundsCents":0,"netConsumptionCents":-3000}]}
     """
 
     static func report(_ source: String = json) throws -> LedgerStatisticsReport {
@@ -33,6 +41,51 @@ enum LedgerStatisticsFixture {
 }
 
 final class LedgerStatisticsTests: XCTestCase {
+    func testIncomeBreakdownIsSeparateFromCategoryIncomeAndGrossExpenses() throws {
+        let report = try LedgerStatisticsFixture.report().validated(for: .init())
+        let amounts = try XCTUnwrap(report.summary.breakdown)
+        XCTAssertEqual(amounts, report.trend.items.last?.breakdown)
+        XCTAssertEqual(amounts.ordinaryIncomeCents, 12_000)
+        XCTAssertEqual(amounts.salaryIncomeCents, 980_000)
+        XCTAssertEqual(amounts.incomeExcludingRefundsCents, 992_000)
+        XCTAssertEqual(amounts.refundIncomeCents, 3_000)
+        XCTAssertEqual(amounts.netConsumptionCents, 12_500)
+        XCTAssertEqual(report.summary.categorizedIncomeCents, 15_000)
+        XCTAssertEqual(report.trend.items.last?.netExpenseCents, 15_500)
+        XCTAssertEqual(StatisticsFlow(report.summary).expense, 15_500)
+    }
+
+    func testRefundOnlyMonthCanShowNegativeConsumptionWithoutExposingItsSignWhenHidden() throws {
+        let trend = try JSONDecoder().decode(LedgerTrend.self, from: Data(LedgerStatisticsFixture.refundMonth.utf8))
+        let amounts = try XCTUnwrap(trend.items.last?.breakdown)
+        XCTAssertEqual(amounts.netConsumptionCents, -3_000)
+        XCTAssertEqual(amounts.incomeExcludingRefundsCents, 0)
+        XCTAssertEqual(trend.items.last?.surplusCents, 3_000)
+        XCTAssertEqual(HomePrivacyPresentation.money(amounts.netConsumptionCents, hidden: false, wrapping: true), "¥-30.00")
+        XCTAssertEqual(HomePrivacyPresentation.money(amounts.netConsumptionCents, hidden: true, wrapping: true), "••••")
+    }
+
+    func testLegacyPartialAndContradictoryBreakdownsNeverSupplyInventedAmounts() throws {
+        let fields = #""ordinaryIncomeCents":12000,"incomeExcludingRefundsCents":992000,"netConsumptionCents":12500"#
+        for replacement in [
+            #""legacy":true"#, #""netConsumptionCents":12500"#,
+            fields.replacingOccurrences(of: "12000", with: "15000"),
+            fields.replacingOccurrences(of: "992000", with: "995000"),
+            fields.replacingOccurrences(of: "12500", with: "15500"),
+        ] {
+            let json = LedgerStatisticsFixture.json.replacingOccurrences(of: fields, with: replacement)
+            let report = try LedgerStatisticsFixture.report(json).validated(for: .init())
+            XCTAssertNil(report.summary.breakdown)
+            XCTAssertNil(report.trend.items.last?.breakdown)
+            XCTAssertEqual(report.summary.refundIncomeCents, 3000)
+            XCTAssertEqual(report.summary.surplusCents, 979_500)
+        }
+        let oldHome = #"{"month":"2026-10","monthStart":1790784000000,"incomeCents":3000,"netExpenseCents":0}"#
+        let oldPoint = try JSONDecoder().decode(LedgerTrendPoint.self, from: Data(oldHome.utf8))
+        XCTAssertNil(oldPoint.breakdown)
+        XCTAssertNil(oldPoint.surplusCents)
+    }
+
     func testReportAndDrilldownUseAccountAndExactPeriod() throws {
         let json = LedgerStatisticsFixture.json.replacingOccurrences(of: "\"accountId\":null", with: "\"accountId\":\"a+b &\"")
         let filter = LedgerStatisticsFilter(period: .month("2026-09"), accountID: "a+b &")

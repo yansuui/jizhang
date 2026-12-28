@@ -37,8 +37,9 @@ final class HomePrivacyStore: ObservableObject {
 /// Display-only privacy projection of authoritative server values, never an accounting total.
 /// Hidden charts have fixed, neutral geometry even when the underlying amounts are zero or skewed.
 enum HomePrivacyPresentation {
-    static func money(_ cents: Int64, hidden: Bool) -> String {
-        hidden ? "••••" : LedgerFormat.money(cents)
+    static func money(_ cents: Int64, hidden: Bool, wrapping: Bool = false) -> String {
+        if hidden { return "••••" }
+        return wrapping ? LedgerFormat.wrappingMoney(cents) : LedgerFormat.money(cents)
     }
 
     static func chartValue(_ cents: Int64, hidden: Bool) -> Double {
@@ -210,13 +211,18 @@ enum HomePrivacyPresentation {
             if let monthly = month.value?.items.last {
                 Divider().opacity(0.6)
                 monthMetrics(monthly, palette: palette)
+                if let breakdown = monthly.breakdown {
+                    LedgerIncomeBreakdownView(amounts: breakdown, hidden: balanceHidden, collapsible: true)
+                        .tint(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+                }
             } else if month.loading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("正在读取本月摘要…").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            // Neither endpoint controls access to the report or the account list.
+            // The salary list and report remain reachable even if a summary failed.
+            salaryLink(palette: palette)
             overviewLinks(palette: palette)
             if let error = month.error {
                 LedgerErrorView(message: error, showingPrevious: month.value != nil) { Task { await loadMonth() } }
@@ -238,12 +244,32 @@ enum HomePrivacyPresentation {
         return layout {
             LedgerMetric(title: "本月收入", value: HomePrivacyPresentation.money(monthly.incomeCents, hidden: balanceHidden),
                          tint: balanceHidden ? .secondary : palette.incomeTint)
-            LedgerMetric(title: "本月支出", value: HomePrivacyPresentation.money(monthly.netExpenseCents, hidden: balanceHidden),
+            LedgerMetric(title: "原始支出", value: HomePrivacyPresentation.money(monthly.netExpenseCents, hidden: balanceHidden),
                          tint: balanceHidden ? .secondary : palette.expenseTint)
             LedgerMetric(title: "本月结余", value: HomePrivacyPresentation.money(surplus, hidden: balanceHidden),
                          tint: balanceHidden ? .secondary : palette.accent)
         }
         .privacySensitive()
+    }
+
+    private func salaryLink(palette: AppThemePalette) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            Text("本月收入含工资和退款")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            NavigationLink { LedgerSalariesView(api: api) } label: {
+                Label("工资明细", systemImage: "banknote")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.readableTint(palette.accent, on: palette.cardSurface, minimumContrast: 4.5))
+            .accessibilityIdentifier("home.salaries")
+        }
     }
 
     private func overviewLinks(palette: AppThemePalette) -> some View {
@@ -349,7 +375,7 @@ enum HomePrivacyPresentation {
         if let value = recent.value, !value.items.isEmpty {
             LedgerCard {
                 HStack(alignment: .center) {
-                    LedgerSectionHeading(title: "最近账单")
+                    LedgerSectionHeading(title: "最近普通账单")
                     billsEntry {
                         HStack(spacing: 4) {
                             Text("查看全部").font(.caption.weight(.semibold))

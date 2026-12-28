@@ -7,8 +7,9 @@
  * `incomeContribution` helpers. A refund is an INCOME-typed row (revised model —
  * it counts as income and no longer reduces expenses), so:
  *
- *   - "spend" figures are gross and never negative;
+ *   - expense totals and rankings are gross and never negative;
  *   - income figures include refunds.
+ * Net consumption is a separate view of that cash flow. It can be negative.
  *
  * Re-deriving that here — even "just for the chart" — is exactly how the numbers on
  * the charts page would drift away from the budget page.
@@ -46,6 +47,7 @@ import {
 import type { Db } from '../db/index.js';
 import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row-mapping.js';
 import { parseAllocationsJson, SalaryService } from './salary-service.js';
+import { ReportTotals, safeCents } from './report-totals.js';
 import { ValidationError } from './transaction-errors.js';
 
 export interface CategoryShareItem {
@@ -103,6 +105,10 @@ export interface MonthlyTrendPoint {
   readonly refundIncomeCents: number;
   /** The salary-record part of `incomeCents` (already included there, do not add twice). */
   readonly salaryIncomeCents: number;
+  readonly ordinaryIncomeCents: number;
+  readonly incomeExcludingRefundsCents: number;
+  readonly netConsumptionCents: number;
+  readonly surplusCents: number;
 }
 
 /**
@@ -182,25 +188,25 @@ function resolveTrendAnchor(now: number, endMonth: string | null): number {
   return new Date(parsed.year, parsed.month - 1, 1).getTime();
 }
 
-function safeCents(value: number): number {
-  if (!Number.isSafeInteger(value)) throw new ValidationError('统计金额超出安全范围，请缩小区间或选择单个账户。');
-  return value;
+/** Use the receipt's own account and date. Links and splits never move money between windows. */
+function breakdown(totals: ReportTotals) {
+  const incomeExcludingRefundsCents = safeCents(totals.incomeCents - totals.refundIncomeCents);
+  return {
+    ordinaryIncomeCents: safeCents(incomeExcludingRefundsCents - totals.salaryIncomeCents),
+    incomeExcludingRefundsCents,
+    netConsumptionCents: safeCents(totals.expenseCents - totals.refundIncomeCents),
+    surplusCents: totals.surplusCents,
+  };
 }
 
-class ReportTotals {
-  incomeCents = 0;
-  expenseCents = 0;
-  refundIncomeCents = 0;
-  salaryIncomeCents = 0;
-
-  get surplusCents(): number { return this.incomeCents - this.expenseCents; }
-
-  add(income: number, expense: number, refund: number, salary: number) {
-    this.incomeCents = safeCents(this.incomeCents + income);
-    this.expenseCents = safeCents(this.expenseCents + expense);
-    this.refundIncomeCents = safeCents(this.refundIncomeCents + refund);
-    this.salaryIncomeCents = safeCents(this.salaryIncomeCents + salary);
-  }
+function trendAmounts(totals: ReportTotals) {
+  return {
+    incomeCents: totals.incomeCents,
+    netExpenseCents: totals.expenseCents, // Historical wire name for gross expense.
+    refundIncomeCents: totals.refundIncomeCents,
+    salaryIncomeCents: totals.salaryIncomeCents,
+    ...breakdown(totals),
+  };
 }
 
 function change(current: number, previous: number) {
@@ -374,8 +380,8 @@ export class StatsService {
       const categorizedIncomeCents = current.incomeCents - current.salaryIncomeCents;
       return {
         accountId: accountId ?? null, window, previousWindow,
-        summary: { ...current, surplusCents: current.surplusCents, expenseCount, incomeCount, categorizedIncomeCents },
-        previous: { ...previous, surplusCents: previous.surplusCents },
+        summary: { ...current, ...breakdown(current), expenseCount, incomeCount, categorizedIncomeCents },
+        previous: { ...previous, ...breakdown(previous) },
         changes: {
           income: change(current.incomeCents, previous.incomeCents),
           expense: change(current.expenseCents, previous.expenseCents),
@@ -385,11 +391,7 @@ export class StatsService {
         incomeCategories: rankedCategories(incomes, categorizedIncomeCents, meta),
         trend: {
           truncated: trendTruncated,
-          items: buckets.map(({ totals, ...point }) => ({
-            ...point, incomeCents: totals.incomeCents, netExpenseCents: totals.expenseCents,
-            salaryIncomeCents: totals.salaryIncomeCents, refundIncomeCents: totals.refundIncomeCents,
-            surplusCents: totals.surplusCents,
-          })),
+          items: buckets.map(({ totals, ...point }) => ({ ...point, ...trendAmounts(totals) })),
         },
       };
     })();
@@ -431,59 +433,29 @@ export class StatsService {
     const safeMonths = Math.min(Math.max(Math.trunc(months), 1), 36);
     const anchor = resolveTrendAnchor(this.now(), endMonth);
 
-    const buckets = new Map<
-      number,
-      { income: number; expense: number; refundIncome: number; salaryIncome: number }
-    >();
-    const starts: number[] = [];
+    const buckets = new Map<number, ReportTotals>();
     for (let offset = safeMonths - 1; offset >= 0; offset -= 1) {
-      const start = monthStartOffset(anchor, -offset);
-      starts.push(start);
-      buckets.set(start, { income: 0, expense: 0, refundIncome: 0, salaryIncome: 0 });
+      buckets.set(monthStartOffset(anchor, -offset), new ReportTotals());
     }
 
-    // Derived from the anchor rather than from `starts[0]`/`starts.at(-1)`: the same
-    // window edges without relying on array indexing (which is `| undefined` here).
     const firstStart = monthStartOffset(anchor, -(safeMonths - 1));
     const lastStart = monthStartOffset(anchor, 0);
     const end = monthStartOffset(lastStart, 1);
 
-    for (const txn of this.loadTransactions(firstStart, end)) {
-      const key = startOfMonthOf(txn.date);
-      const bucket = buckets.get(key);
-      if (bucket === undefined) continue;
-      bucket.income += incomeContribution(txn);
-      bucket.expense += expenseContribution(txn);
-      if (txn.isRefund === true) bucket.refundIncome += incomeContribution(txn);
-    }
+    // Read the two income sources from one snapshot, just like the scoped report.
+    this.db.transaction(() => {
+      for (const txn of this.loadTransactions(firstStart, end)) {
+        const income = incomeContribution(txn);
+        buckets.get(startOfMonthOf(txn.date))?.add(income, expenseContribution(txn), txn.isRefund ? income : 0, 0);
+      }
+      for (const salary of this.salaries().listInWindow(firstStart, end)) {
+        buckets.get(startOfMonthOf(salary.date))?.add(salary.amountCents, 0, 0, salary.amountCents);
+      }
+    })();
 
-    // Salaries are bucketed by the same `startOfMonthOf` as transactions. Using
-    // `monthStartOffset` here would read the salary's date as an OFFSET instead of an
-    // instant and scatter every salary — that helper is for computing a window edge,
-    // not for assigning one row to its month.
-    for (const salary of this.salaries().listInWindow(firstStart, end)) {
-      const bucket = buckets.get(startOfMonthOf(salary.date));
-      if (bucket === undefined) continue;
-      bucket.income += salary.amountCents;
-      bucket.salaryIncome += salary.amountCents;
-    }
-
-    const items = starts.map((start) => {
-      const bucket = buckets.get(start) ?? {
-        income: 0,
-        expense: 0,
-        refundIncome: 0,
-        salaryIncome: 0,
-      };
-      return {
-        month: monthLabel(start),
-        monthStart: start,
-        incomeCents: bucket.income,
-        netExpenseCents: bucket.expense,
-        refundIncomeCents: bucket.refundIncome,
-        salaryIncomeCents: bucket.salaryIncome,
-      };
-    });
+    const items = Array.from(buckets, ([monthStart, totals]) => ({
+      month: monthLabel(monthStart), monthStart, ...trendAmounts(totals),
+    }));
 
     return {
       items,

@@ -1041,6 +1041,10 @@ describe('monthly trend range and endMonth anchoring', () => {
     expect(current.incomeCents).toBe(1_340_000);
     expect(current.refundIncomeCents).toBe(40_000);
     expect(current.salaryIncomeCents).toBe(1_000_000);
+    expect(current).toMatchObject({
+      ordinaryIncomeCents: 300_000, incomeExcludingRefundsCents: 1_300_000, netConsumptionCents: 60_000,
+      surplusCents: 1_240_000,
+    });
     // The parts are already inside the total, not extra income.
     expect(current.refundIncomeCents + current.salaryIncomeCents).toBeLessThanOrEqual(
       current.incomeCents,
@@ -1104,6 +1108,7 @@ describe('GET /stats/report', () => {
     expect(report.summary).toEqual({
       incomeCents: 2000, expenseCents: 1500, surplusCents: 500, salaryIncomeCents: 1500,
       refundIncomeCents: 100, categorizedIncomeCents: 500, expenseCount: 2, incomeCount: 2,
+      ordinaryIncomeCents: 400, incomeExcludingRefundsCents: 1900, netConsumptionCents: 1400,
     });
     expect(report.previous).toMatchObject({ incomeCents: 500, expenseCents: 200, surplusCents: 300 });
     expect(report.changes.income).toEqual({ deltaCents: 1500, rate: 3 });
@@ -1119,6 +1124,7 @@ describe('GET /stats/report', () => {
     expect(report.trend.items[0]).toMatchObject({ month: '2024-01', incomeCents: 1300, netExpenseCents: 1000 });
     expect(report.trend.items[1]).toMatchObject({ month: '2024-02', salaryIncomeCents: 300, surplusCents: 300 });
     expect(report.trend.items[2]).toMatchObject({ month: '2024-03', incomeCents: 0, netExpenseCents: 0, surplusCents: 0 });
+    expect(report.trend.items[2]).toMatchObject({ ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 0, netConsumptionCents: 0 });
     expect(report.trend.items[11]).toMatchObject({ month: '2024-12', surplusCents: -100 });
     const month = await get(`${path}?kind=month&month=2024-12&accountId=${ACCOUNT}`);
     expect(month.summary).toMatchObject({ incomeCents: 400, expenseCents: 500, surplusCents: -100 });
@@ -1130,6 +1136,28 @@ describe('GET /stats/report', () => {
     expect(filtered.summary).toMatchObject({ incomeCents: 350, expenseCents: 765 });
     expect(filtered.incomeCategories).toEqual([]);
     expect((await get(`${path}?kind=year&year=2024`)).summary).toMatchObject({ incomeCents: 2350, expenseCents: 2265 });
+  });
+
+  it('keeps refunds in their own Beijing interval down to the first and last millisecond', async () => {
+    const start = midnight('2026-06-01');
+    const end = midnight('2026-07-01');
+    await addTransaction({ type: 0, categoryId: FOOD, date: start - 1, amountCents: 10_000 });
+    for (const date of [start, end - 1, end]) {
+      await addTransaction({ type: 1, categoryId: REFUND, isRefund: true, date, amountCents: 1500 });
+    }
+    const report = await get(path + '?kind=month&month=2026-06');
+    expect(report.summary).toMatchObject({
+      incomeCents: 3000, refundIncomeCents: 3000, ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 0,
+      expenseCents: 0, netConsumptionCents: -3000, surplusCents: 3000,
+    });
+    expect(report.previous).toMatchObject({ expenseCents: 10_000, netConsumptionCents: 10_000 });
+    // A recent historical selection keeps all six columns through the current month.
+    expect(report.trend.items).toContainEqual(expect.objectContaining({
+      month: '2026-06', netExpenseCents: 0, netConsumptionCents: -3000,
+    }));
+    expect(report.trend.items).toContainEqual(expect.objectContaining({
+      month: '2026-07', netExpenseCents: 0, netConsumptionCents: -1500,
+    }));
   });
 
   it('includes the final custom millisecond and handles zero and negative baselines', async () => {
@@ -1160,6 +1188,7 @@ describe('GET /stats/report', () => {
     for (let i = 0; i < 205; i++) await recordSalary(50, from + i);
     const report = await get(path + '?kind=last30');
     expect(report.summary).toMatchObject({ incomeCount: 505, incomeCents: 505 * 123 + 205 * 50, expenseCents: 0 });
+    expect(report.summary).toMatchObject({ ordinaryIncomeCents: 505 * 123, incomeExcludingRefundsCents: 505 * 123 + 205 * 50, netConsumptionCents: 0 });
     expect(report.incomeCategories).toMatchObject([{ amountCents: 505 * 123, ratio: 1 }]);
   });
 
@@ -1172,6 +1201,7 @@ describe('GET /stats/report', () => {
     expect(report.trend.items).toHaveLength(12);
     expect(report.trend.items[11]).toMatchObject({ netExpenseCents: 200 });
     expect(report.summary).toMatchObject({ expenseCents: 521, incomeCents: 1000, surplusCents: 479 });
+    expect(report.summary).toMatchObject({ ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 1000, netConsumptionCents: 521 });
     expect(report.expenseCategories[0]).toMatchObject({ categoryId: TRANSPORT, amountCents: 321 });
   });
 
@@ -1179,6 +1209,7 @@ describe('GET /stats/report', () => {
     await recordSalary(Number.MAX_SAFE_INTEGER, NOW - 100);
     await recordSalary(1, NOW - 10);
     expect((await app.inject({ url: path + '?kind=last30', headers: authed() })).statusCode).toBe(400);
+    expect((await app.inject({ url: '/api/v1/stats/monthly-trend?months=1', headers: authed() })).statusCode).toBe(400);
   });
 
   it('requires authentication and rejects ambiguous or invalid filters', async () => {

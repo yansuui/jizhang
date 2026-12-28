@@ -28,6 +28,7 @@ import {
 } from '@jizhang/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from '../db/index.js';
+import { readExpenseRefunds } from './transaction-refunds.js';
 import { normaliseTags, parseTagsJson, serialiseTags } from './tags.js';
 import { TagCatalogService } from './tag-catalog-service.js';
 import {
@@ -386,44 +387,14 @@ export class TransactionService {
     return rows.map((row) => row.refund_tx_id);
   }
 
-  /** Sum of refund amounts linked to an original expense, plus how many there are. */
   getRefundSummary(originalTxId: string): RefundSummary {
-    const rows = this.db
-      .prepare(
-        `SELECT t.amount_cents AS amount
-           FROM refund_links rl
-           JOIN transactions t ON t.id = rl.refund_tx_id
-          WHERE rl.original_tx_id = ? AND t.deleted = 0`,
-      )
-      .all(originalTxId) as { amount: number }[];
-    const totalRefundCents = rows.reduce((sum, row) => sum + row.amount, 0);
-    return { totalRefundCents, refundCount: rows.length };
+    return this.db.transaction(() => readExpenseRefunds(this.db, [originalTxId]).get(originalTxId)?.summary)() ?? {
+      refundCount: 0, totalRefundCents: 0, hasSharedRefund: false, attributedRefundCents: 0, remainingRefundableCents: null,
+    };
   }
 
-  /** Forward-view rows for the refunds linked to an original expense. */
   getRefundDetails(originalTxId: string): RefundDetail[] {
-    const rows = this.db
-      .prepare(
-        `SELECT t.id, t.amount_cents, t.date, t.note, t.updated_at
-           FROM refund_links rl
-           JOIN transactions t ON t.id = rl.refund_tx_id
-          WHERE rl.original_tx_id = ? AND t.deleted = 0
-          ORDER BY rl.created_at`,
-      )
-      .all(originalTxId) as {
-      id: string;
-      amount_cents: number;
-      date: number;
-      note: string;
-      updated_at: number;
-    }[];
-    return rows.map((row) => ({
-      id: row.id,
-      amountCents: row.amount_cents,
-      date: row.date,
-      note: row.note,
-      updatedAt: row.updated_at,
-    }));
+    return this.db.transaction(() => readExpenseRefunds(this.db, [originalTxId], true).get(originalTxId)?.details)() ?? [];
   }
 
   /** Rejects a reference to a category that is missing or soft-deleted (AC10). */
@@ -481,10 +452,10 @@ export class TransactionService {
     this.db.prepare('DELETE FROM refund_links WHERE refund_tx_id = ?').run(refundTxId);
     if (originalTxIds.length === 0) return;
     const insert = this.db.prepare(
-      'INSERT INTO refund_links (id, refund_tx_id, original_tx_id, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT INTO refund_links (id, refund_tx_id, original_tx_id, created_at, original_count) VALUES (?, ?, ?, ?, ?)',
     );
     for (const originalTxId of originalTxIds) {
-      insert.run(randomUUID(), refundTxId, originalTxId, nowMs);
+      insert.run(randomUUID(), refundTxId, originalTxId, nowMs, originalTxIds.length);
     }
   }
 
@@ -536,6 +507,11 @@ export class TransactionService {
   }
 
   getById(id: string, includeDeleted = false): TransactionDto | undefined {
+    const read = () => this.getByIdInSnapshot(id, includeDeleted);
+    return this.db.inTransaction ? read() : this.db.transaction(read)();
+  }
+
+  private getByIdInSnapshot(id: string, includeDeleted: boolean): TransactionDto | undefined {
     const row = this.db
       .prepare(`SELECT transactions.*, ${FUND_COLUMNS} FROM transactions WHERE id = ?${includeDeleted ? '' : ' AND deleted = 0'}`)
       .get(id) as TransactionRow | undefined;
@@ -548,10 +524,8 @@ export class TransactionService {
     // (income-typed) show their linked originals instead, and plain income
     // has nothing to offset.
     if (row.type === TYPE_EXPENSE) {
-      const summary = this.getRefundSummary(id);
-      if (summary.refundCount > 0) {
-        return toDto(row, undefined, summary, this.getRefundDetails(id));
-      }
+      const refunds = readExpenseRefunds(this.db, [id], true).get(id);
+      if (refunds) return toDto(row, undefined, refunds.summary, refunds.details);
     }
     return toDto(row);
   }
@@ -1064,7 +1038,13 @@ export class TransactionService {
     if (!next.isRefund) {
       this.replaceRefundLinks(id, [], nowMs);
     } else if (Array.isArray(input.refundLinkedTxIds)) {
-      this.replaceRefundLinks(id, next.refundLinkedTxIds, nowMs);
+      // An unrelated edit can echo the surviving links after a sibling was deleted.
+      // Preserve their original group size until the selection actually changes.
+      const previous = current.refundLinkedTxIds ?? [];
+      if (previous.length !== next.refundLinkedTxIds.length ||
+          previous.some((link, index) => link !== next.refundLinkedTxIds[index])) {
+        this.replaceRefundLinks(id, next.refundLinkedTxIds, nowMs);
+      }
     }
 
     // Amount/type/refund-flag changes invalidate every durable split set that
@@ -1420,13 +1400,24 @@ export class TransactionService {
   }
 
   /** Stream a deterministic snapshot including the refund summary exposed in list DTOs. */
-  private searchSnapshotRows(whereSql: string, params: (string | number)[]): IterableIterator<unknown> {
-    return this.db.prepare(`SELECT transactions.*, ${FUND_COLUMNS},
-      (SELECT json_array(COUNT(*), COALESCE(SUM(refund.amount_cents), 0))
-         FROM refund_links link JOIN transactions refund ON refund.id = link.refund_tx_id AND refund.deleted = 0
-        WHERE link.original_tx_id = transactions.id) AS search_refund_summary
+  private *searchSnapshotRows(whereSql: string, params: (string | number)[]): IterableIterator<unknown> {
+    const rows = this.db.prepare(`SELECT transactions.*, ${FUND_COLUMNS}
       FROM transactions ${whereSql}
       ORDER BY date DESC, updated_at DESC, transactions.id ASC`).iterate(...params);
+    const batch: TransactionRow[] = [];
+    for (const raw of rows) {
+      batch.push(raw as TransactionRow);
+      if (batch.length === MAX_PAGE_SIZE) {
+        yield* this.snapshotWithRefunds(batch);
+        batch.length = 0;
+      }
+    }
+    if (batch.length) yield* this.snapshotWithRefunds(batch);
+  }
+
+  private *snapshotWithRefunds(rows: TransactionRow[]): IterableIterator<unknown> {
+    const refunds = this.pageRefunds(rows);
+    for (const row of rows) yield { ...row, search_refund_summary: refunds.get(row.id)?.summary };
   }
 
   /** Complete live ordinary-transaction totals; salaries and transfers are separate tables. */
@@ -1564,55 +1555,17 @@ export class TransactionService {
       };
     };
 
-    if (query.search?.trim() || (query.expectedExpenseCents !== undefined && query.expectedExpenseCount !== undefined)) {
-      return this.db.transaction(readPage)();
-    }
-    return readPage();
+    return this.db.transaction(readPage)();
   }
 
-  /**
-   * Batch-attaches refund summaries to non-refund expense rows in a list result.
-   *
-   * A single GROUP BY query covers all expenses in the page, so the list endpoint
-   * stays at two queries total regardless of how many rows have refunds.
-   */
+  private pageRefunds(rows: TransactionRow[]) {
+    const ids = rows.filter(row => row.type === TYPE_EXPENSE && row.is_refund !== 1).map(row => row.id);
+    return readExpenseRefunds(this.db, ids);
+  }
+
   private withRefundSummaries(rows: TransactionRow[]): TransactionDto[] {
-    const expenseIds = rows
-      .filter((row) => row.type === TYPE_EXPENSE && row.is_refund !== 1)
-      .map((row) => row.id);
-
-    if (expenseIds.length === 0) {
-      return rows.map((row) => toDto(row));
-    }
-
-    const placeholders = expenseIds.map(() => '?').join(',');
-    const summaryRows = this.db
-      .prepare(
-        `SELECT rl.original_tx_id AS id,
-                COUNT(*)          AS refund_count,
-                SUM(t.amount_cents) AS total_refund
-           FROM refund_links rl
-           JOIN transactions t ON t.id = rl.refund_tx_id AND t.deleted = 0
-          WHERE rl.original_tx_id IN (${placeholders})
-          GROUP BY rl.original_tx_id`,
-      )
-      .all(...expenseIds) as { id: string; refund_count: number; total_refund: number }[];
-
-    const summaryMap = new Map<string, RefundSummary>();
-    for (const row of summaryRows) {
-      summaryMap.set(row.id, {
-        totalRefundCents: row.total_refund,
-        refundCount: row.refund_count,
-      });
-    }
-
-    return rows.map((row) => {
-      const summary = summaryMap.get(row.id);
-      if (summary !== undefined) {
-        return toDto(row, undefined, summary);
-      }
-      return toDto(row);
-    });
+    const refunds = this.pageRefunds(rows);
+    return rows.map(row => toDto(row, undefined, refunds.get(row.id)?.summary));
   }
 
   /** Distinct tag names with usage counts, most used first (feeds T7). */

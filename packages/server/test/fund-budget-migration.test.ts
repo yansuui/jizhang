@@ -297,10 +297,12 @@ describe('four-purpose historical migration', () => {
       VALUES ('refund',1,10,'c','a',101,'refund','[]',1,0,1)`).run();
     db.prepare("INSERT INTO refund_links (id,refund_tx_id,original_tx_id,created_at) VALUES ('link','refund','t',1)").run();
     const tables = ['transactions','accounts','manual_goal_openings','manual_goal_entries','refund_links'];
-    // 029 adds one field to each existing account. Every original value must still match.
-    const before = tables.map((table) => table === 'accounts'
-      ? db.prepare('SELECT *, 0 AS disabled FROM accounts ORDER BY rowid').all()
-      : rows(table));
+    // Preserve every original value and check both additive migration defaults.
+    const before = tables.map((table) => {
+      if (table === 'accounts') return db.prepare('SELECT *, 0 AS disabled FROM accounts ORDER BY rowid').all();
+      if (table === 'refund_links') return db.prepare('SELECT *, 1 AS original_count FROM refund_links ORDER BY rowid').all();
+      return rows(table);
+    });
     migrate();
     expect(tables.map(rows)).toEqual(before);
     expect(rows('financial_fund_purposes')).toContainEqual(expect.objectContaining({ transaction_id: 't', purpose: 'joy' }));

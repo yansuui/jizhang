@@ -48,8 +48,10 @@ final class RefundWorkflowAndStyleTests: XCTestCase {
             amountCents: 10_000,
             refundedCents: 3_000,
             refundDetails: [
-                LedgerRefundDetail(id: "r1", amountCents: 2_000, date: 1_700_000_000_000, note: "退款1"),
-                LedgerRefundDetail(id: "r2", amountCents: 1_000, date: 1_700_100_000_000, note: "退款2")
+                LedgerRefundDetail(id: "r1", amountCents: 2_000, date: 1_700_000_000_000, note: "退款1",
+                                   originalCount: 1, attribution: "direct", attributedCents: 2_000),
+                LedgerRefundDetail(id: "r2", amountCents: 1_000, date: 1_700_100_000_000, note: "退款2",
+                                   originalCount: 1, attribution: "direct", attributedCents: 1_000)
             ]
         )
 
@@ -70,7 +72,8 @@ final class RefundWorkflowAndStyleTests: XCTestCase {
             amountCents: 10_000,
             refundedCents: 5_000,
             refundDetails: [
-                LedgerRefundDetail(id: "r1", amountCents: 5_000, date: 1_700_000_000_000, note: "退一半")
+                LedgerRefundDetail(id: "r1", amountCents: 5_000, date: 1_700_000_000_000, note: "退一半",
+                                   originalCount: 1, attribution: "direct", attributedCents: 5_000)
             ]
         )
         let deduped = RefundQuickAmountCalculator.options(for: [halfRefunded])
@@ -85,7 +88,8 @@ final class RefundWorkflowAndStyleTests: XCTestCase {
             amountCents: 6_000,
             refundedCents: 0,
             refundDetails: [
-                LedgerRefundDetail(id: "r1", amountCents: 500, date: 1_700_000_000_000, note: "")
+                LedgerRefundDetail(id: "r1", amountCents: 500, date: 1_700_000_000_000, note: "",
+                                   originalCount: 1, attribution: "direct", attributedCents: 500)
             ]
         )
         let second = makeExpense(id: "tx-b", amountCents: 4_000)
@@ -233,7 +237,9 @@ final class RefundWorkflowAndStyleTests: XCTestCase {
             fundPurpose: nil,
             fundIncomeAllocated: nil,
             refundSummary: refundedCents > 0
-                ? LedgerRefundSummary(totalRefundCents: refundedCents, refundCount: refundDetails?.count ?? 1)
+                ? LedgerRefundSummary(totalRefundCents: refundedCents, refundCount: refundDetails?.count ?? 1,
+                                      hasSharedRefund: false, attributedRefundCents: refundedCents,
+                                      remainingRefundableCents: max(0, amountCents - refundedCents))
                 : nil,
             refundDetails: refundDetails,
             refundLinkedTxIds: nil,

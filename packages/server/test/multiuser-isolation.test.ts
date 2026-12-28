@@ -95,6 +95,48 @@ describe('private account route ownership', () => {
     expect((await request(owner, 'GET', url)).json().total).toBe(0);
   });
 
+  it('keeps shared refunds and their original expense amounts in the issuing ledger', async () => {
+    const path = '/api/v1/transactions';
+    const sourceIds: string[] = [];
+    for (const amountCents of [6000, 4000]) {
+      const source = await request(member, 'POST', path, {
+        type: 0, amountCents, categoryId: 'builtin-expense-food', accountId: 'builtin-default-account', date: NOW - 1000,
+      });
+      expect(source.statusCode).toBe(201);
+      sourceIds.push((source.json() as { id: string }).id);
+    }
+    const body = {
+      type: 1, amountCents: 3000, categoryId: 'builtin-income-refund', accountId: 'builtin-default-account',
+      date: NOW, isRefund: true, refundLinkedTxIds: sourceIds,
+    };
+    expect((await request(owner, 'POST', path, body)).statusCode).toBe(400);
+    const receipt = await request(member, 'POST', path, body);
+    expect(receipt.statusCode).toBe(201);
+    const id = (receipt.json() as { id: string }).id;
+    for (const source of sourceIds) {
+      expect((await request(member, 'GET', `${path}/${source}`)).json()).toMatchObject({
+        refundSummary: { hasSharedRefund: true, remainingRefundableCents: null },
+        refundDetails: [{ id, originalCount: 2, attributedCents: null }],
+      });
+      expect((await request(owner, 'GET', `${path}/${source}`)).statusCode).toBe(404);
+    }
+    expect((await request(owner, 'GET', `/api/v1/financial-planning/refunds/${id}`)).statusCode).toBe(404);
+    expect((await request(member, 'GET', '/api/v1/ledger-entries')).json()).toMatchObject({
+      total: 3, summary: { expenseCents: 10_000, incomeCents: 3000, refundIncomeCents: 3000 },
+    });
+    expect((await request(owner, 'GET', '/api/v1/ledger-entries')).json()).toMatchObject({
+      total: 0, items: [], summary: { expenseCents: 0, incomeCents: 0, refundIncomeCents: 0 },
+    });
+    for (const [session, netConsumptionCents, refundIncomeCents] of [[member, 7000, 3000], [owner, 0, 0]] as const) {
+      const expected = { netConsumptionCents, refundIncomeCents, ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 0 };
+      const report = await request(session, 'GET', '/api/v1/stats/report?kind=month&month=2026-10');
+      const home = await request(session, 'GET', '/api/v1/stats/monthly-trend?months=1&endMonth=2026-10');
+      expect(report.json().summary).toMatchObject(expected);
+      expect(home.json().items).toMatchObject([expected]);
+    }
+    expect((await request(owner, 'GET', path)).json()).toMatchObject({ total: 0 });
+  });
+
   it('isolates account status, usage and balance data by ledger', async () => {
     const created = await request(owner, 'POST', '/api/v1/accounts', { name: '备用卡', type: 1, initialBalanceCents: 100 });
     const { id, updatedAt } = created.json();

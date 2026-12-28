@@ -260,9 +260,9 @@ struct LedgerRefundSourceSummary: View {
         Text("原额 \(LedgerFormat.wrappingMoney(transaction.amountCents))")
             .accessibilityLabel("原额 " + LedgerFormat.money(transaction.amountCents))
         if let refund = transaction.refundSummary, refund.refundCount > 0 {
-            Text("已退 \(LedgerFormat.wrappingMoney(refund.totalRefundCents))")
+            Text(refund.originalText(wrapping: true))
                 .foregroundStyle(refundTint)
-                .accessibilityLabel("已退 " + LedgerFormat.money(refund.totalRefundCents))
+                .accessibilityLabel(refund.originalText())
         }
     }
 }
@@ -417,8 +417,6 @@ struct LedgerRefundInlineSection: View {
                         let displayTitle = tx.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             ? metadata.categoryName(tx.categoryId)
                             : tx.note
-                        let refunded = tx.refundSummary?.totalRefundCents ?? 0
-                        let remaining = max(0, tx.amountCents - refunded)
                         let background = selected ? palette.accentSoft : palette.elevatedRow
                         let tint = palette.readableTint(palette.accent, on: background, minimumContrast: 4.5)
 
@@ -435,9 +433,8 @@ struct LedgerRefundInlineSection: View {
                                         .monospacedDigit()
                                         .foregroundStyle(selected ? tint : .primary)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Text(refunded > 0
-                                         ? "已退 \(LedgerFormat.wrappingMoney(refunded)) · 剩 \(LedgerFormat.wrappingMoney(remaining))"
-                                         : LedgerFormat.date(tx.date))
+                                    Text(tx.refundSummary?.originalText(wrapping: true) ?? LedgerFormat.date(tx.date))
+                                        .accessibilityLabel(tx.refundSummary?.originalText() ?? LedgerFormat.date(tx.date))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .monospacedDigit()

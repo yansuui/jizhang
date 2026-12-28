@@ -224,8 +224,8 @@ import SwiftUI
                 LedgerBillDetailRow(label: "标签", value: value.tags.map { "#" + $0 }.joined(separator: " · "))
             }
             if let refund = value.refundSummary, refund.refundCount > 0 {
-                LedgerBillDetailRow(label: "关联退款",
-                                    value: LedgerFormat.money(refund.totalRefundCents) + " · \(refund.refundCount) 笔")
+                LedgerBillDetailRow(label: "关联退款", value: refund.receiptText)
+                LedgerBillDetailRow(label: "本单退款", value: refund.originalText(wrapping: true))
                 Text("普通收支中，退款单独计入收入，原支出金额保持不变。")
                     .font(.footnote).foregroundStyle(.secondary)
                     .padding(.bottom, 4)
@@ -234,7 +234,7 @@ import SwiftUI
                 linkedGroup(title: "退款明细", items: details.map {
                     LedgerBillLinkedItem(id: $0.id,
                                          label: LedgerFormat.date($0.date, time: true),
-                                         detail: "+" + LedgerFormat.money($0.amountCents))
+                                         detail: $0.receiptText)
                 })
             }
             if let originalIDs = value.refundLinkedTxIds, !originalIDs.isEmpty {
@@ -253,12 +253,15 @@ import SwiftUI
                     openLinked(item.id)
                 } label: {
                     HStack(spacing: 8) {
-                        Text(item.label).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
-                        Spacer(minLength: 8)
-                        if let detail = item.detail {
-                            Text(detail).font(.subheadline.weight(.medium)).monospacedDigit()
-                                .foregroundStyle(preset.palette(for: colorScheme).incomeTint)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.label).font(.subheadline).foregroundStyle(.primary)
+                            if let detail = item.detail {
+                                Text(detail).font(.subheadline.weight(.medium)).monospacedDigit()
+                                    .foregroundStyle(preset.palette(for: colorScheme).incomeTint)
+                            }
                         }
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                     }
                     .frame(minHeight: 44)

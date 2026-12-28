@@ -555,6 +555,83 @@ final class LedgerEditorAuditTests: XCTestCase {
         XCTAssertEqual(store.draft.note, "用户填写")
     }
 
+    private func sharedSource(_ id: String, amount: Int, share: Int?, state: String,
+                              receiptID: String = "shared") throws -> LedgerTransaction {
+        var row = Self.row(id: id)
+        row["amountCents"] = amount
+        var summary: [String: Any] = ["refundCount": 1, "totalRefundCents": 3000, "hasSharedRefund": true,
+                                      "attributedRefundCents": share ?? 0, "remainingRefundableCents": NSNull()]
+        if state == "split", let share { summary["remainingRefundableCents"] = amount - share }
+        row["refundSummary"] = summary
+        var detail: [String: Any] = ["id": receiptID, "amountCents": 3000, "note": "合并退款", "date": 100,
+                                     "originalCount": 2, "attribution": state]
+        detail["attributedCents"] = share
+        row["refundDetails"] = [detail]
+        return try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
+    }
+
+    func testSharedRefundOnlyOffersCombinedRemainderForCompleteGroup() throws {
+        let a = try sharedSource("a", amount: 6000, share: nil, state: "shared")
+        let b = try sharedSource("b", amount: 4000, share: nil, state: "shared")
+        let c = expense(id: "c", amountCents: 2000)
+        for source in [a, b] {
+            XCTAssertEqual(source.refundSummary?.originalText(), "多单共享，待核对")
+            XCTAssertEqual(source.refundDetails?.first?.receiptText, "整笔 ¥30.00 · 待核对")
+            XCTAssertFalse(RefundQuickAmountCalculator.options(for: [source]).contains { ["last", "remaining"].contains($0.id) })
+        }
+        XCTAssertEqual(RefundQuickAmountCalculator.options(for: [a, b]).first { $0.id == "remaining" }?.cents, 7000)
+        XCTAssertFalse(RefundQuickAmountCalculator.options(for: [a, c]).contains { $0.id == "remaining" })
+        XCTAssertTrue(RefundQuickAmountCalculator.options(for: [a, a]).isEmpty)
+        let partial = try sharedSource("a", amount: 6000, share: 1800, state: "review")
+        XCTAssertEqual(partial.refundSummary?.originalText(), "多单共享，待核对 · 本单已确认 ¥18.00")
+        XCTAssertFalse(RefundQuickAmountCalculator.options(for: [partial, b]).contains { $0.id == "remaining" })
+    }
+
+    func testConfirmedSharesDriveOriginalSummaryLastAndRemainingAmounts() throws {
+        let a = try sharedSource("a", amount: 6000, share: 1800, state: "split")
+        let b = try sharedSource("b", amount: 4000, share: 1200, state: "split")
+        XCTAssertEqual(a.refundSummary?.originalText(), "本单已退 ¥18.00 · 剩余 ¥42.00")
+        XCTAssertEqual(b.refundSummary?.originalText(), "本单已退 ¥12.00 · 剩余 ¥28.00")
+        XCTAssertEqual(a.refundDetails?.first?.receiptText, "整笔 ¥30.00 · 本单 ¥18.00")
+        for source in [a, b] {
+            let options = RefundQuickAmountCalculator.options(for: [source])
+            XCTAssertEqual(options.first { $0.id == "last" }?.cents, source.refundSummary?.attributedRefundCents)
+            XCTAssertEqual(options.first { $0.id == "remaining" }?.cents, source.refundSummary?.remainingRefundableCents)
+        }
+        XCTAssertEqual(RefundQuickAmountCalculator.options(for: [a, b]).first { $0.id == "remaining" }?.cents, 7000)
+        let unrelated = expense(id: "unrelated", amountCents: 2000)
+        XCTAssertEqual(RefundQuickAmountCalculator.options(for: [a, unrelated]).first { $0.id == "remaining" }?.cents, 6200)
+        let stale = try sharedSource("b", amount: 4000, share: 1100, state: "split")
+        XCTAssertFalse(RefundQuickAmountCalculator.options(for: [a, stale]).contains { $0.id == "remaining" })
+    }
+
+    func testRefreshedListDropsStaleRefundDetailsEvenWithoutAnExpenseEdit() throws {
+        let cached = try sharedSource("a", amount: 6000, share: 1800, state: "split")
+        var row = Self.row(id: "a")
+        row["amountCents"] = 6000
+        row["refundSummary"] = ["refundCount": 1, "totalRefundCents": 3000, "hasSharedRefund": true,
+                                "attributedRefundCents": 1800, "remainingRefundableCents": 4200] as [String: Any]
+        let same = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
+        XCTAssertEqual(same.refundSource(replacing: cached).refundDetails?.first?.originalAmount, 1800)
+        row["refundSummary"] = ["refundCount": 1, "totalRefundCents": 3000, "hasSharedRefund": true,
+                                "attributedRefundCents": 0, "remainingRefundableCents": NSNull()] as [String: Any]
+        let updated = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
+        let refreshed = updated.refundSource(replacing: cached)
+        XCTAssertNil(refreshed.refundDetails)
+        XCTAssertEqual(refreshed.refundSummary?.originalText(), "多单共享，待核对")
+        XCTAssertFalse(RefundQuickAmountCalculator.options(for: [refreshed]).contains { ["last", "remaining"].contains($0.id) })
+    }
+
+    func testLegacyReceiptIsNotASingleExpenseAttribution() throws {
+        var row = Self.row()
+        row["amountCents"] = 6000
+        row["refundSummary"] = ["totalRefundCents": 3000, "refundCount": 1]
+        row["refundDetails"] = [["id": "legacy", "amountCents": 3000, "date": 100, "note": "合并退款"]]
+        let original = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
+        XCTAssertEqual(original.refundSummary?.originalText(), "本单退款待核对，请升级服务端")
+        XCTAssertFalse(RefundQuickAmountCalculator.options(for: [original]).contains { ["last", "remaining"].contains($0.id) })
+    }
+
     func testRemainingRefundCountsEachLinkedRefundOnlyOnce() throws {
         let originals = try ["a", "b"].map { id -> LedgerTransaction in
             var row = Self.row(id: id)
@@ -626,10 +703,26 @@ final class LedgerEditorAuditTests: XCTestCase {
     }
 
     @MainActor
+    func testSharedRefundSelectionAt375Points() async throws {
+        let shared = try sharedSource("a", amount: 6000, share: nil, state: "shared")
+        let confirmed = try sharedSource("b", amount: 4000, share: 1200, state: "split", receiptID: "confirmed")
+        try await captureJizhangPreview("refund-shared-375-large-dark", appearance: .dark) {
+            ScrollView {
+                LedgerRefundInlineSection(metadata: .empty, selectedIds: [shared.id], resolvedById: [shared.id: shared],
+                    pinnedOriginals: [shared], recentOriginals: [confirmed], loadingSources: false, isPinned: { $0 == shared.id },
+                    onToggleSource: { _ in }, onRemoveSelectedId: { _ in }, onTogglePin: { _ in }, onBrowseAll: {})
+                    .padding(.horizontal, 16)
+            }
+            .environment(\.dynamicTypeSize, .accessibility1)
+        }
+    }
+
+    @MainActor
     func testRefundSummaryWrapsBesideUnlinkAtCompactWidth() async throws {
         var row = Self.row()
         row["amountCents"] = 10_000
-        row["refundSummary"] = ["totalRefundCents": 3_001, "refundCount": 1]
+        row["refundSummary"] = ["totalRefundCents": 3_001, "refundCount": 1, "hasSharedRefund": false,
+                                "attributedRefundCents": 3_001, "remainingRefundableCents": 6_999] as [String: Any]
         let original = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
         let summary = LedgerRefundSourceSummary(transaction: original, refundTint: .primary)
         let host = UIHostingController(rootView: summary.environment(\.dynamicTypeSize, .large))
@@ -639,6 +732,8 @@ final class LedgerEditorAuditTests: XCTestCase {
         XCTAssertGreaterThan(narrow.height, wide.height * 2, "Date, original and refunded amounts need separate lines")
 
         row["amountCents"] = 9_007_199_254_740_991 as Int64
+        row["refundSummary"] = ["totalRefundCents": 3_001, "refundCount": 1, "hasSharedRefund": false,
+                                "attributedRefundCents": 3_001, "remainingRefundableCents": 9_007_199_254_737_990 as Int64] as [String: Any]
         let large = try JSONDecoder().decode(LedgerTransaction.self, from: JSONSerialization.data(withJSONObject: row))
         try await captureJizhangPreview("refund-linked-source-375-accessibility-dark", appearance: .dark) {
             ScrollView {

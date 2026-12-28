@@ -176,7 +176,8 @@ struct AssistantTransactionReceipt: View {
             detailRow(AssistantPreviewFormat.label("tags"), transaction.tags.joined(separator: "、"))
         }
         if let refund = transaction.refundSummary, refund.refundCount > 0 {
-            detailRow("退款", "已关联 \(refund.refundCount) 笔，共 \(LedgerFormat.money(refund.totalRefundCents))")
+            detailRow("关联退款", refund.receiptText)
+            detailRow("本单退款", refund.originalText())
         }
     }
 

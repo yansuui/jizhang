@@ -156,6 +156,74 @@ struct LedgerMetric: View {
     }
 }
 
+/// The home card keeps the income rows folded. The scoped report shows the same rows inline.
+struct LedgerIncomeBreakdownView: View {
+    let amounts: LedgerIncomeBreakdown
+    let hidden: Bool
+    let collapsible: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if collapsible {
+                DisclosureGroup {
+                    details.padding(.top, 8)
+                } label: {
+                    netAmount.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityHint("展开或收起本月收入构成和退款说明")
+            } else {
+                netAmount
+                details
+            }
+        }
+        .foregroundStyle(.primary)
+    }
+
+    private var netAmount: some View {
+        row(collapsible ? "本月净消费" : "净消费", cents: amounts.netConsumptionCents)
+            .font(.headline)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("净消费 = 原始支出 − 当期退款。跨月退款按到账时间计算，退款超过支出时净消费为负。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            row("普通收入", cents: amounts.ordinaryIncomeCents)
+            row("工资", cents: amounts.salaryIncomeCents)
+            row("当期退款", cents: amounts.refundIncomeCents)
+            Divider()
+            row("不含退款的收入", cents: amounts.incomeExcludingRefundsCents).fontWeight(.semibold)
+            Text("总收入减去当期退款，等于普通收入与工资之和。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline)
+    }
+
+    private func row(_ title: String, cents: Int64) -> some View {
+        let amount = Text(HomePrivacyPresentation.money(cents, hidden: hidden, wrapping: true))
+            .monospacedDigit()
+            .accessibilityLabel(hidden ? "金额已隐藏" : LedgerFormat.money(cents))
+            .privacySensitive()
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).fixedSize()
+                Spacer(minLength: 0)
+                amount.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                amount
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Resolve icon ink against the darkest shared row and then use a lighter tile tint,
 /// so both the icon and its own backdrop stay visible after compositing.
 struct LedgerSymbolColors {

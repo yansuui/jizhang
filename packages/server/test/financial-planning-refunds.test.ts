@@ -634,6 +634,133 @@ describe('financial planning refund queue and review', () => {
   });
 });
 
+describe('original expense refund attribution', () => {
+  async function pair() {
+    const { accountId, essentialsCategoryId: categoryId, incomeCategoryId } = await createBaseFixture();
+    const a = await createExpense({ accountId, categoryId, amountCents: 6000 });
+    const b = await createExpense({ accountId, categoryId, amountCents: 4000 });
+    const refund = await createRefund({
+      accountId, categoryId: incomeCategoryId, amountCents: 3000, linkedOriginalIds: [a.id, b.id],
+    });
+    return { a, b, refund, accountId, incomeCategoryId, splits: [
+      { originalTransactionId: a.id, amountCents: 1800 },
+      { originalTransactionId: b.id, amountCents: 1200 },
+    ] };
+  }
+
+  const bill = (id: string) => getJson<TransactionDto>(`${API}/transactions/${id}`);
+  const page = () => getJson<{ items: TransactionDto[]; searchRevision: string }>(
+    `${API}/transactions?type=0&search=${encodeURIComponent('退款测试支出')}`,
+  );
+  const pending = { hasSharedRefund: true, attributedRefundCents: 0, remainingRefundableCents: null };
+
+  it('counts the 30 yuan receipt once, then shows 18/12 and 42/28 on detail and list', async () => {
+    const { a, b, refund, splits, accountId } = await pair();
+    const before = await page();
+    expect(before.items).toHaveLength(2);
+    for (const item of before.items) {
+      const detail = await bill(item.id);
+      expect(detail.refundSummary).toMatchObject({ totalRefundCents: 3000, refundCount: 1, ...pending });
+      expect(item.refundSummary).toEqual(detail.refundSummary);
+      expect(detail.refundDetails).toMatchObject([{
+        id: refund.id, amountCents: 3000, originalCount: 2, attribution: 'shared', attributedCents: null,
+      }]);
+    }
+    const result = await putSplits(refund.id, splits);
+    expect(result.statusCode, result.body).toBe(200);
+    const after = await page();
+    expect(after.searchRevision).not.toBe(before.searchRevision);
+    for (const [id, share, remaining] of [[a.id, 1800, 4200], [b.id, 1200, 2800]] as const) {
+      const detail = await bill(id);
+      expect(detail.refundSummary).toEqual({
+        totalRefundCents: 3000, refundCount: 1, hasSharedRefund: true,
+        attributedRefundCents: share, remainingRefundableCents: remaining,
+      });
+      expect(after.items.find(item => item.id === id)?.refundSummary).toEqual(detail.refundSummary);
+      expect(detail.refundDetails).toMatchObject([{
+        id: refund.id, amountCents: 3000, attributedCents: share, attribution: 'split', originalCount: 2,
+      }]);
+    }
+    const balances = await getJson<{ items: { accountId: string }[] }>(`${API}/accounts/balances`);
+    expect(balances.items.find(item => item.accountId === accountId)).toMatchObject({
+      expenseCents: 10000, incomeCents: 3000, balanceCents: -7000,
+    });
+    await createSalary(accountId, 800_000, SEP_SALARY_DATE);
+    const report = await getJson<{ summary: unknown }>(
+      `${API}/stats/report?kind=month&month=2026-09&accountId=${accountId}`,
+    );
+    expect(report.summary).toMatchObject({
+      incomeCents: 803_000, salaryIncomeCents: 800_000, expenseCents: 10_000, surplusCents: 793_000,
+    });
+    const updated = await getJson<typeof balances>(`${API}/accounts/balances`);
+    expect(updated.items.find(item => item.accountId === accountId)).toMatchObject({ balanceCents: 793_000 });
+    expect(db.prepare('SELECT COUNT(*) FROM financial_fund_income_allocation_revisions WHERE transaction_id=?')
+      .pluck().get(refund.id)).toBe(1);
+  });
+
+  it('keeps partial and invalidated splits pending while retaining a separate direct refund', async () => {
+    const { a, b, refund, splits, accountId, incomeCategoryId } = await pair();
+    const direct = await createRefund({
+      accountId, categoryId: incomeCategoryId, amountCents: 500, linkedOriginalIds: [a.id],
+    });
+    expect((await putSplits(refund.id, splits.slice(0, 1))).statusCode).toBe(200);
+    expect((await bill(a.id)).refundSummary).toMatchObject({
+      totalRefundCents: 3500, attributedRefundCents: 2300, remainingRefundableCents: null,
+    });
+    expect((await bill(b.id)).refundSummary).toMatchObject(pending);
+    expect((await putSplits(refund.id, splits)).statusCode).toBe(200);
+    expect((await bill(a.id)).refundSummary).toMatchObject({
+      refundCount: 2, attributedRefundCents: 2300, remainingRefundableCents: 3700,
+    });
+    expect((await call('PATCH', `${API}/transactions/${b.id}`, { amountCents: 4100 })).statusCode).toBe(200);
+    const edited = await bill(a.id);
+    expect(edited.refundSummary).toMatchObject({ ...pending, attributedRefundCents: 500 });
+    expect(edited.refundDetails).toContainEqual(expect.objectContaining({
+      id: direct.id, attribution: 'direct', attributedCents: 500,
+    }));
+    expect((await call('DELETE', `${API}/transactions/${refund.id}`)).statusCode).toBe(204);
+    expect((await bill(a.id)).refundSummary).toMatchObject({ refundCount: 1, remainingRefundableCents: 5500 });
+    expect((await call('POST', `${API}/trash/${refund.id}/restore`)).statusCode).toBe(200);
+    expect((await bill(a.id)).refundSummary).toMatchObject({ ...pending, attributedRefundCents: 500 });
+    expect((await bill(refund.id)).refundLinkedTxIds).toEqual([]);
+    expect((await putSplits(refund.id, splits)).statusCode).toBe(200);
+    expect((await bill(b.id)).refundSummary).toMatchObject({ attributedRefundCents: 1200, remainingRefundableCents: 2900 });
+  });
+
+  it('invalidates both originals for a mismatched confirmation even outside the current page', async () => {
+    const { a, b, refund, splits } = await pair();
+    expect((await putSplits(refund.id, splits)).statusCode).toBe(200);
+    db.prepare('UPDATE financial_refund_splits SET amount_cents = 1100 WHERE original_tx_id = ?').run(b.id);
+    const scoped = await getJson<{ items: TransactionDto[] }>(`${API}/transactions?categoryId=${a.categoryId}&limit=1`);
+    expect(scoped.items).toHaveLength(1);
+    expect(scoped.items[0]?.refundSummary).toMatchObject(pending);
+    for (const id of [a.id, b.id]) {
+      const detail = await bill(id);
+      expect(detail.refundSummary).toMatchObject(pending);
+      expect(detail.refundDetails?.[0]?.attribution).toBe('review');
+    }
+  });
+
+  it('never turns an unsplit shared refund into a direct refund after deleting its sibling', async () => {
+    const { a, b, refund } = await pair();
+    expect((await call('DELETE', `${API}/transactions/${b.id}`)).statusCode).toBe(204);
+    expect((await bill(a.id)).refundSummary).toMatchObject(pending);
+    expect((await call('POST', `${API}/trash/${b.id}/restore`)).statusCode).toBe(200);
+    expect((await bill(a.id)).refundSummary).toMatchObject(pending);
+    expect((await bill(b.id)).refundSummary).toBeUndefined();
+    expect((await bill(refund.id)).refundLinkedTxIds).toEqual([a.id]);
+    const patch = await call('PATCH', `${API}/transactions/${refund.id}`, { note: '核对中', refundLinkedTxIds: [a.id] });
+    expect(patch.statusCode).toBe(200);
+    expect((await bill(a.id)).refundSummary).toMatchObject(pending);
+    const moved = await call('PATCH', `${API}/transactions/${refund.id}`, { refundLinkedTxIds: [b.id] });
+    expect(moved.statusCode).toBe(200);
+    expect((await bill(a.id)).refundSummary).toBeUndefined();
+    expect((await bill(b.id)).refundSummary).toMatchObject({
+      hasSharedRefund: false, attributedRefundCents: 3000, remainingRefundableCents: 1000,
+    });
+  });
+});
+
 describe('financial planning refund splits', () => {
   it('keeps cash flow, gross envelope spending and confirmed net execution distinct', async () => {
     const plan = await setupPlan(100_000);

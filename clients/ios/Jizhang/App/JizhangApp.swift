@@ -246,6 +246,9 @@ struct MainTabView: View {
     // never depends on a second state read inside the sheet content.
     @State private var recording: NativeRecordingSheet?
     @State private var workspace: NativeWorkspaceSheet?
+    // All routes into transfer details share one pending write, even for legacy
+    // logins without an immutable user identifier and persistent checkpoint.
+    @StateObject private var transfers: LedgerTransferMutation
     @StateObject private var presentation: NativePresentationQueue
     @StateObject private var workspaceCompletions: NativeWorkspaceCompletionRelay
     @State private var activeReviewID: String?
@@ -257,6 +260,7 @@ struct MainTabView: View {
          homePath: Binding<[HomeDestination]> = .constant([]), onLogout: @escaping () -> Void) {
         self.api = api; self.user = user; self._selectedTab = selectedTab; self.onLogout = onLogout
         _homePath = homePath
+        _transfers = StateObject(wrappedValue: LedgerTransferMutation(api: api, userID: user.id))
         _presentation = StateObject(wrappedValue: NativePresentationQueue(ownerIdentity: api.identity))
         _workspaceCompletions = StateObject(wrappedValue: NativeWorkspaceCompletionRelay(ownerIdentity: api.identity))
     }
@@ -358,6 +362,7 @@ struct MainTabView: View {
             queueRecording()
             queueReview()
         }
+        .environmentObject(transfers)
         .task(id: presentation.observationID) { await presentWhenAvailable() }
     }
 
