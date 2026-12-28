@@ -36,18 +36,20 @@ enum LedgerCategoryVisuals {
         case "beauty", "cosmetics": return "sparkles"
         case "investment", "finance", "stock": return "chart.line.uptrend.xyaxis"
         case "utility", "bill", "phone": return "bolt.fill"
-        case "other":
-            if let inferred = symbolFromCategoryName(categoryName) { return inferred }
-            return "square.grid.2x2.fill"
         default:
             break
         }
 
-        if let inferred = symbolFromCategoryName(categoryName) { return inferred }
-        guard let categoryName, !categoryName.isEmpty else {
+        let name = categoryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // The server also uses "other" for custom categories without an explicit icon.
+        if normalized == "other", name.isEmpty || name == "其他" {
+            return "square.grid.2x2.fill"
+        }
+        guard !name.isEmpty else {
             return type == .income ? "arrow.down.left" : "arrow.up.right"
         }
-        return fallbackSymbols[stableIndex(categoryName, count: fallbackSymbols.count)]
+        if let inferred = symbolFromCategoryName(name) { return inferred }
+        return fallbackSymbols[stableIndex(name, count: fallbackSymbols.count)]
     }
 
     static func category(for transaction: LedgerTransaction, metadata: LedgerMetadata) -> LedgerCategory? {
@@ -89,10 +91,8 @@ enum LedgerCategoryVisuals {
         color(hexInt: category.color, fallbackIndex: index, palette: palette, on: surface)
     }
 
-    private static func symbolFromCategoryName(_ name: String?) -> String? {
-        guard let name else { return nil }
-        let value = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !value.isEmpty else { return nil }
+    private static func symbolFromCategoryName(_ name: String) -> String? {
+        let value = name.lowercased()
         if value.contains("餐") || value.contains("饭") || value.contains("吃") || value.contains("火锅")
             || value.contains("外卖") || value.contains("food") || value.contains("meal") {
             return "fork.knife"

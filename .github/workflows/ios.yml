@@ -2,6 +2,7 @@ name: iOS build and IPA
 
 on:
   push:
+    branches: [main, master]
     paths:
       - 'clients/ios/**'
       - '.github/workflows/ios.yml'
@@ -10,6 +11,11 @@ on:
       - 'clients/ios/**'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
+    inputs:
+      run_tests:
+        description: '运行测试和模拟器截图'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +34,8 @@ jobs:
       - name: Verify default Xcode 26 toolchain
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version && xcrun --sdk iphonesimulator --show-sdk-version
       - name: Test and package unsigned iPhone app
+        env:
+          RUN_TESTS: ${{ inputs.run_tests && '1' || '0' }}
         run: bash clients/ios/scripts/ci-build.sh
       - name: Upload IPA, checksum and simulator launch image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

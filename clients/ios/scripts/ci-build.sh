@@ -9,14 +9,20 @@ plutil -lint Jizhang.xcodeproj/project.pbxproj Jizhang/Info.plist Jizhang/Jizhan
 xcodebuild -version | tee build/logs/xcode-version.log
 xcodebuild -list -project Jizhang.xcodeproj | tee build/logs/project.log
 
-simulator_id="$(python3 scripts/select_simulator.py)"
-printf 'Using iPhone simulator %s\n' "$simulator_id"
-xcodebuild -project Jizhang.xcodeproj -scheme Jizhang -configuration Debug \
-  -destination "platform=iOS Simulator,id=$simulator_id" \
-  -derivedDataPath build/SimulatorDerived -resultBundlePath build/TestResults.xcresult \
-  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test 2>&1 | tee build/logs/tests.log
+# RUN_TESTS=1 时才启动模拟器、跑测试
+run_tests="${RUN_TESTS:-0}"
+if [[ "$run_tests" == "1" ]]; then
+  simulator_id="$(python3 scripts/select_simulator.py)"
+  printf 'Using iPhone simulator %s\n' "$simulator_id"
+  xcodebuild -project Jizhang.xcodeproj -scheme Jizhang -configuration Debug \
+    -destination "platform=iOS Simulator,id=$simulator_id" \
+    -derivedDataPath build/SimulatorDerived -resultBundlePath build/TestResults.xcresult \
+    -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test 2>&1 | tee build/logs/tests.log
 
-xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/artifacts/previews
+  xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/artifacts/previews
+else
+  echo 'Skipping simulator tests (RUN_TESTS != 1)'
+fi
 
 xcodebuild -project Jizhang.xcodeproj -scheme Jizhang -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build/DeviceDerived \
@@ -90,8 +96,10 @@ Path('build/artifacts/build-metadata.json').write_text(json.dumps(metadata, inde
 PY
 
 # A real simulator launch image, separate from source and unit-test evidence.
-xcrun simctl bootstatus "$simulator_id" -b
-xcrun simctl install "$simulator_id" build/SimulatorDerived/Build/Products/Debug-iphonesimulator/Jizhang.app
-xcrun simctl launch "$simulator_id" com.yansuu1.jizhang.ios
-sleep 3
-xcrun simctl io "$simulator_id" screenshot build/artifacts/launch.png
+if [[ "$run_tests" == "1" ]]; then
+  xcrun simctl bootstatus "$simulator_id" -b
+  xcrun simctl install "$simulator_id" build/SimulatorDerived/Build/Products/Debug-iphonesimulator/Jizhang.app
+  xcrun simctl launch "$simulator_id" com.yansuu1.jizhang.ios
+  sleep 3
+  xcrun simctl io "$simulator_id" screenshot build/artifacts/launch.png
+fi

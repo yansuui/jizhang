@@ -111,6 +111,18 @@ final class RefundWorkflowAndStyleTests: XCTestCase {
         _ = LedgerCategoryVisuals.color(hexInt: -1, fallbackIndex: 1, palette: palette)
     }
 
+    func testOtherIconPreservesGenericGridAndUsesCustomNameFallback() {
+        let grid = "square.grid.2x2.fill"
+        XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "other", type: .expense), grid)
+        XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "other", type: .expense, categoryName: "其他"), grid)
+        XCTAssertEqual(LedgerCategoryVisuals.symbol(icon: "other", type: .expense, categoryName: "  "), grid)
+
+        let weekend = LedgerCategoryVisuals.symbol(icon: "other", type: .expense, categoryName: "周末")
+        XCTAssertEqual(weekend, "camera.fill")
+        XCTAssertEqual(weekend, LedgerCategoryVisuals.symbol(icon: nil, type: .expense, categoryName: "周末"))
+        XCTAssertEqual(weekend, LedgerCategoryVisuals.symbol(icon: " OTHER ", type: .expense, categoryName: " 周末 "))
+    }
+
     func testKeypadInputHandlesDigitsDecimalsOperatorsAndBackspace() {
         XCTAssertEqual(LedgerKeypadInput.apply(.decimal, to: ""), "0.")
         XCTAssertEqual(LedgerKeypadInput.apply(.digit(5), to: "0"), "5")
