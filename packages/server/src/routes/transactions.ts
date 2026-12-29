@@ -13,7 +13,7 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  * sibling of the guard silently leaves them unprotected).
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { listLedgerEntries } from '../services/ledger-entries.js';
+import { dailyLedgerSummary, listLedgerEntries } from '../services/ledger-entries.js';
 import type { Db } from '../db/index.js';
 import {
   MAX_PAGE_SIZE,
@@ -141,6 +141,11 @@ export async function registerTransactionRoutes(
   app.get('/api/v1/ledger-entries', async (request, reply) => {
     const { options: tenant } = getServices(request);
     return reply.send(listLedgerEntries(tenant.db, (request.query ?? {}) as Record<string, unknown>));
+  });
+
+  app.get('/api/v1/ledger-entries/daily-summary', async (request, reply) => {
+    const { options: tenant } = getServices(request);
+    return reply.send(dailyLedgerSummary(tenant.db, (request.query ?? {}) as Record<string, unknown>));
   });
 
   app.get(

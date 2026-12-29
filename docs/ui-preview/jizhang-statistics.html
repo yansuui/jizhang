@@ -69,18 +69,26 @@ body{background:linear-gradient(118deg,#f6f8f1,#e7ece9 64%,#f2f5f3);padding:27px
 .c{background:radial-gradient(ellipse at 78% 10%,var(--mid),transparent 33%),linear-gradient(168deg,var(--head),var(--canvas) 64%)}
 .c .cal-head{position:relative;margin:0 0 9px;align-items:flex-end;padding:0 6px}
 .c .cal-head .date{display:flex;align-items:center;text-align:left;gap:10px}
-.c .cal-head .date>b{font-size:62px;font-weight:750;letter-spacing:-.085em;line-height:1.22}.c .date strong{font-size:18px}.c .cal-head .date small{display:block;color:var(--ink);opacity:.68;font-size:12px}
-.c .cal-head button:last-child{text-align:right;padding-bottom:4px}.c .cal-head button:last-child b{display:block;font-size:19px;letter-spacing:-.04em}
+.c .cal-head .date>b{font-size:62px;font-weight:750;letter-spacing:-.085em;line-height:1.48}.c .date strong{font-size:18px}.c .cal-head .date small{display:block;color:var(--ink);opacity:.68;font-size:12px}
 .c .cal-head .brief{color:var(--ink);opacity:.7;font-size:12px}
 .c .calendar{padding:15px 11px 14px;box-shadow:0 4px 18px #1d3d5a0b}
 .c .week,.c .days{gap:4px}.c .week{margin-bottom:5px}.c .week span{font-weight:630}
-.c .days{height:259px}.c .day{display:flex;align-items:center;flex-direction:column;justify-content:center;gap:2px;border-radius:12px;font:inherit;font-weight:650;font-size:14px;line-height:1.22}
-.c .day small{font-size:10px;letter-spacing:-.04em;font-weight:560;opacity:.88}
+.c .days{height:321px}.c .day{display:flex;align-items:center;flex-direction:column;justify-content:center;gap:2px;border-radius:12px;font:inherit;font-weight:650;font-size:14px;line-height:1.22}
+.c .day{background:var(--faint);min-width:0}
+.c .day small{font-size:10px;letter-spacing:-.04em;font-weight:650;line-height:15px;width:100%;height:15px;border-radius:5px;background:color-mix(in srgb,currentColor var(--heat),var(--card))}
+.c .day small:empty{background:none}
+.c .incoming{color:var(--plus)}.c .outgoing{color:var(--neg)}
+.c .day .incoming{color:color-mix(in srgb,var(--plus) 68%,var(--ink))}
+.c .day .outgoing{color:color-mix(in srgb,var(--neg) 68%,var(--ink))}
+.c .values{display:flex;gap:11px;align-items:center}.c .values button{text-align:right;padding-bottom:9px}
+.c .values b{font-size:15px;display:block;letter-spacing:-.04em}
+.c .dayTotals{display:flex;justify-content:space-between;font-size:14px;padding:6px 0 9px}
+.c .more{font-size:12px;color:var(--muted);margin-top:6px}
 .c .day.selected{outline-offset:1px;outline-width:2px}.c .day.selected:before{display:none}
-.c .legend{margin:14px 3px 0}.c .legend button{margin-right:auto;gap:4px;display:flex;align-items:center}
+.c .legend{margin:14px 3px 0}.c .legend button{gap:3px;display:flex;flex:1;flex-direction:column;align-items:center;font-size:12px}
 .c .dayInfo{margin-top:13px;flex:1;display:flex;flex-direction:column}.c .dayCard{display:flex;flex-direction:column;flex:1;padding:15px 16px 11px}
 .dailyHeader{text-align:left;padding-bottom:9px;margin-bottom:3px;border-bottom:1px solid var(--border)}
-.dailyHeader b{font-size:16px}.dailyHeader .brief{font-size:12px}.dailyHeader>.flex{font-size:18px;font-weight:690;color:var(--neg);gap:3px}
+.dailyHeader b{font-size:16px}.dailyHeader .brief{font-size:12px}
 .tx{flex:1;text-align:left;min-height:39px;gap:10px;display:flex;align-items:center}.tx .symbol{height:32px;width:32px;background:color-mix(in srgb,var(--col) 17%,var(--card));border-radius:11px;color:var(--acc)}
 .tx .name{font-size:13px;font-weight:580}.tx b{margin-left:auto;font-size:15px}.tx .brief{font-size:11px}
 .tx .timestamp{color:var(--muted);font-size:12px;font-weight:460;margin-left:3px}.c .empty{flex:1;color:var(--muted);font-size:13px}
@@ -92,7 +100,7 @@ footer{margin-top:23px}.jump{display:none}
 }
 @container (max-width:278px){
 .a .tiles:first-child .tile b{font-size:19px}.a .tiles:nth-child(2) .tile b{font-size:13px}.a .tiles:first-child .tile:first-child b{font-size:23px}.a .totals b{font-size:17px}.a .totals button{padding:12px}
-.c .calendar{padding:13px 6px}.c .day small{font-size:9px}.c .day{border-radius:9px}.c .cal-head .date>b{font-size:51px}.c .cal-head button:last-child b{font-size:16px}.c .dayCard{padding:13px 11px}.c .tx .timestamp{font-size:10px}
+.c .calendar{padding:13px 6px}.c .day small{font-size:9px}.c .day{border-radius:9px}.c .cal-head .date>b{font-size:44px}.c .values b{font-size:13px}.c .dayCard{padding:13px 11px}.c .tx .timestamp{font-size:10px}
 .b .branch b{font-size:18px}.outlets .dest b{font-size:11px}.screen .bigNum{font-size:34px}.top .pill{padding:0 7px}.top h2{font-size:18px!important}
 }
 @media(max-width:1180px){main,header,footer{max-width:824px}main{grid-template-columns:1fr 1fr;gap:26px}article:last-child{width:calc(50% - 13px)}}
@@ -123,7 +131,7 @@ main article:last-child{width:100%;display:block;margin:0}
 .a .tree{flex:auto;height:369px}.b .rivers{flex:auto;height:340px}.c .dayInfo{min-height:196px}
 .screen .shade{align-items:flex-end}.screen .sheet{position:sticky;bottom:0;max-height:min(76vh,580px)}
 footer{color:#5e695e;padding:0 6px;font-size:12px}
-@media(max-width:450px){body{padding:11px 5px}main{margin:12px auto}.screen{padding:0 12px 15px;min-height:710px;border-radius:24px}.theme button{width:17px;height:17px}.a .tree{height:340px}.b .rivers{height:310px}.selector button{font-size:13px}.screen .top{height:58px}.c .days{height:235px}}
+@media(max-width:450px){body{padding:11px 5px}main{margin:12px auto}.screen{padding:0 12px 15px;min-height:710px;border-radius:24px}.theme button{width:17px;height:17px}.a .tree{height:340px}.b .rivers{height:310px}.selector button{font-size:13px}.screen .top{height:58px}.c .days{height:296px}}
 @media(max-width:348px){.selector button{gap:3px}.selector button svg{width:13px}.screen{padding-left:9px;padding-right:9px}}
 </style></head>
 <body><header><div class="flex mast"><div class="mark align"><svg width="30" height="30" viewBox="0 0 32 32" fill="currentColor"><rect x="3" y="5" width="14" height="14" rx="4"/><rect x="19" y="5" width="10" height="14" rx="4" opacity=".65"/><rect x="3" y="21" width="26" height="7" rx="3.5"/></svg></div><h1>Jizhang<span>收支统计</span></h1></div><div class="prefs"><span id="themeName"></span><div class="theme"></div></div></header>
@@ -165,18 +173,25 @@ const expenses=[
 ];
 const rows=expenses.flatMap((a,i)=>a.map(r=>({day:r[0],v:r[1],name:r[2]||cats[i],cat:i})));
 const daily=Array.from({length:30},(_,j)=>rows.filter(r=>r.day===j+1).reduce((s,r)=>s+r.v,0));
-const names=['分类','流向','日历'],heads=['分类矩形树图','收支桑基图','支出热力日历'],hints=['钱花在哪些地方？','收入留下了多少？','哪几天花得多？'];
+const names=['分类','流向','日历'];
+const receipts=[
+ {day:3,name:'兼职',v:1500,time:'18:30'},
+ {day:8,name:'工资',v:11200,time:'10:00'},
+ {day:12,name:'退款',v:150,time:'19:30'}
+];
+const incomes=daily.map((_,i)=>receipts.find(r=>r.day===i+1)?.v||0);
+const peakIncome=Math.max(...incomes),peakExpense=Math.max(...daily);
+function dayRows(day){
+ const income=receipts.filter(r=>r.day===day).map(r=>({...r,income:true}));
+ const expense=rows.filter(r=>r.day===day).map(r=>({...r,time:['08:00','12:25','15:40','18:15','20:00'][r.cat]}));
+ return [...income,...expense].sort((a,b)=>b.time.localeCompare(a.time))
+}
 
 function color(state){
  const theme=state.theme;
  const a=themes[theme][1].split(' ').map(c=>'#'+c),offset=state.dark?3:0;
  const style=['head','mid','acc'].map((n,i)=>'--'+n+':'+a[i+offset]).join(';')+';'+a.slice(6).map((s,i)=>'--c'+i+':'+s).join(';');
  return style
-}
-function calendarInk(theme,level,dark){
- const base=dark?[26,28,27]:[255,255,255],pct=[0,.18,.36,.57,.78,1][level],rgb=themes[theme][1].split(' ')[6].match(/../g).map((h,i)=>(parseInt(h,16)*pct+(1-pct)*base[i])/255);
- const lum=rgb.map(v=>v<.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((n,x,j)=>n+x*[.2126,.7152,.0722][j],0);
- return level===0?'var(--muted)':lum<.18?'#fff':'#030603';
 }
 const surplus=[2030,3410,2120,4210,3890,4620];
 function showSheet(el,s,key) {
@@ -185,13 +200,19 @@ function showSheet(el,s,key) {
  const line=(a,b,action=null)=>{const tag=action?'button':'div';return '<'+tag+' class="itemrow row" '+(action?'data-pop="'+action+'"':'')+'><span class="flex">'+a+'</span><b>'+b+'</b></'+tag+'>'};
  const dot=i=>'<span class="key" style="background:var(--c'+i+')"></span>';
  const list=arr=>arr.map(r=>line(dot(r.cat)+r.day+' 日 · '+r.name,money(r.v))).join('');
- if(key==='income'){title='本月收入';sum='¥12,850.00';desc='工资单独计入总收入，退款不抵扣原支出。';info=line('工资','¥11,200')+line('兼职','¥1,500')+line('退款','¥150')}
+ if(key==='income'){title='本月收入';sum='¥12,850.00';desc='工资单独计入总收入，退款不抵扣原支出。';info=receipts.map(r=>line(r.name,money(r.v))).join('')}
  if(key==='all'){title='全部支出分类';sum='¥8,230.00';desc='共 '+rows.length+' 笔支出，点击分类查看账单。';info=cats.map((n,i)=>line(dot(i)+n+'　'+percent(amounts[i]),money(amounts[i]),'cat'+i)).join('')}
  if(key==='months'){title='近 6 个月结余';desc='2026 年 4 月至 9 月 · 全部账户';info=surplus.map((n,i)=>line((i+4)+' 月',money(n))).reverse().join('')}
  if(key==='month'){title='统计范围';desc='这份交互提案使用固定月份的示例数据。';info=line('日期','2026 年 9 月')+line('账户','全部账户')+line('近 6 个月结余','查看','months')}
  if(key==='surplus'){title='本月结余';sum='¥4,620.00';desc='收入减去支出后，结余占收入的 36.0%。';info=line('收入','¥12,850','income')+line('支出','¥8,230','all')+line('上月结余','¥3,890')+line('较上月增加','¥730 · 18.8%')}
  if(key.startsWith('cat')){let i=Number(key.slice(3));title=cats[i]+'支出';sum=money(amounts[i]);const a=rows.filter(r=>r.cat===i);desc='9 月共 '+a.length+' 笔，占本月支出的 '+percent(amounts[i])+'。';info=list(a)}
- if(key==='day'||key==='peak'){let d=key==='peak'?5:s.day;title='9 月 '+d+' 日'+(key==='peak'?' · 本月单日最高':'');sum=money(daily[d-1]);desc=daily[d-1]?'占本月支出的 '+percent(daily[d-1])+'。':'当天没有支出。';info=list(rows.filter(r=>r.day===d))}
+ if(key==='day'||key==='peak'||key==='peakIncome'){
+   const d=key==='peak'?daily.indexOf(peakExpense)+1:key==='peakIncome'?incomes.indexOf(peakIncome)+1:s.day;
+   const items=dayRows(d);
+   title='9 月 '+d+' 日 · '+items.length+' 笔';
+   desc=items.length?'收入 '+money(incomes[d-1])+'　支出 '+money(daily[d-1]):'当天没有收支。';
+   info=items.map(r=>line(r.time+'　'+r.name,'<span class="'+(r.income?'incoming':'outgoing')+'">'+(r.income?'+':'−')+money(r.v)+'</span>')).join('')
+ }
  box.innerHTML=`<div role="dialog" aria-label="${title}" class="sheet"><div class="row"><h3>${title}</h3><button class="close align" aria-label="关闭">${icon('close',17)}</button></div>${sum?'<div class="money">'+sum+'</div>':''}<p>${desc}</p>${info}</div>`;
  qs('.shade',el)?.remove();el.append(box);qs('.close',box).focus({preventScroll:true});
 }
@@ -242,26 +263,28 @@ function mapView(s){
  <div class="totals"><button data-pop="income"><span class="brief">本月收入</span><b>¥12,850</b></button><button data-pop="surplus"><span class="brief">本月结余</span><b>¥4,620</b></button></div>`
 }
 function billList(s){
- const day=s.day,r=rows.filter(r=>r.day===day),name=['周一','周二','周三','周四','周五','周六','周日'][day%7];
- const tx=r.map(item=>{
- const n=item.cat;
- const t=['08:00','12:25','15:40','18:15','20:00'][n];
- return `<button class="tx" data-pop="day"><span class="symbol align" style="--col:var(--c${n})">${icon(symbols[n],18)}</span>
- <span class="name">${item.name}</span><span class="timestamp">${t}</span><b>−${money(item.v)}</b></button>`
+ const day=s.day,r=dayRows(day),name=['周一','周二','周三','周四','周五','周六','周日'][day%7];
+ const tx=r.slice(0,3).map(item=>{
+ const n=item.cat,tint=item.income?'var(--plus)':'var(--c'+n+')';
+ return `<button class="tx" data-pop="day"><span class="symbol align" style="--col:${tint}">${icon(item.income?'inc':symbols[n],18)}</span>
+ <span class="name">${item.name}</span><span class="timestamp">${item.time}</span><b class="${item.income?'incoming':'outgoing'}">${item.income?'+':'−'}${money(item.v)}</b></button>`
  }).join('');
  return `<div class="card dayCard"><button data-pop="day" class="row dailyHeader">
- <span><b>9 月 ${day} 日</b><span class="brief">　${name}</span></span><span class="flex">${money(daily[day-1])} ${icon('next',13)}</span></button>
- ${tx||'<div class="empty align">这一天没有支出</div>'}</div>`
+ <span><b>9 月 ${day} 日</b><span class="brief">　${name} · ${r.length} 笔</span></span>${icon('next',14)}</button>
+ <div class="dayTotals"><b class="incoming">收入 ${money(incomes[day-1])}</b><b class="outgoing">支出 ${money(daily[day-1])}</b></div>
+ ${tx||'<div class="empty align">这一天没有收支</div>'}
+ ${r.length>3?'<button class="more" data-pop="day">仅列最近三笔，点日期查看全部。</button>':''}</div>`
 }
 function diaryView(s){
- const color=l=>l===0?'var(--faint)':'color-mix(in srgb,var(--c0) '+[0,13,26,46,69,95][l]+'%,var(--card))';
- const day=(n,i)=>{let l=n===0?0:n<60?1:n<120?2:n<240?3:n<500?4:5;
- return `<button class="day ${s.day===i+1?'selected':''}" aria-pressed="${s.day===i+1}" style="background:${color(l)};color:${calendarInk(s.theme,l,s.dark)}" data-day="${i+1}" aria-label="9月${i+1}日 支出${n}元">${i+1}<small>${n||'–'}</small></button>`};
+ const badge=(v,peak,income)=>`<small class="${income?'incoming':'outgoing'}" style="--heat:${8+22*Math.sqrt(v/peak)}%">${v?(income?'+':'−')+v:''}</small>`;
+ const day=(n,i)=>`<button class="day ${s.day===i+1?'selected':''}" aria-pressed="${s.day===i+1}" data-day="${i+1}" aria-label="9月${i+1}日 收入${incomes[i]}元 支出${n}元">${i+1}${badge(incomes[i],peakIncome,true)}${badge(n,peakExpense,false)}</button>`;
  return `<div class="row cal-head"><button class="date" data-pop="month"><b>09</b><span><strong>月</strong><small>2026</small></span></button>
- <button data-pop="all"><span class="brief">月支出</span><b>¥8,230.00</b></button></div>
+ <div class="values"><button data-pop="income"><span class="brief">月收入</span><b>¥12,850</b></button>
+ <button data-pop="all"><span class="brief">月支出</span><b>¥8,230</b></button></div></div>
  <div class="card calendar"><div class="week">${[...'一二三四五六日'].map(i=>'<span>'+i+'</span>').join('')}</div>
  <div class="days"><i></i>${daily.map(day).join('')}</div>
- <div class="flex legend"><button data-pop="peak">单日最高 ¥2,922 ${icon('next',11)}</button>少 ${[0,1,2,3,4,5].map(l=>'<i style="background:'+color(l)+'"></i>').join('')} 多</div></div>
+ <div class="flex legend"><button data-pop="peakIncome"><b class="incoming">+ 收入最高</b>${money(peakIncome)}</button>
+ <button data-pop="peak"><b class="outgoing">− 支出最高</b>${money(peakExpense)}</button></div></div>
  <div class="dayInfo" aria-live="polite">${billList(s)}</div>`
 }
 const state={mode:0,dark:false,day:12,theme:0};

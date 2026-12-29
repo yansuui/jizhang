@@ -1,6 +1,6 @@
 import Foundation
 
-/// One authoritative per-day bucket returned by `GET /api/v1/transactions/daily-summary`.
+/// One authoritative per-day bucket from the transactions or ledger-entries daily summary.
 ///
 /// Amounts arrive as integer cents exactly as the server computed them. The client never
 /// adds rows together: a missing, duplicated or inconsistent payload becomes an error so

@@ -44,6 +44,9 @@ final class LedgerEntriesTests: XCTestCase {
         XCTAssertNil(page.items[2].direction)
         query.filter = .income
         XCTAssertEqual(page.items.filter { $0.matches(query) }.map(\.kind), [.salary, .refund])
+        query.filter = .cashflow
+        XCTAssertEqual(page.items.filter { $0.matches(query) }.map(\.kind), [.salary, .refund, .expense, .expense])
+        XCTAssertThrowsError(try page.validate(query: query, offset: 0, limit: 50))
         query.filter = .all
         query.scope.accountId = "bank"
         XCTAssertEqual(page.items.filter { $0.matches(query) }.map(\.kind), [.transfer])

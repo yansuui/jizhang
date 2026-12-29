@@ -5,10 +5,11 @@ import Combine
 /// transaction search have no equivalent on independent salaries and transfers.
 struct LedgerEntriesQuery: Hashable {
     enum Filter: String, CaseIterable {
-        case all, income, expense, salary, ordinary, refund, transfer
+        case all, cashflow, income, expense, salary, ordinary, refund, transfer
         var title: String {
             switch self {
             case .all: return "全部流水"
+            case .cashflow: return "全部收支"
             case .income: return "全部收入"
             case .expense: return "支出"
             case .salary: return "工资"
@@ -19,10 +20,11 @@ struct LedgerEntriesQuery: Hashable {
         }
     }
 
-    var filter: Filter = .all
+    var filter: Filter
     var scope: LedgerBillQuery
 
-    init(bills: LedgerBillQuery) {
+    init(bills: LedgerBillQuery, filter: Filter = .all) {
+        self.filter = filter
         scope = LedgerBillQuery(accountId: bills.accountId, from: bills.from, to: bills.to)
     }
 
@@ -93,7 +95,7 @@ struct LedgerEntry: Decodable, Identifiable {
         let scope = query.scope
         if let from = scope.from, date < from { return false }
         if let to = scope.to, date >= to { return false }
-        guard query.filter == .all || query.filter == kind ||
+        guard query.filter == .all || query.filter == kind || (query.filter == .cashflow && direction != nil) ||
             (query.filter == .income && direction == .income) else { return false }
         guard let account = scope.accountId else { return true }
         switch destination {
@@ -131,6 +133,7 @@ struct LedgerEntriesPage: Decodable {
               Set(items.map(\.id)).count == items.count, items.allSatisfy({ $0.matches(query) }),
               zip(items, items.dropFirst()).allSatisfy({ $0.0.precedes($0.1) }),
               summary.incomeCents >= 0, summary.expenseCents >= 0, summary.transferCents >= 0,
+              query.filter != .cashflow || summary.transferCents == 0,
               summary.salaryIncomeCents >= 0, summary.refundIncomeCents >= 0,
               summary.salaryIncomeCents <= summary.incomeCents - summary.refundIncomeCents,
               summary.surplusCents == summary.incomeCents - summary.expenseCents

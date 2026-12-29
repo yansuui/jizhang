@@ -127,6 +127,11 @@ describe('private account route ownership', () => {
     expect((await request(owner, 'GET', '/api/v1/ledger-entries')).json()).toMatchObject({
       total: 0, items: [], summary: { expenseCents: 0, incomeCents: 0, refundIncomeCents: 0 },
     });
+    const calendar = '/api/v1/ledger-entries/daily-summary?timeZone=Asia/Shanghai&from=' + (NOW - 1000) + '&to=' + (NOW + 1);
+    expect((await request(member, 'GET', calendar)).json().items).toMatchObject([
+      { expenseCents: 10_000, incomeCents: 3000, count: 3 },
+    ]);
+    expect((await request(owner, 'GET', calendar)).json().items).toEqual([]);
     for (const [session, netConsumptionCents, refundIncomeCents] of [[member, 7000, 3000], [owner, 0, 0]] as const) {
       const expected = { netConsumptionCents, refundIncomeCents, ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 0 };
       const report = await request(session, 'GET', '/api/v1/stats/report?kind=month&month=2026-10');

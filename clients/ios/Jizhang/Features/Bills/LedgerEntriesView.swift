@@ -12,8 +12,12 @@ import SwiftUI
     @State private var selectedBill: LedgerBillSelection?
 
     init(api: APIClient, bills: LedgerBillQuery) {
+        self.init(api: api, query: LedgerEntriesQuery(bills: bills))
+    }
+
+    init(api: APIClient, query: LedgerEntriesQuery) {
         self.api = api
-        _query = State(initialValue: LedgerEntriesQuery(bills: bills))
+        _query = State(initialValue: query)
     }
 
     private var palette: AppThemePalette { preset.palette(for: scheme) }

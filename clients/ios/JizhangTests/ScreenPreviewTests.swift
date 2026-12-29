@@ -320,11 +320,12 @@ final class ScreenPreviewTests: XCTestCase {
         defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
         let scenarios: [(LedgerStatisticsMode, String, Bool)] = [
             (.categories, "statistics-compact", false), (.categories, "statistics-large-dark", true),
-            (.flow, "statistics-flow", false), (.calendar, "statistics-calendar", false)
+            (.flow, "statistics-flow", false), (.calendar, "statistics-calendar", false),
+            (.calendar, "statistics-calendar-large-dark", true)
         ]
         for (mode, name, large) in scenarios {
             let ready = expectation(description: "Statistics report and account filter loaded")
-            ready.expectedFulfillmentCount = mode == .calendar ? 5 : 3
+            ready.expectedFulfillmentCount = mode == .calendar ? (large ? 4 : 5) : 3
             CoreMockURLProtocol.setHandler { request in
                 let url = try XCTUnwrap(request.url)
                 let json: String
@@ -341,21 +342,17 @@ final class ScreenPreviewTests: XCTestCase {
                 case "/api/v1/stats/report":
                     XCTAssertEqual(url.query, "kind=month")
                     json = LedgerStatisticsFixture.json
-                case "/api/v1/transactions/daily-summary":
+                case "/api/v1/ledger-entries/daily-summary":
                     XCTAssertEqual(mode, .calendar)
-                    XCTAssertTrue(url.query?.contains("type=0") == true)
+                    XCTAssertFalse(url.query?.contains("type=") == true)
                     XCTAssertTrue(url.query?.contains("from=1788192000000") == true)
-                    json = #"{"items":[{"day":"2026-09-01","expenseCents":12500,"incomeCents":0,"count":1},{"day":"2026-09-02","expenseCents":3000,"incomeCents":0,"count":1}]}"#
-                case "/api/v1/transactions":
+                    XCTAssertTrue(url.query?.contains("to=1790784000000") == true)
+                    json = LedgerStatisticsFixture.calendar
+                case "/api/v1/ledger-entries":
                     XCTAssertEqual(mode, .calendar)
-                    XCTAssertTrue(url.query?.contains("from=1788278400000") == true)
-                    XCTAssertTrue(url.query?.contains("to=1788364800000") == true)
-                    XCTAssertTrue(url.query?.contains("type=0") == true)
-                    json = """
-                    {"items":[{"id":"ride","type":0,"amountCents":3000,"categoryId":"transport",
-                    "accountId":"cash","date":1788307200000,"note":"通勤","tags":[],"isRefund":false,
-                    "updatedAt":1788307200000}],"total":1,"limit":3,"offset":0}
-                    """
+                    XCTAssertFalse(large)
+                    XCTAssertEqual(url.query, "kind=cashflow&limit=3&offset=0&from=1788364800000&to=1788451200000")
+                    json = LedgerStatisticsFixture.dayPreview
                 default:
                     XCTFail("Unexpected statistics request")
                     throw URLError(.badURL)

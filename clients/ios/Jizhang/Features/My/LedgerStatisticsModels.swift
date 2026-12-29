@@ -334,14 +334,15 @@ struct StatisticsMonth {
         days = cells
     }
 
-    var query: LedgerBillQuery {
-        LedgerBillQuery(type: LedgerBillKind.expense.rawValue, accountId: accountID, from: from, to: to)
+    var path: String {
+        var values = [("from", String(from)), ("to", String(to)), ("timeZone", LedgerBillDates.summaryTimeZone)]
+        if let accountID { values.append(("accountId", accountID)) }
+        return LedgerURL.path("/ledger-entries/daily-summary", values)
     }
 
-    var path: String { LedgerDaySummaryRequest.path(for: query, scope: (from, to)) }
-
-    func query(for day: Day) -> LedgerBillQuery {
-        LedgerBillQuery(type: LedgerBillKind.expense.rawValue, accountId: accountID, from: day.from, to: day.to)
+    func query(for day: Day) -> LedgerEntriesQuery {
+        let scope = LedgerBillQuery(accountId: accountID, from: day.from, to: day.to)
+        return LedgerEntriesQuery(bills: scope, filter: .cashflow)
     }
 
     func summaries(_ page: LedgerDaySummaryPage) throws -> [String: LedgerDaySummary] {
@@ -349,9 +350,19 @@ struct StatisticsMonth {
         let start = LedgerBillDates.calendar.startOfDay(for: Date(timeIntervalSince1970: Double(from) / 1_000))
         let result = try page.validate(searching: false, expectedSearchRevision: nil,
                                        scope: (LedgerBillDates.milliseconds(start), to))
-        guard result.values.allSatisfy({ $0.incomeCents == 0 && $0.count > 0 }) else {
+        guard result.values.allSatisfy({ $0.count > 0 && ($0.incomeCents > 0 || $0.expenseCents > 0) }) else {
             throw LedgerDataError.invalidResponse
         }
         return result
+    }
+}
+
+extension LedgerDaySummary {
+    /// Compare the full server totals, even when the preview only contains the latest rows.
+    func preview(_ page: LedgerEntriesPage, for query: LedgerEntriesQuery) throws -> [LedgerEntry] {
+        try page.validate(query: query, offset: 0, limit: 3)
+        guard page.total == count, page.summary.incomeCents == incomeCents,
+              page.summary.expenseCents == expenseCents else { throw LedgerDataError.changedPage }
+        return page.items
     }
 }

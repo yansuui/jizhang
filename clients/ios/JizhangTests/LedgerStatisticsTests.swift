@@ -29,6 +29,23 @@ enum LedgerStatisticsFixture {
     }
     """
 
+    static let calendar = """
+    {"items":[
+      {"day":"2026-09-03","expenseCents":3000,"incomeCents":983000,"count":3},
+      {"day":"2026-09-02","expenseCents":0,"incomeCents":12000,"count":1},
+      {"day":"2026-09-01","expenseCents":12500,"incomeCents":0,"count":1}
+    ]}
+    """
+
+    static let dayPreview = """
+    {"items":[
+      {"source":"salary","id":"pay","kind":"salary","accountId":"cash","date":1788393600000,"amountCents":980000,"note":""},
+      {"source":"transaction","id":"return","kind":"refund","categoryId":"refund","accountId":"cash","date":1788390000000,"amountCents":3000,"note":""},
+      {"source":"transaction","id":"ride","kind":"expense","categoryId":"transport","accountId":"cash","date":1788386400000,"amountCents":3000,"note":"通勤"}
+    ],"total":3,"limit":3,"offset":0,"revision":"fixture",
+    "summary":{"incomeCents":983000,"expenseCents":3000,"salaryIncomeCents":980000,"refundIncomeCents":3000,"surplusCents":980000,"transferCents":0}}
+    """
+
     static let refundMonth = """
     {"items":[{"month":"2026-10","monthStart":1790784000000,"incomeCents":3000,"netExpenseCents":0,
       "salaryIncomeCents":0,"refundIncomeCents":3000,"surplusCents":3000,
@@ -194,12 +211,13 @@ extension LedgerStatisticsTests {
         XCTAssertNil(month.previous)
         XCTAssertNil(month.next)
         XCTAssertTrue(month.path.contains("accountId=card"))
-        XCTAssertTrue(month.path.contains("type=0"))
+        XCTAssertTrue(month.path.hasPrefix("/ledger-entries/daily-summary?"))
+        XCTAssertFalse(month.path.contains("type="))
         XCTAssertTrue(month.path.contains("timeZone=Asia/Shanghai") || month.path.contains("timeZone=Asia%2FShanghai"))
         let day = month.days[1]
         XCTAssertEqual(day.id, "2026-09-02")
-        XCTAssertEqual(month.query(for: day), LedgerBillQuery(type: 0, accountId: "card",
-                                                             from: 1_788_278_400_000, to: 1_788_364_800_000))
+        XCTAssertEqual(month.query(for: day).path(limit: 3),
+                       "/ledger-entries?kind=cashflow&limit=3&offset=0&accountId=card&from=1788278400000&to=1788364800000")
         XCTAssertEqual(filter.path, "/stats/report?kind=month&month=2026-09&accountId=card")
     }
 
@@ -209,6 +227,30 @@ extension LedgerStatisticsTests {
         XCTAssertEqual(StatisticsSlice.compactAmount(100_000), "¥1,000")
         XCTAssertEqual(StatisticsSlice.compactAmount(100_010), "¥1,000.10")
         XCTAssertEqual(StatisticsSlice.compactAmount(9_007_199_254_740_991), "¥90,071,992,547,409.91")
+    }
+
+    func testCalendarAndDrilldownAgreeOnIncomeExpensesAndAccount() throws {
+        let window = try LedgerStatisticsFixture.report().window
+        let month = StatisticsMonth(window: window, accountID: "cash", cursor: nil)
+        let page = try JSONDecoder().decode(LedgerDaySummaryPage.self, from: Data(LedgerStatisticsFixture.calendar.utf8))
+        let days = try month.summaries(page)
+        XCTAssertEqual(days["2026-09-01"]?.expenseCents, 12_500)
+        XCTAssertEqual(days["2026-09-02"]?.incomeCents, 12_000)
+        let day = month.days[2]
+        let query = month.query(for: day)
+        let summary = try XCTUnwrap(days[day.id])
+        func preview(_ json: String) throws -> [LedgerEntry] {
+            let page = try JSONDecoder().decode(LedgerEntriesPage.self, from: Data(json.utf8))
+            return try summary.preview(page, for: query)
+        }
+        let json = LedgerStatisticsFixture.dayPreview
+        XCTAssertEqual(try preview(json).map(\.kind), [.salary, .refund, .expense])
+        XCTAssertThrowsError(try preview(json.replacingOccurrences(of: "cash", with: "bank")))
+        XCTAssertThrowsError(try preview(json.replacingOccurrences(of: "1788393600000", with: String(day.to))))
+        XCTAssertThrowsError(try preview(json.replacingOccurrences(of: #""total":3"#, with: #""total":4"#)))
+        let changed = json.replacingOccurrences(of: "983000", with: "983001")
+            .replacingOccurrences(of: #""surplusCents":980000"#, with: #""surplusCents":980001"#)
+        XCTAssertThrowsError(try preview(changed))
     }
 
     func testTreemapUsesActualSharesAndGroupsOnlyTail() throws {
@@ -303,6 +345,11 @@ extension LedgerStatisticsTests {
         XCTAssertThrowsError(try last.summaries(page))
         XCTAssertThrowsError(try first.summaries(.init(items: [item, item], searchVersion: nil, searchRevision: nil)))
         let income = LedgerDaySummaryPage.Item(day: item.day, expenseCents: 0, incomeCents: 1, count: 1)
-        XCTAssertThrowsError(try first.summaries(.init(items: [income], searchVersion: nil, searchRevision: nil)))
+        XCTAssertEqual(try first.summaries(.init(items: [income], searchVersion: nil, searchRevision: nil))[item.day]?.incomeCents, 1)
+        let mixed = LedgerDaySummaryPage.Item(day: item.day, expenseCents: 900, incomeCents: 125, count: 2)
+        let values = try first.summaries(.init(items: [mixed], searchVersion: nil, searchRevision: nil))
+        XCTAssertEqual(values[item.day], LedgerDaySummary(day: item.day, expenseCents: 900, incomeCents: 125, count: 2))
+        let empty = LedgerDaySummaryPage.Item(day: item.day, expenseCents: 0, incomeCents: 0, count: 0)
+        XCTAssertThrowsError(try first.summaries(.init(items: [empty], searchVersion: nil, searchRevision: nil)))
     }
 }

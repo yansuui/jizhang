@@ -10,6 +10,8 @@ import { SESSION_COOKIE } from '../src/plugins/auth.js';
 
 const now = Date.UTC(2026, 11, 15, 4);
 const account = 'builtin-default-account';
+const calendarPath = 'ledger-entries/daily-summary?timeZone=Asia/Shanghai';
+const calendar = calendarPath + '&from=' + (now - 1) + '&to=' + (now + 1);
 const csrf = { 'x-requested-with': 'fetch' };
 let db: Db;
 let app: FastifyInstance;
@@ -65,6 +67,9 @@ it('keeps the separate salary and transaction lists while matching the home inco
     { incomeCents: 800_000, salaryIncomeCents: 800_000 },
   ]);
   expect((await get('transactions?type=1')).total).toBe(0);
+  expect((await get(calendar)).items).toEqual([
+    { day: '2026-12-15', incomeCents: 800_000, expenseCents: 0, count: 1 },
+  ]);
   expect((await get('salaries')).items).toMatchObject([{ id }]);
   expect(await get('ledger-entries?kind=income')).toMatchObject({
     total: 1, items: [{ id, source: 'salary', kind: 'salary', amountCents: 800_000 }],
@@ -90,6 +95,14 @@ it('counts shared refunds once, leaves salary out of category rankings and trans
     expenseCents: 10_000, surplusCents: 793_000,
   };
   expect(await get('ledger-entries')).toMatchObject({ total: 5, summary: { ...summary, transferCents: 1000 } });
+  expect((await get(calendar)).items).toEqual([
+    { day: '2026-12-15', incomeCents: 803_000, expenseCents: 10_000, count: 4 },
+  ]);
+  expect((await get(calendar + '&accountId=' + other.id)).items).toEqual([]);
+  expect(await get('ledger-entries?kind=cashflow&limit=3')).toMatchObject({
+    total: 4, items: [{ kind: 'salary' }, { kind: 'refund' }, { kind: 'expense' }],
+    summary: { ...summary, transferCents: 0 },
+  });
   const breakdown = { ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 800_000, netConsumptionCents: 7000 };
   expect(await get('stats/report?kind=month&month=2026-12')).toMatchObject({
     summary: { ...summary, ...breakdown, categorizedIncomeCents: 3000 },
@@ -156,10 +169,36 @@ it('attributes a linked refund to its receipt month and receiving account, inclu
   const range = 'stats/report?kind=custom&start=2026-11-30&end=2026-12-31';
   expect((await get(range)).summary).toMatchObject({ expenseCents: 10_000, netConsumptionCents: 7000, surplusCents: -7000 });
   const headers = { cookie, ...csrf };
+  const refundDay = [{ day: '2026-12-15', incomeCents: 3000, expenseCents: 0, count: 1 }];
+  expect((await get(calendar + '&accountId=' + receiving.id)).items).toEqual(refundDay);
+  expect((await get(calendar + '&accountId=' + account)).items).toEqual([]);
   expect((await app.inject({ method: 'DELETE', url: '/api/v1/transactions/' + refund.id, headers })).statusCode).toBe(204);
+  expect((await get(calendar)).items).toEqual([]);
   expect((await get(path)).summary).toMatchObject({ incomeCents: 0, refundIncomeCents: 0, netConsumptionCents: 0 });
   expect((await app.inject({ method: 'POST', url: '/api/v1/trash/' + refund.id + '/restore', headers })).statusCode).toBe(200);
+  expect((await get(calendar)).items).toEqual(refundDay);
   expect((await get(path)).summary).toEqual(report.summary);
+});
+
+it('keeps income-only days and both directions across Beijing midnight within the exact window', async () => {
+  const midnight = Date.UTC(2026, 11, 15, 16);
+  const other = await create('accounts', { name: '备用', type: 1, initialBalanceCents: 0 });
+  const income = { type: 1, categoryId: 'builtin-income-other', accountId: account, amountCents: 125 };
+  for (const offset of [-2, -1, 0, 1]) {
+    await create('transactions', { ...income, date: midnight + offset });
+  }
+  await create('transactions', { ...income, date: midnight, accountId: other.id });
+  await create('transactions', {
+    type: 0, categoryId: 'builtin-expense-food', accountId: account, date: midnight, amountCents: 250,
+  });
+  const scope = '&from=' + (midnight - 1) + '&to=' + (midnight + 1) + '&accountId=' + account;
+  expect((await get('ledger-entries/daily-summary?timeZone=Asia/Shanghai' + scope)).items).toEqual([
+    { day: '2026-12-16', incomeCents: 125, expenseCents: 250, count: 2 },
+    { day: '2026-12-15', incomeCents: 125, expenseCents: 0, count: 1 },
+  ]);
+  expect(await get('ledger-entries?kind=cashflow' + scope)).toMatchObject({
+    total: 3, summary: { incomeCents: 250, expenseCents: 250 },
+  });
 });
 
 it('orders identical times and IDs by source, paginates past 200 salaries and detects off-page changes', async () => {
@@ -211,9 +250,19 @@ it('guards the route, rejects ambiguous scopes and refuses unsafe cent totals', 
     const response = await app.inject({ method: 'GET', url: url + '?' + query, headers: { cookie } });
     expect(response.statusCode, query).toBe(400);
   }
+  const daily = '/api/v1/' + calendar;
+  expect((await app.inject({ method: 'GET', url: daily })).statusCode).toBe(401);
+  for (const path of [
+    daily + '&type=0', daily + '&accountId=a&accountId=b', daily + '&from=0',
+    daily.replace('Asia/Shanghai', 'UTC'), '/api/v1/' + calendarPath + '&from=0&to=2851200000',
+    '/api/v1/' + calendarPath + '&from=0', '/api/v1/' + calendarPath + '&from=1&to=1',
+  ]) {
+    expect((await app.inject({ method: 'GET', url: path, headers: { cookie } })).statusCode, path).toBe(400);
+  }
   for (const id of ['one', 'two']) {
     db.prepare('INSERT INTO salary_records (id, amount_cents, date, updated_at) VALUES (?, ?, ?, ?)')
       .run(id, Number.MAX_SAFE_INTEGER, now, now);
   }
   expect((await app.inject({ method: 'GET', url, headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ method: 'GET', url: daily, headers: { cookie } })).statusCode).toBe(400);
 });
