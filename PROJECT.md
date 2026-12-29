@@ -285,6 +285,8 @@ RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh
 
 ## 6. 变更记录（倒序维护）
 
+- **2026-12-29（iOS 原生编译修复与迁移测试快照同步）**　修复 `LedgerAccountEditor.swift` 中 `Section("账户外观与范围")` 混用字符串标题与 `footer:` 尾随闭包导致 Xcode 报「missing argument label 'content:'」的编译错误，改为 `Section { ... } header: { Text(...) } footer: { ... }`。同步 `fund-budget-migration.test.ts` 中迁移前的账户快照投影，补上迁移 031 四列在迁移后的默认值（`is_default_payment`、`icon`、`color`、`include_in_assets`），使既有「保留基础事实」断言与当前迁移结构一致，未改动断言事实或生产逻辑。待 CI 复验。
+
 - **2026-12-28（收支统计日历漏显收入）**　修复日历固定筛选支出、校验拒绝收入、预览和明细只显示支出的问题。新增统一流水日合计和 `cashflow` 筛选，iOS 分别显示每日收入和原始支出，独立工资、普通收入和退款与报表一致。旧版服务端需升级。
   - 隔离目录按锁文件执行 `corepack pnpm --filter @jizhang/server` 的 `build`、`typecheck`、`lint` 均通过。流水、统计、账单、多用户隔离四组 178 项通过。`TZ=Asia/Shanghai` 全量 1,733 项中 1,732 项通过。`test/fund-budget-migration.test.ts:307` 的旧账户快照缺少迁移 031 新增的四个字段，改动前的代码单独复验同样失败，保留原断言。
   - Linux 临时 SwiftPM 包用 `swift test -j 2` 在上海、UTC 和洛杉矶各通过 22 项，含 Fastify 内存账本日合计与最近三笔流水的解码核对。Swift 6.2.3 以 Swift 5 模式检查 163 份源码，普通及 DEBUG 语法通过。色板 5 项通过。浏览器示例在 320、375、820、1360 像素宽度验证仅收入、仅支出、同日收支、空日、深色和明细弹层。已补 375pt 普通及深色大字号日历截图用例，原生 SwiftUI 编译和模拟器测试待 Xcode。

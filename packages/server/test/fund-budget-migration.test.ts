@@ -299,7 +299,9 @@ describe('four-purpose historical migration', () => {
     const tables = ['transactions','accounts','manual_goal_openings','manual_goal_entries','refund_links'];
     // Preserve every original value and check both additive migration defaults.
     const before = tables.map((table) => {
-      if (table === 'accounts') return db.prepare('SELECT *, 0 AS disabled FROM accounts ORDER BY rowid').all();
+      if (table === 'accounts') return db.prepare(`SELECT *, 0 AS disabled,
+        0 AS is_default_payment, '' AS icon, 0 AS color, 1 AS include_in_assets
+        FROM accounts ORDER BY rowid`).all();
       if (table === 'refund_links') return db.prepare('SELECT *, 1 AS original_count FROM refund_links ORDER BY rowid').all();
       return rows(table);
     });
