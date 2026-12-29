@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>净资产历史趋势 · 交互示意</title>
+<style>
+  :root { color-scheme:light; --bg:#f5f3ef; --card:#fffefa; --fg:#252a2b; --muted:#616866; --line:#dedfd7; --accent:#476b58 }
+  body.dark { color-scheme:dark; --bg:#181d1b; --card:#242b27; --fg:#edf0e8; --muted:#b2beb4; --line:#454f46; --accent:#9cc9aa }
+  * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 system-ui,sans-serif }
+  body.large { font-size:21px } main { max-width:760px; margin:auto; padding:20px 16px 48px }
+  h1 { font-size:1.55em; margin:4px 0 14px } h2 { font-size:1.05em; margin:0 0 10px }
+  .note,p { color:var(--muted); font-size:.88em } .note { margin:0 0 10px }
+  section { border:1px solid var(--line); border-radius:18px; padding:18px; background:var(--card); margin:12px 0 }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:18px }
+  button,select { font:inherit; color:var(--fg); border:1px solid var(--line); background:var(--card); border-radius:10px; padding:9px 12px; min-height:44px }
+  button { cursor:pointer } button:focus-visible,select:focus-visible { outline:3px solid var(--accent) }
+  label { display:flex; gap:10px; align-items:center; justify-content:space-between; margin:9px 0; flex-wrap:wrap }
+  .row { display:flex; gap:14px; justify-content:space-between; flex-wrap:wrap; padding:5px 0 }
+  .amount { font-variant-numeric:tabular-nums; font-weight:650; overflow-wrap:anywhere }
+  .hero { font-size:2.1em; line-height:1.2; margin:8px 0 18px } .chart { width:100%; height:auto; color:var(--accent) }
+  .month,.account { padding:12px 0; border-top:1px solid var(--line) } .month:first-child,.account:first-child { border-top:0 }
+  .month h3,.account h3 { font-size:1em; margin:0 0 5px } [hidden] { display:none !important }
+</style>
+<main>
+  <p class="note">固定示例数据 · 交互示意，非原生截图</p>
+  <h1>净资产历史趋势</h1>
+  <div class="toolbar">
+    <button id="privacy" aria-pressed="false">隐藏金额</button>
+    <button id="theme" aria-pressed="false">深色模式</button>
+    <button id="size" aria-pressed="false">大字号</button>
+  </div>
+  <section>
+    <label>查看范围 <select id="range"><option value="6">近 6 个月</option><option value="3">近 3 个月</option></select></label>
+    <label>账户 <select id="scope"><option value="all">当前计入资产的账户</option><option value="cash">日常账户</option><option value="card">信用卡 · 已停用</option></select></label>
+    <p>截至 2026-12。按北京时间月末回溯，当前月份截至本次读取时刻。停用账户仍计入；已删除和未计入资产总览的账户不在汇总范围。</p>
+  </section>
+  <section aria-label="历史数据限制">
+    <h2>历史数据不完整</h2>
+    <p>期初生效日期和账户设置变更未留存，期初余额暂计入所有历史时点。按当前账户范围和现有账目回溯；补记、更正、删除及恢复会重算历史。</p>
+  </section>
+  <section>
+    <h2>所选区间 · 期末净资产</h2>
+    <div class="hero amount" id="net"></div>
+    <div class="row"><span>期初净资产</span><span class="amount" id="opening"></span></div>
+    <div class="row"><span>区间变动</span><span class="amount" id="change"></span></div>
+    <div class="row"><span>期末总资产</span><span class="amount" id="assets"></span></div>
+    <div class="row"><span>期末负债</span><span class="amount" id="liabilities"></span></div>
+    <p>区间变动包含转入转出及对账调整，不等于收支结余。</p>
+  </section>
+  <section>
+    <h2>净资产趋势</h2>
+    <svg class="chart" id="chart" viewBox="0 0 600 200" role="img" aria-label="净资产趋势示例，准确金额见月末明细">
+      <path d="M20 180H580" fill="none" stroke="currentColor" opacity=".25"/>
+      <polyline id="series" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <p id="chartHidden" hidden>金额与曲线已隐藏</p>
+  </section>
+  <section><h2>月末明细 · 历史回溯参考</h2><div id="months"></div></section>
+  <section><h2>账户贡献</h2><div id="accounts"></div></section>
+  <section>
+    <h2>当前账面 · 与账户页核对</h2>
+    <div class="row"><span>当前净资产</span><span class="amount" id="current"></span></div>
+    <p>当前账面包含全部已记账记录。本示例没有未来日期记录，当前净资产与最后一个历史点一致。</p>
+  </section>
+</main>
+<script>
+  const data={
+    all:{net:2314000,opening:2000000,shortOpening:2140000,change:314000,shortChange:174000,assets:2500000,liabilities:186000,
+      points:[2050000,2090000,2140000,2200000,2240000,2314000],accounts:[['日常账户',2200000,2500000,300000],['信用卡 · 已停用',-200000,-186000,14000]]},
+    cash:{net:2500000,opening:2200000,shortOpening:2340000,change:300000,shortChange:160000,assets:2500000,liabilities:0,
+      points:[2240000,2290000,2340000,2400000,2440000,2500000],accounts:[['日常账户',2200000,2500000,300000]]},
+    card:{net:-186000,opening:-200000,shortOpening:-200000,change:14000,shortChange:14000,assets:0,liabilities:186000,
+      points:[-190000,-200000,-200000,-200000,-200000,-186000],accounts:[['信用卡 · 已停用',-200000,-186000,14000]]}
+  };
+  const labels=['2026-07','2026-08','2026-09','2026-10','2026-11','2026-12'];
+  let hidden=false;
+  const money=n=>hidden?'••••':(n/100).toLocaleString('zh-CN',{style:'currency',currency:'CNY'});
+  const row=(title,n)=>{const div=document.createElement('div');div.className='row';const label=document.createElement('span');label.textContent=title;const amount=document.createElement('span');amount.className='amount';amount.textContent=money(n);div.append(label,amount);return div};
+  function render(){
+    const scope=document.querySelector('#scope').value,d=data[scope],short=document.querySelector('#range').value==='3';
+    for(const key of ['net','opening','change','assets','liabilities'])document.getElementById(key).textContent=money(short&&key==='opening'?d.shortOpening:short&&key==='change'?d.shortChange:d[key]);
+    document.querySelector('#current').textContent=money(d.net);
+    document.querySelector('#chart').hidden=hidden;document.querySelector('#chartHidden').hidden=!hidden;
+    const points=short?d.points.slice(-3):d.points,monthLabels=short?labels.slice(-3):labels;
+    const min=Math.min(...points),span=Math.max(1,Math.max(...points)-min);
+    document.querySelector('#series').setAttribute('points',points.map((n,i)=>[20+i*560/(points.length-1),175-(n-min)*150/span].join(',')).join(' '));
+    const months=document.querySelector('#months');months.replaceChildren();
+    points.forEach((n,i)=>{const div=document.createElement('div');div.className='month';const title=document.createElement('h3');title.textContent=monthLabels[i]+(monthLabels[i]==='2026-12'?' · 截至当前':' · 月末');const note=document.createElement('p');note.textContent='数据不完整';div.append(title,row('净资产',n),note);months.prepend(div)});
+    const accounts=document.querySelector('#accounts');accounts.replaceChildren();
+    d.accounts.forEach(([name,opening,closing,change])=>{const div=document.createElement('div');div.className='account';const title=document.createElement('h3');title.textContent=name;div.append(title,row('期初余额',short&&name==='日常账户'?2340000:opening),row('期末余额',closing),row('区间变动',short&&name==='日常账户'?160000:change));accounts.append(div)});
+  }
+  document.querySelector('#privacy').onclick=function(){hidden=!hidden;this.textContent=hidden?'显示金额':'隐藏金额';this.setAttribute('aria-pressed',String(hidden));render()};
+  for(const [id,cls] of [['theme','dark'],['size','large']])document.getElementById(id).onclick=function(){this.setAttribute('aria-pressed',String(document.body.classList.toggle(cls)))};
+  for(const id of ['scope','range'])document.getElementById(id).onchange=render;
+  render();
+</script>
+</html>

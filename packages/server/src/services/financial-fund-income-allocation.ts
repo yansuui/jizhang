@@ -194,7 +194,7 @@ export interface AllocateIncomeInput {
   readonly operationId: string | null;
   readonly actorId: string | null;
   readonly now: number;
-  readonly reason?: 'income-allocation' | 'refund-auto-allocation' | 'refund-auto-backfill';
+  readonly reason?: 'income-allocation' | 'refund-auto-allocation' | 'refund-auto-backfill' | 'salary-correction';
 }
 
 /**

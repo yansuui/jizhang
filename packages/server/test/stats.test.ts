@@ -1040,9 +1040,9 @@ describe('monthly trend range and endMonth anchoring', () => {
     // 40,000 refund + 300,000 income transaction + 1,000,000 recorded salary.
     expect(current.incomeCents).toBe(1_340_000);
     expect(current.refundIncomeCents).toBe(40_000);
-    expect(current.salaryIncomeCents).toBe(1_000_000);
+    expect(current.salaryIncomeCents).toBe(1_300_000);
     expect(current).toMatchObject({
-      ordinaryIncomeCents: 300_000, incomeExcludingRefundsCents: 1_300_000, netConsumptionCents: 60_000,
+      ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 1_300_000, netConsumptionCents: 60_000,
       surplusCents: 1_240_000,
     });
     // The parts are already inside the total, not extra income.
@@ -1106,9 +1106,9 @@ describe('GET /stats/report', () => {
     const report = await get(`${path}?kind=year&year=2024&accountId=${ACCOUNT}`);
     expect(report.accountId).toBe(ACCOUNT);
     expect(report.summary).toEqual({
-      incomeCents: 2000, expenseCents: 1500, surplusCents: 500, salaryIncomeCents: 1500,
+      incomeCents: 2000, expenseCents: 1500, surplusCents: 500, salaryIncomeCents: 1900,
       refundIncomeCents: 100, categorizedIncomeCents: 500, expenseCount: 2, incomeCount: 2,
-      ordinaryIncomeCents: 400, incomeExcludingRefundsCents: 1900, netConsumptionCents: 1400,
+      ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 1900, netConsumptionCents: 1400,
     });
     expect(report.previous).toMatchObject({ incomeCents: 500, expenseCents: 200, surplusCents: 300 });
     expect(report.changes.income).toEqual({ deltaCents: 1500, rate: 3 });
@@ -1188,7 +1188,7 @@ describe('GET /stats/report', () => {
     for (let i = 0; i < 205; i++) await recordSalary(50, from + i);
     const report = await get(path + '?kind=last30');
     expect(report.summary).toMatchObject({ incomeCount: 505, incomeCents: 505 * 123 + 205 * 50, expenseCents: 0 });
-    expect(report.summary).toMatchObject({ ordinaryIncomeCents: 505 * 123, incomeExcludingRefundsCents: 505 * 123 + 205 * 50, netConsumptionCents: 0 });
+    expect(report.summary).toMatchObject({ ordinaryIncomeCents: 0, salaryIncomeCents: 505 * 123 + 205 * 50, incomeExcludingRefundsCents: 505 * 123 + 205 * 50, netConsumptionCents: 0 });
     expect(report.incomeCategories).toMatchObject([{ amountCents: 505 * 123, ratio: 1 }]);
   });
 

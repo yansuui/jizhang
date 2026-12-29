@@ -71,7 +71,7 @@ struct LedgerEntry: Decodable, Identifiable {
         }
         self.kind = kind
         switch (id.source, kind) {
-        case (.transaction, .expense), (.transaction, .ordinary), (.transaction, .refund):
+        case (.transaction, .expense), (.transaction, .ordinary), (.transaction, .refund), (.transaction, .salary):
             destination = try .bill(category: data.decode(String.self, forKey: .categoryId),
                                     account: data.decode(String.self, forKey: .accountId))
         case (.salary, .salary):

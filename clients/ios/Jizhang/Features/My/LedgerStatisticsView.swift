@@ -61,6 +61,11 @@ private struct StatisticsReadKey: Equatable {
                         .id("statistics-top")
                     VStack(alignment: .leading, spacing: 12) {
                         LedgerStatisticsFilters(filter: $filter, accounts: accounts.value ?? [], clock: clock)
+                        NavigationLink { LedgerNetAssetHistoryView(api: api, initialAccountID: filter.accountID) } label: {
+                            Label("净资产历史趋势", systemImage: "chart.xyaxis.line")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }
                         if let error = accounts.error {
                             LedgerErrorView(message: "账户列表读取失败。" + error, showingPrevious: accounts.value != nil) {
                                 Task { await loadAccounts() }

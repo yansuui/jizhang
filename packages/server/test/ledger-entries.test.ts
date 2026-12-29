@@ -125,17 +125,18 @@ it('counts shared refunds once, leaves salary out of category rankings and trans
   expect((await get('ledger-entries?kind=ordinary')).total).toBe(0);
   expect((await get('ledger-entries?kind=expense')).summary.surplusCents).toBe(-10_000);
 
-  // A category named "salary" on a transaction never turns it into a separate salary record.
+  // Salary categories appear in history while retaining their original bill source.
   await create('transactions', {
     type: 1, date: now, amountCents: 99, categoryId: 'builtin-income-salary', accountId: other.id,
   });
-  expect(await get('ledger-entries?kind=ordinary')).toMatchObject({
-    total: 1, items: [{ kind: 'ordinary', source: 'transaction' }], summary: { incomeCents: 99 },
+  expect(await get('ledger-entries?kind=ordinary')).toMatchObject({ total: 0 });
+  expect(await get('ledger-entries?kind=salary&accountId=' + other.id)).toMatchObject({
+    total: 1, items: [{ kind: 'salary', source: 'transaction' }], summary: { incomeCents: 99 },
   });
-  expect((await get('ledger-entries?kind=salary')).total).toBe(1);
+  expect((await get('ledger-entries?kind=salary')).total).toBe(2);
   expect((await get('ledger-entries?kind=income')).summary.incomeCents).toBe(803_099);
   expect((await get('stats/report?kind=month&accountId=' + other.id)).summary).toMatchObject({
-    ordinaryIncomeCents: 99, incomeExcludingRefundsCents: 99, salaryIncomeCents: 0, netConsumptionCents: 0,
+    ordinaryIncomeCents: 0, incomeExcludingRefundsCents: 99, salaryIncomeCents: 99, netConsumptionCents: 0,
   });
   expect((await app.inject({
     method: 'DELETE', url: '/api/v1/transfers/' + transfer.id, headers: { cookie, ...csrf },

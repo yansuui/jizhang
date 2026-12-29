@@ -101,6 +101,8 @@ private struct PlanFundGridLayout: Layout {
                     heroSummaryCard(palette: palette)
                         .staggeredAppear(index: 0)
 
+                    LedgerCard { MonthlyBudgetSummary(api: api) }
+
                     if let error = summary.error {
                         LedgerErrorView(message: error, showingPrevious: summary.value != nil) { Task { await loadSummary() } }
                     }

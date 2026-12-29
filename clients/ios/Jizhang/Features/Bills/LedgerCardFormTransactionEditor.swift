@@ -51,7 +51,7 @@ struct LedgerCardFormTransactionEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     SlidingFilterBar(
-                        options: LedgerEditorMode.allCases.map { SlidingFilterOption(value: $0, title: $0.title) },
+                        options: store.availableModes.map { SlidingFilterOption(value: $0, title: $0.title) },
                         selection: modeBinding,
                         style: .blackPill,
                         scrollable: false
@@ -196,6 +196,7 @@ struct LedgerCardFormTransactionEditor: View {
                     .focused($focusedField, equals: .amount)
                     .accessibilityLabel("金额，单位元")
                     .accessibilityIdentifier("ledger.editor.amount")
+                    .disabled(store.isSalaryCorrection)
             }
 
             if let total = LedgerAmountExpression.totalText(store.draft.amount) {
@@ -205,7 +206,7 @@ struct LedgerCardFormTransactionEditor: View {
                     .foregroundStyle(.secondary)
             }
 
-            if store.editorMode == .refund && !quickAmountOptions.isEmpty {
+            if !store.isSalaryCorrection && store.editorMode == .refund && !quickAmountOptions.isEmpty {
                 Divider().opacity(0.55)
                 LedgerRefundQuickAmountBar(
                     options: quickAmountOptions,
@@ -288,6 +289,7 @@ struct LedgerCardFormTransactionEditor: View {
                     .frame(minHeight: 44)
                     .background(palette.elevatedRow, in: Capsule())
                 }
+                .disabled(store.isSalaryCorrection)
             }
 
             Divider().opacity(0.55)
@@ -309,8 +311,9 @@ struct LedgerCardFormTransactionEditor: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("打开北京时间日期和时间选择器")
+            .disabled(store.isSalaryCorrection)
 
-            if !store.draft.isRefund {
+            if !store.draft.isRefund && !store.isSalaryCorrection {
                 Divider().opacity(0.55)
                 VStack(alignment: .leading, spacing: 10) {
                     Text("资金用途")

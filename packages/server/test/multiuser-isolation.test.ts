@@ -69,6 +69,46 @@ afterEach(async () => {
 });
 
 describe('private account route ownership', () => {
+  it('isolates categorized salary history and corrections between users', async () => {
+    const ordinary = { type: 1, categoryId: 'builtin-income-other', accountId: 'builtin-default-account', date: NOW, amountCents: 100 };
+    expect((await request(owner, 'POST', '/api/v1/transactions', ordinary)).statusCode).toBe(201);
+    const wage = await request(member, 'POST', '/api/v1/transactions', { ...ordinary, categoryId: 'builtin-income-salary' });
+    expect(wage.statusCode).toBe(201);
+    expect((await request(member, 'GET', '/api/v1/ledger-entries?kind=salary')).json().total).toBe(1);
+    expect((await request(owner, 'GET', '/api/v1/ledger-entries?kind=salary')).json().total).toBe(0);
+    const config = (await request(member, 'GET', '/api/v1/financial-funds/config')).json().config;
+    const source = await request(member, 'POST', '/api/v1/salaries', { operationId: randomUUID(), contractVersion: 1,
+      expectedFundConfigRevision: config.revision, amountCents: 1000, accountId: ordinary.accountId, date: NOW });
+    expect(source.statusCode).toBe(201);
+    const salary = source.json();
+    const payload = { ...ordinary, amountCents: salary.amountCents, isRefund: false, operationId: randomUUID(),
+      expectedSalary: { amountCents: salary.amountCents, date: salary.date, note: salary.note, accountId: salary.accountId,
+        updatedAt: salary.updatedAt, grantId: salary.fundGrant.grantId, grantRevision: salary.fundGrant.revision } };
+    const path = '/api/v1/salaries/' + salary.id + '/correction';
+    expect((await request(owner, 'POST', path, payload)).statusCode).toBe(404);
+    expect((await request(member, 'POST', path, payload)).statusCode).toBe(201);
+    expect((await request(owner, 'GET', '/api/v1/financial-planning/operations/' + payload.operationId)).statusCode).toBe(404);
+    expect((await request(member, 'GET', '/api/v1/ledger-entries?kind=salary')).json().total).toBe(1);
+  });
+
+  it('isolates net asset history and account contribution filters between users', async () => {
+    const ownAccount = await request(owner, 'POST', '/api/v1/accounts', { name: '示例甲账户', type: 1, initialBalanceCents: 123400 });
+    const memberAccount = await request(member, 'POST', '/api/v1/accounts', { name: '示例乙账户', type: 1, initialBalanceCents: 50000 });
+    expect(ownAccount.statusCode).toBe(201);
+    expect(memberAccount.statusCode).toBe(201);
+    const path = '/api/v1/accounts/net-asset-history?months=2';
+    const ownHistory = await request(owner, 'GET', path);
+    const memberHistory = await request(member, 'GET', path);
+    expect(ownHistory.statusCode).toBe(200);
+    expect(memberHistory.statusCode).toBe(200);
+    expect(ownHistory.json().current.netCents).toBe(123400);
+    expect(memberHistory.json().current.netCents).toBe(50000);
+    expect(ownHistory.body).not.toContain(memberAccount.json().id);
+    expect(memberHistory.body).not.toContain(ownAccount.json().id);
+    expect((await request(owner, 'GET', path + '&accountId=' + memberAccount.json().id)).statusCode).toBe(404);
+    expect((await request(member, 'GET', path + '&accountId=' + ownAccount.json().id)).statusCode).toBe(404);
+  });
+
   it('recovers the member transfer once after reopening the ledger without sharing receipts', async () => {
     const capabilities = '/api/v1/transfers/capabilities';
     expect((await request(member, 'GET', capabilities)).json()).toEqual({ operationVersion: 1, userId: memberId });

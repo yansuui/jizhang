@@ -240,7 +240,12 @@ export class RecurringService {
   }
 
   updateRule(id: string, changes: CreateRuleInput): RecurringRuleDto {
-    this.getRule(id);
+    const current = this.getRule(id);
+    this.transactions.assertReferencesUsable(
+      changes.type === undefined ? current.type : this.requireType(changes.type),
+      changes.categoryId === undefined ? current.categoryId : this.requireString(changes.categoryId, 'categoryId'),
+      changes.accountId === undefined ? current.accountId : this.requireString(changes.accountId, 'accountId'),
+    );
 
     const updates: string[] = [];
     const params: (string | number)[] = [];
@@ -279,7 +284,8 @@ export class RecurringService {
     // Moving the anchor changes every future due date, so the cursor has to be rebuilt
     // from the new anchor rather than left pointing at a date that is no longer on the
     // schedule.
-    if (changes.anchorDate !== undefined) {
+    if ((changes.anchorDate !== undefined && this.requireAnchor(changes.anchorDate) !== current.anchorDate) ||
+        (changes.frequency !== undefined && changes.frequency !== current.frequency)) {
       this.resetCursor(id);
     }
 
@@ -295,6 +301,7 @@ export class RecurringService {
    */
   setRuleEnabled(id: string, enabled: boolean): RecurringRuleDto {
     const rule = this.getRule(id);
+    if (rule.enabled === enabled) return rule;
     if (enabled) assertAccountUsable(this.db, rule.accountId);
     this.db
       .prepare('UPDATE recurring_rules SET enabled = ?, updated_at = ? WHERE id = ?')
@@ -551,7 +558,7 @@ export class RecurringService {
   }
 
   private requireAmount(value: unknown): number {
-    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
       throw new ValidationError(
         'amountCents must be a positive integer number of cents. ' +
           'Convert yuan to cents with Math.round(value * 100) on the client.',
@@ -577,7 +584,7 @@ export class RecurringService {
   }
 
   private requireAnchor(value: unknown): number {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || Math.abs(value) > 8_640_000_000_000_000) {
       throw new ValidationError('anchorDate must be an epoch-millisecond timestamp.');
     }
     if (value > this.now() + FUTURE_SLACK_MS) {

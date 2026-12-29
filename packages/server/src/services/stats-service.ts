@@ -49,6 +49,7 @@ import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row
 import { parseAllocationsJson, SalaryService } from './salary-service.js';
 import { ReportTotals, safeCents } from './report-totals.js';
 import { ValidationError } from './transaction-errors.js';
+import { isSalaryTransaction, salaryCategoryIds } from './salary-classification.js';
 
 export interface CategoryShareItem {
   readonly categoryId: string;
@@ -359,10 +360,11 @@ export class StatsService {
 
       let expenseCount = 0;
       let incomeCount = 0;
+      const salaryCategories = salaryCategoryIds(this.db);
       for (const txn of this.loadTransactions(from, to, accountId)) {
         const income = incomeContribution(txn);
         const expense = expenseContribution(txn);
-        record(txn.date, income, expense, txn.isRefund ? income : 0, 0);
+        record(txn.date, income, expense, txn.isRefund ? income : 0, isSalaryTransaction(txn, salaryCategories) ? income : 0);
         if (txn.date < window.from || txn.date >= window.to) continue;
         if (txn.type === 0) {
           expenseCount++;
@@ -377,7 +379,7 @@ export class StatsService {
       }
 
       const meta = this.categoryMeta();
-      const categorizedIncomeCents = current.incomeCents - current.salaryIncomeCents;
+      const categorizedIncomeCents = [...incomes.values()].reduce((sum, cents) => safeCents(sum + cents), 0);
       return {
         accountId: accountId ?? null, window, previousWindow,
         summary: { ...current, ...breakdown(current), expenseCount, incomeCount, categorizedIncomeCents },
@@ -444,9 +446,10 @@ export class StatsService {
 
     // Read the two income sources from one snapshot, just like the scoped report.
     this.db.transaction(() => {
+      const salaryCategories = salaryCategoryIds(this.db);
       for (const txn of this.loadTransactions(firstStart, end)) {
         const income = incomeContribution(txn);
-        buckets.get(startOfMonthOf(txn.date))?.add(income, expenseContribution(txn), txn.isRefund ? income : 0, 0);
+        buckets.get(startOfMonthOf(txn.date))?.add(income, expenseContribution(txn), txn.isRefund ? income : 0, isSalaryTransaction(txn, salaryCategories) ? income : 0);
       }
       for (const salary of this.salaries().listInWindow(firstStart, end)) {
         buckets.get(startOfMonthOf(salary.date))?.add(salary.amountCents, 0, 0, salary.amountCents);

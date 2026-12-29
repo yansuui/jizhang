@@ -3,6 +3,7 @@ import { expenseContribution, incomeContribution } from '@jizhang/shared';
 import type { Db } from '../db/index.js';
 import { ReportTotals, safeCents } from './report-totals.js';
 import { ValidationError } from './transaction-errors.js';
+import { salaryTransactionPredicate } from './salary-classification.js';
 
 const kinds = ['all', 'cashflow', 'expense', 'income', 'ordinary', 'refund', 'salary', 'transfer'];
 const filters = new Set(['kind', 'accountId', 'from', 'to', 'limit', 'offset']);
@@ -15,7 +16,7 @@ type Entry = {
   amountCents: number;
   note: string;
 } & (
-  | { source: 'transaction'; kind: 'expense' | 'ordinary' | 'refund'; categoryId: string; accountId: string }
+  | { source: 'transaction'; kind: 'expense' | 'ordinary' | 'refund' | 'salary'; categoryId: string; accountId: string }
   | { source: 'salary'; kind: 'salary'; accountId: string }
   | { source: 'transfer'; kind: 'transfer'; fromAccountId: string; toAccountId: string }
 );
@@ -31,7 +32,8 @@ function integer(value: unknown, field: string): number | undefined {
 /** One row per source record. In particular neither grant sources nor refund links are money movements. */
 const cashflow = `
   SELECT 'transaction' AS source, id, date, updated_at AS updatedAt, amount_cents AS amountCents, note,
-         CASE WHEN type = 0 THEN 'expense' WHEN is_refund = 1 THEN 'refund' ELSE 'ordinary' END AS kind,
+         CASE WHEN type = 0 THEN 'expense' WHEN is_refund = 1 THEN 'refund'
+              WHEN ${salaryTransactionPredicate} THEN 'salary' ELSE 'ordinary' END AS kind,
          account_id AS accountId, category_id AS categoryId, NULL AS fromAccountId, NULL AS toAccountId
     FROM transactions WHERE deleted = 0
   UNION ALL
@@ -64,7 +66,7 @@ function addCashflow(totals: ReportTotals, row: CashflowEntry) {
   }
   const txn = { ...row, type: row.kind === 'expense' ? 0 : 1, isRefund: row.kind === 'refund' };
   const income = incomeContribution(txn);
-  totals.add(income, expenseContribution(txn), txn.isRefund ? income : 0, 0);
+  totals.add(income, expenseContribution(txn), txn.isRefund ? income : 0, row.kind === 'salary' ? income : 0);
 }
 
 /** The calendar and its drilldown must include the same salary and transaction rows. */

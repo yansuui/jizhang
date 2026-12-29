@@ -26,6 +26,7 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
 import { AccountBalanceService } from '../services/account-balance-service.js';
+import { NetAssetHistoryService } from '../services/net-asset-history-service.js';
 import { AccountReconciliationService } from '../services/account-reconciliation-service.js';
 import {
   CATEGORY_TYPE_EXPENSE,
@@ -91,7 +92,8 @@ export async function registerMasterDataRoutes(
 
     // ── categories ────────────────────────────────────────────────────────────
 
-    return { service, balances, reconciliation, options };
+    const history = new NetAssetHistoryService(options.db, options);
+    return { service, balances, reconciliation, history, options };
   });
 
   app.get('/api/v1/categories', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -145,6 +147,11 @@ export async function registerMasterDataRoutes(
   app.get('/api/v1/accounts/balances', async (_request: FastifyRequest, reply: FastifyReply) => {
       const { balances } = getServices(_request);
     return reply.send(balances.balances());
+  });
+
+  app.get('/api/v1/accounts/net-asset-history', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { history } = getServices(request);
+    return reply.send(history.get((request.query ?? {}) as Record<string, unknown>));
   });
 
   app.post('/api/v1/accounts', async (request: FastifyRequest, reply: FastifyReply) => {

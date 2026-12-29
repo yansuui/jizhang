@@ -290,13 +290,16 @@ struct LedgerTransactionDraft: Equatable {
 
     /// Both entry styles explain the selected purpose before saving an ordinary bill.
     var purposeHint: String {
+        if type == .income && !isRefund && categoryId == "builtin-income-salary" {
+            return "保存后会同时出现在账单与工资记录，只计入一次收入。资金用途可选填，也可稍后按比例分配。"
+        }
         if let purpose {
             return type == .expense
                 ? "这笔支出会从「\(purpose.title)」的余额中扣除。"
                 : "这笔收入会计入「\(purpose.title)」。"
         }
         if type == .income {
-            return "普通收入可选一个资金用途，也可稍后在「计划 → 待核对」按比例拆四份。工资请在「计划 → 新增收入」登记。"
+            return "普通收入可选一个资金用途，也可稍后在「计划 → 待核对」按比例拆四份。选择工资分类后会出现在工资记录。"
         }
         return "选填「资金用途」，这笔支出会从对应余额中扣除。也可稍后在「计划 → 待核对」补选。"
     }
@@ -405,17 +408,31 @@ enum LedgerEditorExitDisposition: Equatable {
     private var needsConflictRefresh = false
     private let transaction: LedgerTransaction?
     private let refundOf: LedgerTransaction?
+    private let correctingSalary: LedgerSalaryDetail?
     private var owner: UUID?
     private var generation = 0
     private var committed = false
     private var pending: LedgerBillPendingWrite?
-    private var key: String { transaction.map { "edit:" + $0.id } ?? "create" }
+    private var key: String { correctingSalary.map { "correct-salary:" + $0.id } ?? transaction.map { "edit:" + $0.id } ?? "create" }
 
-    init(transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil, initialType: LedgerBillKind = .expense) {
+    var isSalaryCorrection: Bool { correctingSalary != nil }
+    var availableModes: [LedgerEditorMode] { isSalaryCorrection ? [.income, .refund] : LedgerEditorMode.allCases }
+
+    init(transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil, initialType: LedgerBillKind = .expense,
+         correctingSalary: LedgerSalaryDetail? = nil) {
         self.transaction = transaction
         self.refundOf = refundOf
+        self.correctingSalary = correctingSalary
         var initial = LedgerTransactionDraft(transaction: transaction, refundOf: refundOf)
         if transaction == nil && refundOf == nil { initial.type = initialType }
+        if let salary = correctingSalary {
+            initial.type = .income
+            initial.amount = LedgerTransactionDraft.amountText(salary.amountCents)
+            initial.accountId = salary.accountId
+            initial.date = Date(timeIntervalSince1970: Double(salary.date) / 1_000)
+            initial.note = salary.note
+            initial.categoryId = "builtin-income-other"
+        }
         draft = initial
         exitBaseline = initial
         if transaction == nil && refundOf != nil { generatedRefundNote = initial.note }
@@ -491,7 +508,8 @@ enum LedgerEditorExitDisposition: Equatable {
                 // metadata reload still unlocks the preserved draft for an explicit retry.
                 needsConflictRefresh = false
                 if !accounts.items.contains(where: { $0.id == draft.accountId }) {
-                    if draft.isRefund && !draft.refundLinkedTxIds.isEmpty { error = Self.inactiveRefundAccount }
+                    if isSalaryCorrection { error = "请先重新启用原到账账户，再更正这笔记录。" }
+                    else if draft.isRefund && !draft.refundLinkedTxIds.isEmpty { error = Self.inactiveRefundAccount }
                     else { draft.accountId = accounts.items.first?.id ?? "" }
                 }
                 if draft.categoryId.isEmpty {
@@ -544,7 +562,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// Quick-fill uses the same replacement intent in either layout and across style switches.
     @discardableResult
     func setAmount(cents: Int64) -> Bool {
-        guard canChangeDraft, cents > 0, cents <= 9_007_199_254_740_991 else { return false }
+        guard !isSalaryCorrection, canChangeDraft, cents > 0, cents <= 9_007_199_254_740_991 else { return false }
         draft.amount = LedgerTransactionDraft.amountText(cents)
         amountEntryIntent = .replaceOnNextDigit
         clearAmountError()
@@ -553,7 +571,7 @@ enum LedgerEditorExitDisposition: Equatable {
 
     @discardableResult
     func updateAmountFromTextInput(_ proposed: String) -> Bool {
-        guard canChangeDraft else { return false }
+        guard !isSalaryCorrection, canChangeDraft else { return false }
         let proposed = LedgerAmountInput.normalizedForEditing(proposed)
         if amountEntryIntent == .replaceOnNextDigit, proposed.hasPrefix(draft.amount) {
             let insertion = proposed.dropFirst(draft.amount.count)
@@ -581,7 +599,7 @@ enum LedgerEditorExitDisposition: Equatable {
     }
 
     func selectMode(_ mode: LedgerEditorMode) {
-        guard canChangeDraft, mode != editorMode else { return }
+        guard canChangeDraft, availableModes.contains(mode), mode != editorMode else { return }
         if draft.isRefund {
             // An explicitly cleared selection is just as meaningful as a nonempty one.
             retainedRefundLinkedTxIds = draft.refundLinkedTxIds
@@ -618,7 +636,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// real edits. Rejections must not consume replacement intent or clear validation feedback.
     @discardableResult
     func applyKeypad(_ key: LedgerKeypadKey) -> Bool {
-        guard canChangeDraft else { return false }
+        guard !isSalaryCorrection, canChangeDraft else { return false }
         let current: String
         switch key {
         case .digit, .decimal:
@@ -647,7 +665,7 @@ enum LedgerEditorExitDisposition: Equatable {
         let wasEmpty = draft.refundLinkedTxIds.isEmpty
         draft.refundLinkedTxIds.append(source.id)
         error = nil
-        if wasEmpty && transaction == nil {
+        if wasEmpty && transaction == nil && !isSalaryCorrection {
             // Match recording from the detail card: never silently refund to the first active
             // account when the original account is archived.
             draft.accountId = source.accountId
@@ -664,7 +682,7 @@ enum LedgerEditorExitDisposition: Equatable {
     }
 
     func selectAccount(_ id: String) {
-        guard canChangeDraft, metadata.accounts.contains(where: { $0.id == id }) else { return }
+        guard !isSalaryCorrection, canChangeDraft, metadata.accounts.contains(where: { $0.id == id }) else { return }
         draft.accountId = id
         if error == Self.inactiveRefundAccount || error == LedgerBillEditError.missingAccount.localizedDescription {
             error = nil
@@ -694,7 +712,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// Resets entry-specific fields after a successful create so "再记一笔" can continue smoothly
     /// while preserving the active mode, category, account, and date.
     func resetForNextEntry() {
-        guard transaction == nil, canChangeDraft else { return }
+        guard transaction == nil, correctingSalary == nil, canChangeDraft else { return }
         draft.amount = ""
         draft.note = ""
         draft.tags = ""
@@ -735,7 +753,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// the existing operationId/CAS gates, and resets only after a confirmed successful create.
     /// Failures (including ambiguous submissions) keep every input and original link untouched.
     func saveAndResetForNextEntry(api: APIClient) async -> Bool {
-        guard transaction == nil, await save(api: api) else { return false }
+        guard transaction == nil, correctingSalary == nil, await save(api: api) else { return false }
         resetForNextEntry()
         return true
     }
@@ -749,14 +767,31 @@ enum LedgerEditorExitDisposition: Equatable {
             // request, so it must stay editable instead of looking like an ambiguous submission.
             do {
                 if transaction != nil && snapshot == nil { throw LedgerBillEditError.staleSource }
+                if isSalaryCorrection && !metadata.accounts.contains(where: { $0.id == draft.accountId }) {
+                    throw APIError(status: 400, code: "ACCOUNT_DISABLED", message: "请先重新启用原到账账户，再更正这笔记录。")
+                }
                 if transaction == nil && !metadata.accounts.contains(where: { $0.id == draft.accountId }) {
                     throw LedgerBillEditError.missingAccount
                 }
                 let id = UUID().uuidString.lowercased()
+                var body = try draft.body(operationId: id, snapshot: snapshot, baseline: baseline)
+                if let salary = correctingSalary {
+                    guard let expected = salary.correctionSnapshot,
+                          draft.type == .income, draft.purpose == nil,
+                          try LedgerAmountExpression.cents(draft.amount) == salary.amountCents,
+                          LedgerBillDates.milliseconds(draft.date) == salary.date, draft.accountId == salary.accountId,
+                          draft.categoryId != "builtin-income-salary" else {
+                        throw APIError(status: 400, code: "INVALID_CORRECTION", message: "请选择普通收入或退款，保持原金额、日期、账户和分配。")
+                    }
+                    guard case .object(var fields) = body else { throw LedgerDataError.invalidResponse }
+                    fields["expectedSalary"] = expected
+                    body = .object(fields)
+                }
                 let request = LedgerBillPendingWrite(operationId: id,
-                    path: transaction.map { "/transactions/" + LedgerURL.segment($0.id) } ?? "/transactions",
+                    path: correctingSalary.map { "/salaries/" + LedgerURL.segment($0.id) + "/correction" }
+                        ?? transaction.map { "/transactions/" + LedgerURL.segment($0.id) } ?? "/transactions",
                     method: transaction == nil ? "POST" : "PATCH",
-                    body: try draft.body(operationId: id, snapshot: snapshot, baseline: baseline), draft: draft,
+                    body: body, draft: draft,
                     exitBaseline: exitBaseline, snapshot: snapshot)
                 pending = request
                 LedgerBillPendingWrites.records[api.identity, default: [:]][key] = request
@@ -773,7 +808,7 @@ enum LedgerEditorExitDisposition: Equatable {
             let result: LedgerTransaction = try await api.request(frozen.path, method: frozen.method, body: frozen.body)
             try Task.checkCancellation()
             guard owner == api.identity else { return false }
-            guard !result.id.isEmpty else { throw LedgerDataError.invalidResponse }
+            try validateSavedResult(result, request: frozen)
             complete(api: api)
             return true
         } catch {
@@ -805,7 +840,7 @@ enum LedgerEditorExitDisposition: Equatable {
                   operation["resource"].stringValue == "/api/v1" + pending.path,
                   let status = operation["statusCode"].intValue, (200..<300).contains(status) else { throw LedgerDataError.invalidResponse }
             let transaction: LedgerTransaction = try operation["response"].decode()
-            guard !transaction.id.isEmpty else { throw LedgerDataError.invalidResponse }
+            try validateSavedResult(transaction, request: pending)
             complete(api: api)
             return true
         } catch {
@@ -820,6 +855,17 @@ enum LedgerEditorExitDisposition: Equatable {
         LedgerBillPendingWrites.records[api.identity]?[key] = nil
         pending = nil
         awaitingReconciliation = false
+    }
+
+    private func validateSavedResult(_ result: LedgerTransaction, request: LedgerBillPendingWrite) throws {
+        guard !result.id.isEmpty else { throw LedgerDataError.invalidResponse }
+        if request.path.hasSuffix("/correction") {
+            guard result.type == .income, result.accountId == request.draft.accountId,
+                  result.date == LedgerBillDates.milliseconds(request.draft.date),
+                  result.amountCents == (try LedgerAmountExpression.cents(request.draft.amount)),
+                  result.categoryId == request.draft.categoryId, result.isRefund == request.draft.isRefund,
+                  result.note == request.draft.note else { throw LedgerDataError.invalidResponse }
+        }
     }
 
     private func complete(api: APIClient) {

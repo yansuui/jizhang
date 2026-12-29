@@ -103,6 +103,7 @@ struct LedgerSalaryDetail: Decodable {
     let note: String
     let accountId: String
     let fundGrant: Grant?
+    let updatedAt: Int64?
 
     // A historical group grant describes all its sources together, even if its total happens to match.
     var individualGrant: Grant? {
@@ -111,10 +112,18 @@ struct LedgerSalaryDetail: Decodable {
               grant.sourceAmountCents == amountCents else { return nil }
         return grant
     }
+
+    var correctionSnapshot: JSONValue? {
+        guard let updatedAt else { return nil }
+        return .object(["amountCents": .integer(amountCents), "date": .integer(date),
+            "accountId": .string(accountId), "note": .string(note), "updatedAt": .integer(updatedAt),
+            "grantId": fundGrant.map { .string($0.grantId) } ?? .null,
+            "grantRevision": fundGrant.map { .integer(Int64($0.revision)) } ?? .null])
+    }
 }
 
 struct LedgerRecurringRule: Decodable, Identifiable {
-    enum Frequency: String, Decodable {
+    enum Frequency: String, Decodable, CaseIterable {
         case daily, weekly, monthly, quarterly, yearly
         var title: String {
             switch self {

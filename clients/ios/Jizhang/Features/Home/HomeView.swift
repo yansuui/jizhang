@@ -64,6 +64,9 @@ enum HomePrivacyPresentation {
     /// Lets sibling one-level entries（全部账单 / 四用途）switch the root tab instead of
     /// pushing a second copy of the tab page inside Home's navigation stack.
     var onSelectTab: ((JizhangTab) -> Void)? = nil
+    var userID: String? = nil
+    @State private var actionSelection = HomeQuickAction.defaults
+    @State private var showingActionSettings = false
     @StateObject private var balances = LedgerResource<LedgerBalances>()
     @StateObject private var month = LedgerResource<LedgerTrend>()
     @StateObject private var recent = LedgerResource<LedgerRecentData>()
@@ -77,6 +80,9 @@ enum HomePrivacyPresentation {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var balanceHidden: Bool { privacy.isBalanceHidden }
+    private var actionPreferences: HomeQuickActionsPreferences {
+        HomeQuickActionsPreferences(scope: HomeQuickActionsPreferences.scope(server: api.baseURL, userID: userID))
+    }
 
     /// Keeps the compact action row balanced at 375pt while giving four actions enough room
     /// when accessibility text sizes make each label wider.
@@ -100,13 +106,14 @@ enum HomePrivacyPresentation {
                     .accessibilityHint("打开账本工具和设置")
                     .accessibilityIdentifier("home.profile")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                if !actionSelection.contains(.image) { ToolbarItem(placement: .topBarTrailing) {
                     Button { showingBillOCR = true } label: {
                         Label("图片识账", systemImage: "doc.text.viewfinder")
                     }
                     .accessibilityLabel("图片识账")
                 }
-                if let onRecord {
+                }
+                if let onRecord, !actionSelection.contains(.record) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(action: onRecord) {
                             Label("记一笔", systemImage: "plus.circle.fill")
@@ -121,6 +128,11 @@ enum HomePrivacyPresentation {
                 }
             }
             .ledgerBillDetail(api: api, selection: $selectedBill, metadata: recent.value?.metadata ?? .empty)
+            .sheet(isPresented: $showingActionSettings) {
+                NavigationStack { HomeQuickActionsSettings(selection: $actionSelection) }
+            }
+            .task(id: actionPreferences.scope) { actionSelection = actionPreferences.load() }
+            .onChange(of: actionSelection) { _, value in actionPreferences.save(value) }
             .task(id: api.ledgerRevision) { await loadBalances() }
             .task(id: api.ledgerRevision) { await loadMonth() }
             .task(id: api.ledgerRevision) { await loadRecent() }
@@ -138,6 +150,7 @@ enum HomePrivacyPresentation {
                         .staggeredAppear(index: 0)
                     quickActions(palette: palette)
                         .staggeredAppear(index: 1)
+                    MonthlyBudgetSummary(api: api)
                     recentSection(palette: palette)
                         .staggeredAppear(index: 2)
                 }
@@ -303,37 +316,45 @@ enum HomePrivacyPresentation {
     }
 
     private func quickActions(palette: AppThemePalette) -> some View {
-        // Standalone previews and deep-link tests do not provide the shell's recording callback.
-        // Keep the remaining actions balanced instead of leaving a blank fourth column.
-        let actionCount = onRecord == nil ? 3 : 4
-        let columnCount = Self.quickActionColumnCount(actionCount: actionCount, dynamicTypeSize: dynamicTypeSize)
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount)
-        return LazyVGrid(columns: columns, spacing: 8) {
-            if let onRecord {
-                Button(action: onRecord) {
-                    compactAction(title: "记一笔", symbol: "plus.circle.fill", color: palette.accent, palette: palette)
+        let actions = actionSelection.filter { $0 != .record || onRecord != nil }
+        let columnCount = Self.quickActionColumnCount(actionCount: actions.count, dynamicTypeSize: dynamicTypeSize)
+        return VStack(spacing: 8) {
+            HStack {
+                Text("常用操作").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button { showingActionSettings = true } label: {
+                    Label("自定义", systemImage: "slider.horizontal.3").font(.caption).frame(minHeight: 44)
+                }.accessibilityIdentifier("home.customizeActions")
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount), spacing: 8) {
+                ForEach(actions) { action in
+                    quickAction(action, palette: palette).buttonStyle(SpringCardButtonStyle(scale: 0.96))
                 }
-                .buttonStyle(SpringCardButtonStyle(scale: 0.96))
-                .accessibilityLabel("记一笔")
             }
-            Button { showingBillOCR = true } label: {
-                compactAction(title: "识图", symbol: "doc.text.viewfinder", color: palette.chartPalette[1], palette: palette)
-            }
-            .buttonStyle(SpringCardButtonStyle(scale: 0.96))
-            .accessibilityLabel("图片识账")
-
-            billsEntry {
-                compactAction(title: "账单", symbol: "list.bullet.rectangle", color: palette.chartPalette[0], palette: palette)
-            }
-            .buttonStyle(SpringCardButtonStyle(scale: 0.96))
-            .accessibilityLabel("全部账单")
-
-            planEntry {
-                compactAction(title: "计划", symbol: "chart.pie", color: palette.chartPalette[2], palette: palette)
-            }
-            .buttonStyle(SpringCardButtonStyle(scale: 0.96))
-            .accessibilityLabel("四用途资金")
         }
+    }
+
+    @ViewBuilder private func quickAction(_ action: HomeQuickAction, palette: AppThemePalette) -> some View {
+        switch action {
+        case .record:
+            if let onRecord { Button(action: onRecord) { actionLabel(action, palette: palette) } }
+        case .image:
+            Button { showingBillOCR = true } label: { actionLabel(action, palette: palette) }.accessibilityLabel("图片识账")
+        case .bills:
+            billsEntry { actionLabel(action, palette: palette) }
+        case .plan:
+            planEntry { actionLabel(action, palette: palette) }
+        case .statistics:
+            NavigationLink(value: HomeDestination.statistics) { actionLabel(action, palette: palette) }
+        case .items:
+            NavigationLink(value: HomeDestination.items) { actionLabel(action, palette: palette) }
+        }
+    }
+
+    private func actionLabel(_ action: HomeQuickAction, palette: AppThemePalette) -> some View {
+        let index = HomeQuickAction.allCases.firstIndex(of: action) ?? 0
+        return compactAction(title: action.title, symbol: action.symbol,
+                             color: palette.chartPalette[index % palette.chartPalette.count], palette: palette)
     }
 
     private func compactAction(title: String, symbol: String, color: Color, palette: AppThemePalette) -> some View {

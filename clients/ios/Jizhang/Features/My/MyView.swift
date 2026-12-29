@@ -76,6 +76,12 @@ struct ProfileAvatar: View {
                             }
                             .accessibilityIdentifier("profile.items")
                             Divider().padding(.leading, 66)
+                            NavigationLink { LedgerRecurringView(api: api).id(api.identity) } label: {
+                                row("周期账单", "repeat", palette.chartPalette[1],
+                                    detail: "管理规则，逐笔确认后入账")
+                            }
+                            .accessibilityIdentifier("profile.recurring")
+                            Divider().padding(.leading, 66)
                             NavigationLink { ImportOptionsView(api: api) } label: {
                                 row("导入账单", "square.and.arrow.down.fill", palette.chartPalette[4],
                                     detail: "微信、支付宝、账本 CSV、图片识账")

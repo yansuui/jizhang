@@ -40,6 +40,8 @@ import {
   SalaryService,
 } from '../services/salary-service.js';
 import { BudgetOverviewService } from '../services/budget-overview-service.js';
+import { MonthlyBudgetService } from '../services/monthly-budget-service.js';
+import { SalaryCorrectionService } from '../services/salary-correction-service.js';
 import { FinancialPlanService } from '../services/financial-plan-service.js';
 import { TemplateService } from '../services/template-service.js';
 import { ValidationError } from '../services/transaction-service.js';
@@ -73,6 +75,7 @@ export async function registerBudgetRoutes(
     const templates = new TemplateService(db, options);
     const overviewService = new BudgetOverviewService(db, options);
     const financialPlans = new FinancialPlanService(db, options);
+    const monthlyBudget = new MonthlyBudgetService(db, options);
 
     /**
      * Parses `?periodStart=`.
@@ -98,13 +101,25 @@ export async function registerBudgetRoutes(
 
     // ── budget overview ────────────────────────────────────────────────────────
 
-    return { db, salaries, templates, overviewService, financialPlans, parsePeriodStart, options };
+    return { db, salaries, templates, overviewService, financialPlans, monthlyBudget, parsePeriodStart, options };
   });
 
   app.get('/api/v1/budget/overview', async (request: FastifyRequest, reply: FastifyReply) => {
       const { parsePeriodStart, overviewService } = getServices(request);
     const requested = parsePeriodStart((request.query ?? {}) as Record<string, unknown>);
     return reply.send(overviewService.overview(requested));
+  });
+
+  app.get('/api/v1/budget/monthly', async (request, reply) => {
+    const query = (request.query ?? {}) as Record<string, unknown>;
+    if (Object.keys(query).some((key) => key !== 'month')) throw new ValidationError('存在未知查询字段。');
+    return reply.send(getServices(request).monthlyBudget.get(query['month']));
+  });
+  app.put('/api/v1/budget/monthly', async (request, reply) => {
+    if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+      throw new ValidationError('请提交完整预算。');
+    }
+    return reply.send(getServices(request).monthlyBudget.save(request.body as Record<string, unknown>));
   });
 
   // ── which cycles can be reviewed ───────────────────────────────────────────
@@ -117,6 +132,16 @@ export async function registerBudgetRoutes(
   });
 
   // ── salaries ───────────────────────────────────────────────────────────────
+  app.post('/api/v1/salaries/:id/correction', async (request, reply) => {
+    if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+      throw new ValidationError('请提交完整更正内容。');
+    }
+    const { db, options: serviceOptions } = getServices(request);
+    const corrected = new SalaryCorrectionService(db, serviceOptions).correct(
+      requireId(request), request.body as Record<string, unknown>, requireUserId(request));
+    return reply.status(201).send(corrected);
+  });
+
   app.get('/api/v1/salaries', async (_request: FastifyRequest, reply: FastifyReply) => {
       const { salaries } = getServices(_request);
     return reply.send({ items: salaries.list() });

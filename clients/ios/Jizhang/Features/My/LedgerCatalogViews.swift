@@ -124,20 +124,52 @@ import Combine
 }
 
 @MainActor struct LedgerSalariesView: View {
-    let api: APIClient
+    @ObservedObject var api: APIClient
+    @StateObject private var store = LedgerEntriesStore()
+    @State private var selectedBill: LedgerBillSelection?
+    @ObservedObject private var privacy = HomePrivacyStore.shared
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
+    private var query: LedgerEntriesQuery { .init(bills: LedgerBillQuery(), filter: .salary) }
+    private var readKey: LedgerEntriesStore.ReadKey { .init(identity: api.identity, revision: api.ledgerRevision, query: query) }
 
     var body: some View {
-        LedgerReadList(api: api, title: "工资记录", path: "/salaries", footer: "这里仅显示最近 200 笔工资。普通收入和退款请在「账单」中查看。") { (salary: LedgerSalary, metadata) in
-            NavigationLink { LedgerSalaryDetailView(api: api, salaryID: salary.id, metadata: metadata) } label: {
-                LedgerCatalogRow(title: salary.note.isEmpty ? "工资收入" : salary.note,
-                                 subtitle: LedgerFormat.date(salary.date) + " · " + metadata.accountName(salary.accountId),
-                                 symbol: "banknote", detail: LedgerFormat.money(salary.amountCents), kind: .income)
+        List {
+            if let error = store.error {
+                LedgerErrorView(message: error, showingPrevious: store.first != nil) { Task { await store.reload(api: api, query: query) } }
+            }
+            if store.loading && store.first == nil { LedgerLoadingView() }
+            if store.first != nil && store.items.isEmpty { LedgerEmptyView(title: "暂无工资记录") }
+            ForEach(store.items) { entry in
+                if case .salary(let account) = entry.destination {
+                    NavigationLink { LedgerSalaryDetailView(api: api, salaryID: entry.id.record, metadata: store.metadata) } label: {
+                        salaryRow(entry, account: account)
+                    }
+                } else if case .bill(_, let account) = entry.destination {
+                    Button { selectedBill = LedgerBillSelection(id: entry.id.record) } label: { salaryRow(entry, account: account) }
+                        .buttonStyle(.plain)
+                }
+            }
+            if store.hasMore && store.error == nil {
+                Button("加载更多工资") { Task { await store.next(api: api, query: query) } }.disabled(store.loading)
+            }
+            Section {
+                Text("包含独立工资和「记一笔」中工资分类的收入。退款优先按退款识别，普通收入不计为工资。历史误记可在工资详情中更正。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .jizhangThemedList().navigationTitle("工资记录").navigationBarTitleDisplayMode(.inline)
         .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
+        .ledgerBillDetail(api: api, selection: $selectedBill, metadata: store.metadata)
+        .task(id: readKey) { await store.reload(api: api, query: query, force: false) }
+        .refreshable { await store.reload(api: api, query: query) }
+    }
+
+    private func salaryRow(_ entry: LedgerEntry, account: String) -> some View {
+        LedgerCatalogRow(title: entry.note.isEmpty ? "工资收入" : entry.note,
+            subtitle: LedgerFormat.date(entry.date) + " · " + store.metadata.accountName(account),
+            symbol: "banknote", detail: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(entry.amountCents), kind: .income)
     }
 }
 
@@ -147,13 +179,17 @@ import Combine
     let metadata: LedgerMetadata
     @StateObject private var resource = LedgerResource<LedgerSalaryDetail>()
     @StateObject private var refreshedMetadata = LedgerResource<LedgerMetadata>()
+    @State private var correcting = false
+    @State private var corrected = false
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
     var body: some View {
         List {
-            if let salary = resource.value {
+            if corrected {
+                Text("已更正为收入账单，可返回账单查看。金额、账户和原有分配已保留。")
+            } else if let salary = resource.value {
                 Section("工资记录") {
                     LedgerFieldRow(title: "金额", value: LedgerFormat.money(salary.amountCents))
                     LedgerFieldRow(title: "账户", value: (refreshedMetadata.value ?? metadata).accountName(salary.accountId))
@@ -178,6 +214,14 @@ import Combine
                     Text("这笔工资没有独立的分配明细。请到「计划 → 分配与核对」查看分配记录。")
                         .font(.footnote).foregroundStyle(.secondary).jizhangThemedRow()
                 }
+                if salary.correctionSnapshot != nil && (salary.fundGrant == nil ||
+                    (salary.individualGrant != nil && salary.fundGrant?.status == "active")) {
+                    Section {
+                        Button("更正为普通收入或退款") { correcting = true }
+                    } footer: {
+                        Text("旧版「新增收入」可能把普通收入或退款记成工资。确认更正后移到对应账单，保持到账金额和已确认比例；退款需关联原支出。")
+                    }
+                }
             } else if resource.loading {
                 LedgerLoadingView().listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
@@ -191,6 +235,11 @@ import Combine
                 }.listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
         }.jizhangThemedList().navigationTitle("工资详情").navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $correcting) {
+                if let salary = resource.value {
+                    LedgerTransactionEditor(api: api, correctingSalary: salary) { corrected = true; correcting = false }
+                }
+            }
             .task { await load() }.refreshable { await load() }
             .onReceive(api.$ledgerRevision.dropFirst()) { _ in
                 Task {
@@ -200,6 +249,7 @@ import Combine
             }
     }
     private func load() async {
+        guard !corrected else { return }
         await resource.load {
             let salary: LedgerSalaryDetail = try await api.request("/salaries/" + LedgerURL.segment(salaryID))
             guard salary.id == salaryID else { throw LedgerDataError.invalidResponse }

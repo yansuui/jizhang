@@ -35,16 +35,18 @@ import UIKit
     }
 
     init(api: APIClient, transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil,
-         initialType: LedgerBillKind = .expense, onSaved: @escaping () -> Void) {
+         initialType: LedgerBillKind = .expense, correctingSalary: LedgerSalaryDetail? = nil, onSaved: @escaping () -> Void) {
         self.api = api
         self.onSaved = onSaved
-        self.editing = transaction != nil
-        _store = StateObject(wrappedValue: LedgerTransactionEditorStore(transaction: transaction, refundOf: refundOf, initialType: initialType))
+        self.editing = transaction != nil || correctingSalary != nil
+        _store = StateObject(wrappedValue: LedgerTransactionEditorStore(transaction: transaction, refundOf: refundOf,
+            initialType: initialType, correctingSalary: correctingSalary))
         _resolvedOriginals = State(initialValue: refundOf.map { [$0.id: $0] } ?? [:])
     }
 
     private var categories: [LedgerCategory] {
-        store.metadata.categories.filter { $0.type == store.draft.type.rawValue }
+        store.metadata.categories.filter { $0.type == store.draft.type.rawValue &&
+            (!store.isSalaryCorrection || ($0.id != "builtin-income-salary" && $0.name.trimmingCharacters(in: .whitespacesAndNewlines) != "工资")) }
     }
 
     private var blocked: Bool {
@@ -52,7 +54,7 @@ import UIKit
     }
 
     private var quickAmountOptions: [RefundQuickAmountOption] {
-        guard store.editorMode == .refund else { return [] }
+        guard !store.isSalaryCorrection, store.editorMode == .refund else { return [] }
         let ids = store.draft.refundLinkedTxIds
         let originals = ids.compactMap { resolvedOriginals[$0] }
         guard originals.count == ids.count else { return [] }
@@ -91,7 +93,7 @@ import UIKit
                     onTogglePin: togglePin,
                     onOpenRefundPicker: { activeSheet = .refundSources },
                     onOpenTags: { activeSheet = .tags },
-                    onOpenDateTime: { activeSheet = .dateTime },
+                    onOpenDateTime: { if !store.isSalaryCorrection { activeSheet = .dateTime } },
                     onToggleStyle: { styleStore.style = .cardForm },
                     onSave: { continueRecording in save(continueRecording: continueRecording) },
                     onDismiss: requestDismiss,
@@ -118,13 +120,19 @@ import UIKit
                     onTogglePin: togglePin,
                     onOpenRefundPicker: { activeSheet = .refundSources },
                     onOpenTags: { activeSheet = .tags },
-                    onOpenDateTime: { activeSheet = .dateTime },
+                    onOpenDateTime: { if !store.isSalaryCorrection { activeSheet = .dateTime } },
                     onToggleStyle: { styleStore.style = .keypad },
                     onSave: { continueRecording in save(continueRecording: continueRecording) },
                     onDismiss: requestDismiss,
                     onFinishReconciliation: { finish() },
                     onReviewConflict: { activeSheet = .conflict }
                 )
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if store.isSalaryCorrection {
+                Text("更正工资类型：请选择普通收入分类，或切到退款并关联原支出。保留原金额、日期、账户和已确认分配。")
+                    .font(.footnote).padding(12).background(.regularMaterial)
             }
         }
         .interactiveDismissDisabled(saveActionInFlight || store.exitDisposition != .allow)

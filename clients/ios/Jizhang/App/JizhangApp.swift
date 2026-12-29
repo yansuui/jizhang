@@ -374,7 +374,7 @@ struct MainTabView: View {
 
     private var homeStack: some View {
         NavigationStack(path: $homePath) {
-            HomeView(api: api, username: user.username, onRecord: triggerRecording, onSelectTab: { selectedTab = $0 })
+            HomeView(api: api, username: user.username, onRecord: triggerRecording, onSelectTab: { selectedTab = $0 }, userID: user.id)
                 .navigationDestination(for: HomeDestination.self) { destination in
                     switch destination {
                     case .profile: MyView(api: api, user: user, onLogout: onLogout)

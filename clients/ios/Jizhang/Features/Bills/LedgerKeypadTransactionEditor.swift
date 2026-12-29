@@ -154,7 +154,7 @@ struct LedgerKeypadTransactionEditor: View {
             Spacer(minLength: 4)
 
             SlidingFilterBar(
-                options: LedgerEditorMode.allCases.map { SlidingFilterOption(value: $0, title: $0.title) },
+                options: store.availableModes.map { SlidingFilterOption(value: $0, title: $0.title) },
                 selection: modeBinding,
                 style: .blackPill,
                 scrollable: false
@@ -209,7 +209,7 @@ struct LedgerKeypadTransactionEditor: View {
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(SpringCardButtonStyle(scale: 0.95, haptic: false))
-                .disabled(store.draft.amount.isEmpty)
+                .disabled(store.isSalaryCorrection || store.draft.amount.isEmpty)
                 .accessibilityLabel("清空金额")
                 .accessibilityIdentifier("ledger.editor.clearAmount")
             }
@@ -257,15 +257,18 @@ struct LedgerKeypadTransactionEditor: View {
                 }
                 .transition(.opacity)
             } else {
-                if store.editorMode == .refund && !quickAmountOptions.isEmpty && store.error == nil {
+                if !store.isSalaryCorrection && store.editorMode == .refund && !quickAmountOptions.isEmpty && store.error == nil {
                     LedgerRefundQuickAmountBar(options: quickAmountOptions, currentAmountText: store.draft.amount) { option in
                         store.setAmount(cents: option.cents)
                     }
                 }
                 if store.ready && !store.awaitingReconciliation {
                     metadataPillStrip(palette: palette)
-                    calculatorGrid(palette: palette)
-                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    if store.isSalaryCorrection { saveKey(palette: palette) }
+                    else {
+                        calculatorGrid(palette: palette)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             }
         }
@@ -308,12 +311,15 @@ struct LedgerKeypadTransactionEditor: View {
                     )
                 }
 
+                .disabled(store.isSalaryCorrection)
+
                 Button(action: onOpenDateTime) {
                     metadataPill(title: shortDateLabel, symbol: "calendar", highlighted: false, palette: palette)
                 }
                 .buttonStyle(.plain)
+                .disabled(store.isSalaryCorrection)
 
-                if !store.draft.isRefund {
+                if !store.draft.isRefund && !store.isSalaryCorrection {
                     Menu {
                         Button("不指定") { store.draft.purpose = nil }
                         ForEach(LedgerPurpose.allCases) { purpose in
