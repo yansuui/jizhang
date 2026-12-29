@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>付款截图识账 · 设置和审核示意</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px 12px 36px;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Noto Sans CJK SC",sans-serif;background:#e6ebe3;color:#1c241e}
+header,main{max-width:794px;margin:auto}header{padding:0 6px 19px}h1{font-size:22px;margin:0 0 4px}main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+article{background:#f5f6f3;border-radius:32px;padding:16px 16px 24px;box-shadow:0 5px 18px #182c1810}
+nav{position:relative;text-align:center;font-size:17px;font-weight:700;margin:4px 0 25px}nav span{position:absolute;left:0;font-size:15px;color:#366824;font-weight:500}
+section{padding:14px 15px;border-radius:16px;background:#fff}p,small,h2{display:block;margin:7px 5px 17px;color:#59655c;font-size:13px;font-weight:400}h2{margin:22px 6px 8px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}.toggle{display:block;flex:none;border-radius:20px;width:43px;height:25px;background:#36b957;padding:3px}.toggle:after{content:"";display:block;width:19px;height:19px;margin-left:auto;border-radius:50%;background:white}
+ol{margin:0;padding-left:22px}li+li{margin-top:12px}li::marker{font-weight:bold;color:#508021}
+.summary{border-block-end:1px solid #e3e8e0;padding-bottom:16px}.amount{color:#b93b22;font-size:21px;font-variant-numeric:tabular-nums}hr{border:0;border-top:1px solid #e6e9e4;margin:14px 0}aside{font-size:14px;padding:8px 0 0;color:#366824}.check{background:#d0f363;color:#263709;border-radius:100%;padding:2px 6px}.action{margin-top:24px;display:flex;gap:10px}.action b{background:#fff;border-radius:30px;text-align:center;padding:13px 16px}.action b:last-child{flex:1;background:#cdf34f;color:#23320a}article:last-of-type{display:flex;flex-direction:column}.gap{flex:1}
+@media(max-width:700px){main{grid-template-columns:1fr}header,main{max-width:400px}.gap{height:50px;flex:none}}
+</style>
+<header><h1>付款截图识账</h1><small style="margin:0">设置一次，付款后轻点两下手机背面，再核对入账。以下为示例数据。</small></header>
+<main>
+<article>
+<nav><span>‹ 设置</span>自动记账</nav>
+<section class="row">付款截图识账<i class="toggle"></i></section>
+<p>原图在本机识别，识别文字会发送至记账服务和已配置的 AI。</p>
+<section class="row">记住商户的分类和账户<i class="toggle"></i></section>
+<p>仅在本机为当前账号保存最近 100 个商户偏好。关闭此项会清除记录。</p>
+<h2>首次设置</h2>
+<section><ol><li>在系统「快捷指令」添加「截屏」。</li><li>添加「识别付款截图」，将截屏图像作为输入，保存为「付款记账」。</li><li>在「设置 → 辅助功能 → 触控 → 轻点背面」中绑定，也可使用操作按钮。</li></ol></section>
+<h2>付款后</h2><section>停留在支付成功页，轻点两下手机背面。不要截取聊天、密码或验证码。</section>
+</article>
+<article>
+<nav><span>关闭</span>付款识账</nav>
+<div class="row summary"><b>已选 1 / 共 1 笔</b><span class="amount" style="font-size:15px">支出 ¥128.50</span></div>
+<h2>2026年12月29日</h2>
+<section><div class="row"><b><span class="check">✓</span> 示例餐厅</b><b class="amount">−¥128.50</b></div><small>支出 · 12:36</small><hr>
+<div class="row">分类 <b>餐饮 / 午餐 ﹀</b></div><hr><div class="row">账户 <b>微信零钱 ﹀</b></div>
+</section>
+<p>点击账单可修改金额、时间和备注。确认前不会改变余额。</p>
+<div class="gap"></div><div class="action"><b>重选</b><b>确认记账（1 笔）</b></div>
+</article>
+</main></html>

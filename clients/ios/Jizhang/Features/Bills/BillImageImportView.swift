@@ -13,6 +13,8 @@ enum BillImportPresentation {
 @MainActor struct BillImageImportView: View {
     let api: APIClient
     var isModal = false
+    private var payment: PaymentCapture?
+    @State private var receivedPayment = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.jizhangThemePreset) private var preset
@@ -36,7 +38,8 @@ enum BillImportPresentation {
 
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
 
-    init(api: APIClient, isModal: Bool = false) {
+    init(api: APIClient, isModal: Bool = false, payment: PaymentCapture? = nil) {
+        self.payment = payment
         self.api = api
         self.isModal = isModal
         _store = StateObject(wrappedValue: BillImageImportStore(api: api))
@@ -71,7 +74,7 @@ enum BillImportPresentation {
                 committedView(count: count)
             }
         }
-        .navigationTitle("图片识账")
+        .navigationTitle(store.isPaymentCapture ? "付款识账" : "图片识账")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isModal {
@@ -100,7 +103,15 @@ enum BillImportPresentation {
         .onAppear {
             // Native pickers/full-screen children may temporarily make this view disappear.
             // Resume an interrupted load rather than retaining selected-but-unloaded identities.
-            if store.stage == .idle { beginPhotoLoad(pickerItems) }
+            if let payment, !receivedPayment {
+                receivedPayment = true
+                guard payment.apiIdentity == api.identity else { return }
+                if store.setPaymentImage(payment.image, preferences: PaymentCapturePreferences(scope: payment.scope)) {
+                    store.launchRecognition()
+                }
+            } else if store.stage == .idle, !store.isPaymentCapture {
+                beginPhotoLoad(pickerItems)
+            }
         }
         .onChange(of: pickerItems) { _, items in beginPhotoLoad(items) }
         .onChange(of: store.stage) { _, stage in
@@ -116,7 +127,10 @@ enum BillImportPresentation {
                 expandedDuplicateIds = []
             }
         }
-        .onDisappear { cancelPhotoLoad() }
+        .onDisappear {
+            cancelPhotoLoad()
+            if store.isPaymentCapture && store.stage != .review { store.cancelActive() }
+        }
     }
 
     // MARK: - Stage 1: Photo Selection
@@ -465,12 +479,50 @@ enum BillImportPresentation {
             categoryControl(candidate)
                 .padding(.leading, 56)
 
+            if store.isPaymentCapture {
+                paymentControls(candidate)
+                    .padding(.leading, 56)
+            }
+
             ForEach(candidate.warnings) { notice in
                 statusNoticeRow(candidate: candidate, notice: notice)
             }
         }
         .padding(.vertical, 4)
         .jizhangThemedRow()
+    }
+
+    @ViewBuilder private func paymentControls(_ candidate: BillImportCandidate) -> some View {
+        Menu {
+            ForEach(store.metadata.accounts.filter { $0.disabled != true }) { account in
+                Button(account.name) {
+                    var updated = candidate
+                    updated.accountId = account.id
+                    store.updateCandidate(updated)
+                }
+            }
+        } label: {
+            Label(candidate.accountId.map { store.metadata.accountName($0) } ?? "选择实际收付款账户",
+                  systemImage: "creditcard")
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .buttonStyle(.borderless)
+        .disabled(!store.canEditCandidates)
+
+        if let choice = store.previousChoice(for: candidate) {
+            Button {
+                store.applyPreviousChoice(id: candidate.id)
+            } label: {
+                let category = store.metadata.categoryName(choice.category)
+                let account = store.metadata.accountName(choice.account)
+                Label("采用上次选择 · " + category + " · " + account, systemImage: "clock.arrow.circlepath")
+                    .font(.footnote).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!store.canEditCandidates)
+        }
     }
 
     @ViewBuilder private func categoryControl(_ candidate: BillImportCandidate) -> some View {
@@ -571,7 +623,8 @@ enum BillImportPresentation {
 
     private func displaySubtitle(for candidate: BillImportCandidate) -> String {
         let acc = candidate.accountId.map { store.metadata.accountName($0) } ?? "未选账户"
-        var parts = [candidate.type?.title ?? "未选类型", acc]
+        var parts = [candidate.type?.title ?? "未选类型"]
+        if !store.isPaymentCapture { parts.append(acc) }
         if let date = candidate.date {
             parts.append(LedgerFormat.timeOnly(date))
         } else {

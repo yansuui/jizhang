@@ -289,6 +289,40 @@ struct StatisticsFlow {
     }
 }
 
+/// Calendar cells share one signed, ungrouped format. The detail card and VoiceOver
+/// always use the original cents, including when the grid uses a larger unit.
+enum StatisticsCalendarAmount {
+    static let abbreviationThreshold: Int64 = 1_000_000  // 1 万元
+
+    static func label(_ cents: Int64, kind: LedgerBillKind) -> String {
+        guard cents > 0 else { return "" }
+        let sign = kind == .income ? "+" : "−"
+        if cents < abbreviationThreshold {
+            let amount = StatisticsSlice.compactAmount(cents).dropFirst()
+            return sign + amount.replacingOccurrences(of: ",", with: "")
+        }
+
+        // Keep up to four digits and two decimal places. Promote 9999.5 万 to 1 亿.
+        var unit = abbreviationThreshold
+        var suffix = "万"
+        for next in ["亿", "万亿"] {
+            guard cents >= 9_999 * unit + unit / 2 else { break }
+            unit *= 10_000
+            suffix = next
+        }
+        let scale: Int64
+        switch cents / unit {
+        case 0..<100: scale = 100
+        case 100..<1_000: scale = 10
+        default: scale = 1
+        }
+        let step = unit / scale
+        let rounded = cents / step + (cents % step >= step / 2 ? 1 : 0)
+        let value = NSDecimalNumber(decimal: Decimal(rounded) / Decimal(scale))
+        return sign + value.stringValue + suffix
+    }
+}
+
 /// One Beijing calendar month, clipped to the report's exact half-open interval.
 /// Moving the calendar cursor never changes the report filter.
 struct StatisticsMonth {

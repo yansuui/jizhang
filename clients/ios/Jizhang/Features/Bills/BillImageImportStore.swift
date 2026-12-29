@@ -157,6 +157,8 @@ final class BillImageImportStore: ObservableObject {
     @Published private(set) var needsAIConfiguration = false
     @Published private(set) var frozenCommitOperationId: String?
 
+    private var paymentPreferences: PaymentCapturePreferences?
+    var isPaymentCapture: Bool { paymentPreferences != nil }
     private var frozenCommitItems: [BillBatchCreateItem]?
     private var generation = 0
     private var activeTask: Task<Void, Never>?
@@ -231,6 +233,18 @@ final class BillImageImportStore: ObservableObject {
         imageResults.filter { $0.status != "ok" }
     }
 
+    @discardableResult
+    func setPaymentImage(_ data: Data, preferences: PaymentCapturePreferences) -> Bool {
+        guard stage == .idle, sourceImages.isEmpty, isSessionCurrent() else { return false }
+        guard preferences.enabled, !data.isEmpty else {
+            errorMessage = (data.isEmpty ? PaymentCaptureError.invalidImage : .disabled).localizedDescription
+            return false
+        }
+        setImages([data])
+        paymentPreferences = preferences
+        return true
+    }
+
     func setImages(_ images: [Data]) {
         guard canReplaceImages else { return }
         setSourceImages(images.map { BillImportSourceImage(id: UUID().uuidString.lowercased(), data: $0) })
@@ -239,6 +253,7 @@ final class BillImageImportStore: ObservableObject {
     func setSourceImages(_ images: [BillImportSourceImage]) {
         guard canReplaceImages else { return }
         cancelActive()
+        paymentPreferences = nil
         var ids: Set<String> = []
         sourceImages = Array(images.filter { !$0.id.isEmpty && !$0.data.isEmpty && ids.insert($0.id).inserted }
             .prefix(Self.maxImages))
@@ -320,6 +335,12 @@ final class BillImageImportStore: ObservableObject {
                   Set(indices).isDisjoint(with: Set(summary.skippedImageIndices)) else {
                 throw LedgerDataError.invalidResponse
             }
+            if let paymentPreferences {
+                guard paymentPreferences.enabled else { throw PaymentCaptureError.disabled }
+                // A back tap can occur on the wrong screen. Check locally *before*
+                // retaining OCR for retry or sending any text to the parser.
+                try PaymentCapture.validate(summary.payloads[0].ocrText)
+            }
             cachedPayloads = summary.payloads
             skippedImageIndices = summary.skippedImageIndices
             await runParse(ticket: ticket)
@@ -347,6 +368,10 @@ final class BillImageImportStore: ObservableObject {
     }
 
     private func runParse(ticket: Int) async {
+        guard paymentPreferences?.enabled != false else {
+            errorMessage = PaymentCaptureError.disabled.localizedDescription
+            return
+        }
         let payloads = cachedPayloads
         let tz = timeZoneIdentifier()
         stage = .parsing(imageCount: payloads.count)
@@ -378,6 +403,13 @@ final class BillImageImportStore: ObservableObject {
                   }) else {
                 throw LedgerDataError.invalidResponse
             }
+            if isPaymentCapture {
+                guard response.items.count <= 1 else { throw PaymentCaptureError.unrecognized }
+                if let item = response.items.first {
+                    if item.note.contains("转账") { throw PaymentCaptureError.transfer }
+                    if item.isRefundCandidate || item.note.contains("退款") { throw PaymentCaptureError.refund }
+                }
+            }
             metadata = loadedMeta.forBillReview
             imageResults = response.imageResults
             candidates = response.items.map { dto in
@@ -386,6 +418,19 @@ final class BillImageImportStore: ObservableObject {
                     item.categoryId = nil
                     item.categorySuggested = false
                     item.selected = false
+                }
+                if isPaymentCapture {
+                    // A payment logo alone is not evidence of the debited account.
+                    let text = payloads[0].ocrText
+                    let hasAccountEvidence = metadata.accounts.contains { account in
+                        let name = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return account.id == item.accountId && account.disabled != true && name.count >= 2
+                            && !["微信", "支付宝", "微信支付", "支付宝支付"].contains(name) && text.contains(name)
+                    }
+                    if !hasAccountEvidence {
+                        item.accountId = nil
+                        item.selected = false
+                    }
                 }
                 return item
             }
@@ -397,6 +442,20 @@ final class BillImageImportStore: ObservableObject {
             stage = .idle
             applyParseError(error)
         }
+    }
+
+    func previousChoice(for item: BillImportCandidate) -> PaymentCapturePreferences.Choice? {
+        guard let source = cachedPayloads.first?.sourceHint else { return nil }
+        return paymentPreferences?.suggestion(for: item, source: source, metadata: metadata)
+    }
+
+    func applyPreviousChoice(id: String) {
+        guard canEditCandidates, var item = candidates.first(where: { $0.id == id }),
+              let choice = previousChoice(for: item) else { return }
+        item.accountId = choice.account
+        item.categoryId = choice.category
+        item.categorySuggested = false
+        updateCandidate(item)
     }
 
     func toggleSelection(id: String) {
@@ -483,6 +542,12 @@ final class BillImageImportStore: ObservableObject {
             guard response.operationId == commit.operationId, response.count == commit.items.count else {
                 throw LedgerDataError.invalidResponse
             }
+            if let paymentPreferences, let source = cachedPayloads.first?.sourceHint,
+               commit.items.count == 1, let item = commit.items.first, let candidate = candidates.first,
+               candidate.ledgerDuplicates.isEmpty, candidate.duplicateInBatch == nil, !candidate.isRefundCandidate {
+                paymentPreferences.record(item, source: source)
+            }
+            paymentPreferences = nil
             sourceImages = []
             resetReview()
             notifyLedgerChanged()
@@ -502,6 +567,7 @@ final class BillImageImportStore: ObservableObject {
     func clearMemory() {
         guard canDismiss else { return }
         cancelActive()
+        paymentPreferences = nil
         sourceImages = []
         resetReview()
         stage = .idle

@@ -3,6 +3,32 @@ import XCTest
 @testable import Jizhang
 
 final class NativePresentationGateTests: XCTestCase {
+    @MainActor func testPaymentCaptureRemainsInItsSessionAndCannotReplayAfterOpening() throws {
+        let owner = UUID()
+        let capture = PaymentCapture(apiIdentity: owner, scope: "fixture", image: Data([1]))
+        let other = UUID()
+        XCTAssertFalse(NativePresentationQueue(ownerIdentity: other).enqueue(.payment(capture), owner: other))
+        let queue = NativePresentationQueue(ownerIdentity: owner)
+        XCTAssertTrue(queue.enqueue(.payment(capture), owner: owner))
+        XCTAssertTrue(queue.enqueue(.payment(capture), owner: owner))
+        XCTAssertEqual(queue.requests.count, 1)
+        let request = try XCTUnwrap(queue.first)
+        let sheet = NativeRecordingSheet(requestID: request.id, payment: capture)
+        XCTAssertEqual(sheet.payment?.id, capture.id)
+        XCTAssertTrue(queue.beginPresentation(request.id))
+        XCTAssertTrue(queue.acknowledgeAppearance(sheet.requestID))
+        XCTAssertFalse(queue.enqueue(.payment(capture), owner: owner))
+    }
+
+    @MainActor func testPaymentIntentRejectsInvalidInputAndAcceptsSingleScreenshot() throws {
+        XCTAssertFalse(PaymentCaptureIntent.accepts(Data()))
+        XCTAssertFalse(PaymentCaptureIntent.accepts(Data([1, 2, 3])))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 32)).pngData { context in
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 32))
+        }
+        XCTAssertTrue(PaymentCaptureIntent.accepts(image))
+    }
+
     @MainActor func testWaitsForActualAvailabilityWithoutConsumingTheQueuedRoute() async throws {
         let owner = UUID()
         let queue = NativePresentationQueue(ownerIdentity: owner)

@@ -229,6 +229,36 @@ extension LedgerStatisticsTests {
         XCTAssertEqual(StatisticsSlice.compactAmount(9_007_199_254_740_991), "¥90,071,992,547,409.91")
     }
 
+    func testCalendarLabelsShowTheSameDigitsForBothDirections() {
+        let examples: [(Int64, String)] = [
+            (1, "0.01"), (9_999, "99.99"), (10_000, "100"), (12_500, "125"),
+            (12_540, "125.40"), (12_545, "125.45"), (99_999, "999.99"),
+            (100_000, "1000"), (999_999, "9999.99")
+        ]
+        for kind in LedgerBillKind.allCases {
+            XCTAssertEqual(StatisticsCalendarAmount.label(0, kind: kind), "")
+            let sign = kind == .income ? "+" : "−"
+            for (cents, digits) in examples {
+                XCTAssertEqual(StatisticsCalendarAmount.label(cents, kind: kind), sign + digits)
+            }
+        }
+    }
+
+    func testCalendarLargeAmountsRoundOnlyTheGridLabelAndPromoteUnits() {
+        let examples: [(Int64, String)] = [
+            (1_000_000, "1万"), (1_120_000, "1.12万"), (1_124_999, "1.12万"),
+            (1_125_000, "1.13万"), (12_345_678, "12.35万"), (123_456_789, "123.5万"),
+            (9_999_499_999, "9999万"), (9_999_500_000, "1亿"),
+            (12_345_678_900, "1.23亿"), (100_000_000_000_000, "1万亿"),
+            (9_007_199_254_740_991, "90.07万亿")
+        ]
+        for (cents, digits) in examples {
+            XCTAssertEqual(StatisticsCalendarAmount.label(cents, kind: .income), "+" + digits)
+            XCTAssertEqual(StatisticsCalendarAmount.label(cents, kind: .expense), "−" + digits)
+        }
+        XCTAssertEqual(LedgerFormat.money(1_125_000), "¥11,250.00")
+    }
+
     func testCalendarAndDrilldownAgreeOnIncomeExpensesAndAccount() throws {
         let window = try LedgerStatisticsFixture.report().window
         let month = StatisticsMonth(window: window, accountID: "cash", cursor: nil)

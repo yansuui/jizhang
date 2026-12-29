@@ -5,7 +5,7 @@ import UIKit
 @MainActor
 struct JizhangApp: App {
     @UIApplicationDelegateAdaptor(JizhangNotificationDelegate.self) private var notificationDelegate
-    @StateObject private var session = AppSession()
+    @StateObject private var session = AppSession.shared
     @StateObject private var reminders = DailyReminderStore.shared
     @StateObject private var themeStore = ThemeStore.shared
     @State private var selectedTab: JizhangTab = .home
@@ -23,7 +23,8 @@ struct JizhangApp: App {
         WindowGroup {
             Group {
                 if let api = session.api, let user = session.user {
-                    MainTabView(api: api, user: user, selectedTab: $selectedTab, homePath: $homePath, onLogout: {
+                    MainTabView(api: api, user: user, selectedTab: $selectedTab, homePath: $homePath,
+                                paymentCapture: $session.paymentCapture, onLogout: {
                         NativeWorkspaceSessions.clear(apiIdentity: api.identity)
                         ItemThumbnailCache.shared.clear()
                         reminders.deactivate()
@@ -227,7 +228,7 @@ enum AppPresentationSelection {
     static func selectedTab(for target: NativePresentationTarget, current: JizhangTab) -> JizhangTab {
         switch target {
         case .review: return .assistant
-        case .recording, .workspace: return current
+        case .recording, .payment, .workspace: return current
         }
     }
 }
@@ -245,6 +246,8 @@ struct MainTabView: View {
     // Each presented sheet carries the queue request it must acknowledge, so the acknowledgement
     // never depends on a second state read inside the sheet content.
     @State private var recording: NativeRecordingSheet?
+    @Binding private var paymentCapture: PaymentCapture?
+    @State private var presentedPaymentID: UUID?
     @State private var workspace: NativeWorkspaceSheet?
     // All routes into transfer details share one pending write, even for legacy
     // logins without an immutable user identifier and persistent checkpoint.
@@ -257,7 +260,9 @@ struct MainTabView: View {
     @State private var presentationRetryCounts: [UUID: Int] = [:]
 
     init(api: APIClient, user: AuthenticatedUser, selectedTab: Binding<JizhangTab>,
-         homePath: Binding<[HomeDestination]> = .constant([]), onLogout: @escaping () -> Void) {
+         homePath: Binding<[HomeDestination]> = .constant([]),
+         paymentCapture: Binding<PaymentCapture?> = .constant(nil), onLogout: @escaping () -> Void) {
+        _paymentCapture = paymentCapture
         self.api = api; self.user = user; self._selectedTab = selectedTab; self.onLogout = onLogout
         _homePath = homePath
         _transfers = StateObject(wrappedValue: LedgerTransferMutation(api: api, userID: user.id))
@@ -338,9 +343,8 @@ struct MainTabView: View {
         })
         .environment(\.jizhangCanManageInvitations, user.canManageInvitations)
         .environment(\.jizhangAccountScope, "\(api.baseURL.absoluteString)|\(user.id ?? user.username)")
-        .sheet(item: $recording, onDismiss: retryPendingPresentation) { sheet in
-            LedgerTransactionEditor(api: api, onSaved: { recording = nil })
-                .onAppear { presentation.acknowledgeAppearance(sheet.requestID) }
+        .sheet(item: $recording, onDismiss: recordingDidDismiss) { sheet in
+            recordingContent(sheet)
         }
         .sheet(item: $workspace, onDismiss: workspaceDidDismiss) { sheet in
             let route = sheet.route
@@ -355,7 +359,9 @@ struct MainTabView: View {
         }
         .onChange(of: reminders.owner?.apiIdentity) { _, identity in
             if identity != api.identity { workspaceCompletions.clear() }
+            else { queuePayment() }
         }
+        .onChange(of: paymentCapture?.id, initial: true) { _, _ in queuePayment() }
         .onChange(of: reminders.recordingLaunch?.id) { _, _ in queueRecording() }
         .onChange(of: reminders.reviewLaunch?.presentationID) { _, _ in queueReview() }
         .task {
@@ -438,6 +444,33 @@ struct MainTabView: View {
         }
     }
 
+    private func queuePayment() {
+        guard reminders.owner?.apiIdentity == api.identity, let paymentCapture,
+              paymentCapture.scope == PaymentCapture.scope(server: api.baseURL, userID: user.id) else { return }
+        presentation.enqueue(.payment(paymentCapture), owner: api.identity)
+    }
+
+    @ViewBuilder private func recordingContent(_ sheet: NativeRecordingSheet) -> some View {
+        if let capture = sheet.payment {
+            NavigationStack {
+                BillImageImportView(api: api, isModal: true, payment: capture)
+            }
+            .onAppear {
+                presentedPaymentID = capture.id
+                presentation.acknowledgeAppearance(sheet.requestID)
+            }
+        } else {
+            LedgerTransactionEditor(api: api, onSaved: { recording = nil })
+                .onAppear { presentation.acknowledgeAppearance(sheet.requestID) }
+        }
+    }
+
+    private func recordingDidDismiss() {
+        if let presentedPaymentID, paymentCapture?.id == presentedPaymentID { paymentCapture = nil }
+        presentedPaymentID = nil
+        retryPendingPresentation()
+    }
+
     private func queueRecording() {
         guard let intent = reminders.recordingLaunch, intent.apiIdentity == api.identity else { return }
         presentation.enqueue(.recording(intent), owner: api.identity)
@@ -475,6 +508,13 @@ struct MainTabView: View {
         switch current.target {
         case .workspace(let route):
             workspace = NativeWorkspaceSheet(requestID: current.id, route: route)
+        case .payment(let capture):
+            guard paymentCapture?.id == capture.id, capture.apiIdentity == api.identity,
+                  capture.scope == PaymentCapture.scope(server: api.baseURL, userID: user.id) else {
+                presentation.acknowledgeAppearance(current.id)
+                return
+            }
+            recording = NativeRecordingSheet(requestID: current.id, payment: capture)
         case .recording:
             // The recording sheet presents at the root, so the user keeps the tab they were on.
             recording = NativeRecordingSheet(requestID: current.id)

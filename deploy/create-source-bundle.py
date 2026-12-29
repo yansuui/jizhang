@@ -58,6 +58,8 @@ def allowed(relative: str, include_cutout: bool) -> bool:
         return False
     if relative.startswith(("packages/server/src/", "packages/shared/src/")):
         return relative.endswith(".ts")
+    if relative.startswith("packages/server/scripts/"):
+        return relative.endswith((".mjs", ".sh"))
     if include_cutout:
         if relative in CUTOUT_FILES:
             return True

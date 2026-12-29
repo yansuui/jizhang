@@ -3,6 +3,9 @@ import Foundation
 
 @MainActor
 final class AppSession: ObservableObject {
+    // The foreground App Intent and SwiftUI must use the exact same restored session.
+    static let shared = AppSession()
+    @Published var paymentCapture: PaymentCapture?
     @Published private(set) var api: APIClient?
     @Published private(set) var isBusy = false
     @Published private(set) var isRestoring = false
@@ -162,6 +165,7 @@ final class AppSession: ObservableObject {
         guard !isBusy, let client = api else { return }
         backgroundVerifyTask?.cancel()
         backgroundVerifyTask = nil
+        paymentCapture = nil
         client.assistantImageUploads?.deactivate(apiIdentity: client.identity)
         let ticket = begin(restoring: false)
         var logoutNotice: String?
@@ -187,6 +191,7 @@ final class AppSession: ObservableObject {
     }
 
     private func endSession() {
+        paymentCapture = nil
         backgroundVerifyTask?.cancel()
         backgroundVerifyTask = nil
         clearCachedUser()
@@ -222,6 +227,7 @@ final class AppSession: ObservableObject {
         }
         backgroundVerifyTask?.cancel()
         backgroundVerifyTask = nil
+        paymentCapture = nil
         api?.invalidate()
         let uploads = AssistantImageUploadCoordinator.shared
         try uploads.activate(api: client, user: user)

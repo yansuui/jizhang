@@ -276,6 +276,11 @@ struct ProfileAvatar: View {
                 NavigationLink { BookkeepingStyleSettingsView(store: style) } label: {
                     LabeledContent("记账方式", value: style.style.title)
                 }
+                NavigationLink {
+                    PaymentCaptureSettingsView(scope: PaymentCapture.scope(server: api.baseURL, userID: user.id))
+                } label: {
+                    Label("自动记账", systemImage: "text.viewfinder")
+                }
             }.jizhangThemedRow()
             Section("提醒与桌面") {
                 NavigationLink { DailyReminderSettingsView() } label: { Label("每日提醒", systemImage: "bell") }

@@ -5,6 +5,7 @@ import UIKit
 enum NativePresentationTarget: Equatable {
     case workspace(NativeWorkspaceRoute)
     case recording(DailyRecordingIntent)
+    case payment(PaymentCapture)
     case review(AssistantLaunchIntent)
 
     /// Two targets with the same key cannot wait in the queue at the same time; the newer one
@@ -17,6 +18,7 @@ enum NativePresentationTarget: Equatable {
         switch self {
         case .workspace(let route): return "workspace:" + route.id
         case .recording: return "recording"
+        case .payment: return "payment"
         case .review(let intent): return "review:" + intent.id
         }
     }
@@ -24,6 +26,7 @@ enum NativePresentationTarget: Equatable {
     var deliveryKey: String? {
         switch self {
         case .workspace: return nil
+        case .payment(let capture): return "payment:" + capture.id.uuidString
         case .recording(let intent): return "recording:" + intent.id.uuidString
         case .review(let intent): return "review:" + intent.presentationID.uuidString
         }
@@ -32,6 +35,7 @@ enum NativePresentationTarget: Equatable {
     func belongs(to identity: UUID) -> Bool {
         switch self {
         case .workspace: return true
+        case .payment(let capture): return capture.apiIdentity == identity
         case .recording(let intent): return intent.apiIdentity == identity
         case .review(let intent): return intent.apiIdentity == identity
         }
@@ -56,7 +60,10 @@ struct NativeRecordingSheet: Identifiable, Equatable {
     let id: UUID
     let requestID: UUID
 
-    init(requestID: UUID) {
+    let payment: PaymentCapture?
+
+    init(requestID: UUID, payment: PaymentCapture? = nil) {
+        self.payment = payment
         id = UUID()
         self.requestID = requestID
     }

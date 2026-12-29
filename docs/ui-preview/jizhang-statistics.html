@@ -71,12 +71,13 @@ body{background:linear-gradient(118deg,#f6f8f1,#e7ece9 64%,#f2f5f3);padding:27px
 .c .cal-head .date{display:flex;align-items:center;text-align:left;gap:10px}
 .c .cal-head .date>b{font-size:62px;font-weight:750;letter-spacing:-.085em;line-height:1.48}.c .date strong{font-size:18px}.c .cal-head .date small{display:block;color:var(--ink);opacity:.68;font-size:12px}
 .c .cal-head .brief{color:var(--ink);opacity:.7;font-size:12px}
-.c .calendar{padding:15px 11px 14px;box-shadow:0 4px 18px #1d3d5a0b}
-.c .week,.c .days{gap:4px}.c .week{margin-bottom:5px}.c .week span{font-weight:630}
-.c .days{height:321px}.c .day{display:flex;align-items:center;flex-direction:column;justify-content:center;gap:2px;border-radius:12px;font:inherit;font-weight:650;font-size:14px;line-height:1.22}
-.c .day{background:var(--faint);min-width:0}
-.c .day small{font-size:10px;letter-spacing:-.04em;font-weight:650;line-height:15px;width:100%;height:15px;border-radius:5px;background:color-mix(in srgb,currentColor var(--heat),var(--card))}
+.c .calendar{padding:12px 8px;box-shadow:0 4px 18px #1d3d5a0b}
+.c .week,.c .days{gap:5px 3px;grid-template-columns:repeat(7,minmax(0,1fr))}.c .week{margin-bottom:5px}.c .week span{font-weight:630}
+.c .days{height:345px}.c .day{display:flex;align-items:center;flex-direction:column;justify-content:center;gap:2px;border-radius:12px;font:inherit;font-weight:650;font-size:14px;line-height:1.22}
+.c .day{min-width:0;border-radius:9px;container-type:inline-size}
+.c .day small{font-size:min(11px,calc(168cqw / var(--digits)));font-weight:600;letter-spacing:-.02em;white-space:nowrap;line-height:17px;width:100%;height:17px;border-radius:5px;background:color-mix(in srgb,currentColor var(--heat),var(--card))}
 .c .day small:empty{background:none}
+.c .unitHint{text-align:center;font-size:12px;color:var(--muted);margin-top:10px}
 .c .incoming{color:var(--plus)}.c .outgoing{color:var(--neg)}
 .c .day .incoming{color:color-mix(in srgb,var(--plus) 68%,var(--ink))}
 .c .day .outgoing{color:color-mix(in srgb,var(--neg) 68%,var(--ink))}
@@ -84,7 +85,7 @@ body{background:linear-gradient(118deg,#f6f8f1,#e7ece9 64%,#f2f5f3);padding:27px
 .c .values b{font-size:15px;display:block;letter-spacing:-.04em}
 .c .dayTotals{display:flex;justify-content:space-between;font-size:14px;padding:6px 0 9px}
 .c .more{font-size:12px;color:var(--muted);margin-top:6px}
-.c .day.selected{outline-offset:1px;outline-width:2px}.c .day.selected:before{display:none}
+.c .day.selected{outline-offset:0;outline-width:1.5px}.c .day.selected:before{display:none}
 .c .legend{margin:14px 3px 0}.c .legend button{gap:3px;display:flex;flex:1;flex-direction:column;align-items:center;font-size:12px}
 .c .dayInfo{margin-top:13px;flex:1;display:flex;flex-direction:column}.c .dayCard{display:flex;flex-direction:column;flex:1;padding:15px 16px 11px}
 .dailyHeader{text-align:left;padding-bottom:9px;margin-bottom:3px;border-bottom:1px solid var(--border)}
@@ -100,7 +101,7 @@ footer{margin-top:23px}.jump{display:none}
 }
 @container (max-width:278px){
 .a .tiles:first-child .tile b{font-size:19px}.a .tiles:nth-child(2) .tile b{font-size:13px}.a .tiles:first-child .tile:first-child b{font-size:23px}.a .totals b{font-size:17px}.a .totals button{padding:12px}
-.c .calendar{padding:13px 6px}.c .day small{font-size:9px}.c .day{border-radius:9px}.c .cal-head .date>b{font-size:44px}.c .values b{font-size:13px}.c .dayCard{padding:13px 11px}.c .tx .timestamp{font-size:10px}
+.c .calendar{padding:13px 6px}.c .day{border-radius:9px}.c .cal-head .date>b{font-size:44px}.c .values b{font-size:13px}.c .dayCard{padding:13px 11px}.c .tx .timestamp{font-size:10px}
 .b .branch b{font-size:18px}.outlets .dest b{font-size:11px}.screen .bigNum{font-size:34px}.top .pill{padding:0 7px}.top h2{font-size:18px!important}
 }
 @media(max-width:1180px){main,header,footer{max-width:824px}main{grid-template-columns:1fr 1fr;gap:26px}article:last-child{width:calc(50% - 13px)}}
@@ -113,7 +114,7 @@ article,article:last-child{display:block;width:100%;scroll-margin-top:65px;margi
 .jump a:nth-child(2){background:#192520;color:white}.jump a:first-child{background:#ccf54d}.jump a:last-child{background:#b4e1ff}
 header h1{font-size:17px!important}footer{margin-top:13px}.theme button{width:18px;height:18px}.heading .code{font-size:12px;width:23px;height:23px;line-height:23px}
 }
-@media(max-width:350px){.screen{padding-left:10px;padding-right:10px}.heading{gap:7px}.heading h2{font-size:15px}.heading p{font-size:11px}.c .dayCard{padding:13px 10px}.c .days{height:249px}}
+@media(max-width:350px){.screen{padding-left:10px;padding-right:10px}.heading{gap:7px}.heading h2{font-size:15px}.heading p{font-size:11px}.c .dayCard{padding:13px 10px}}
 
 body{min-height:100vh;padding:15px 12px;background:linear-gradient(120deg,#f7f9f4,#e7ece8)}
 header,footer,main{max-width:430px;width:100%;margin:auto}
@@ -131,7 +132,7 @@ main article:last-child{width:100%;display:block;margin:0}
 .a .tree{flex:auto;height:369px}.b .rivers{flex:auto;height:340px}.c .dayInfo{min-height:196px}
 .screen .shade{align-items:flex-end}.screen .sheet{position:sticky;bottom:0;max-height:min(76vh,580px)}
 footer{color:#5e695e;padding:0 6px;font-size:12px}
-@media(max-width:450px){body{padding:11px 5px}main{margin:12px auto}.screen{padding:0 12px 15px;min-height:710px;border-radius:24px}.theme button{width:17px;height:17px}.a .tree{height:340px}.b .rivers{height:310px}.selector button{font-size:13px}.screen .top{height:58px}.c .days{height:296px}}
+@media(max-width:450px){body{padding:11px 5px}main{margin:12px auto}.screen{padding:0 12px 15px;min-height:710px;border-radius:24px}.theme button{width:17px;height:17px}.a .tree{height:340px}.b .rivers{height:310px}.selector button{font-size:13px}.screen .top{height:58px}}
 @media(max-width:348px){.selector button{gap:3px}.selector button svg{width:13px}.screen{padding-left:9px;padding-right:9px}}
 </style></head>
 <body><header><div class="flex mast"><div class="mark align"><svg width="30" height="30" viewBox="0 0 32 32" fill="currentColor"><rect x="3" y="5" width="14" height="14" rx="4"/><rect x="19" y="5" width="10" height="14" rx="4" opacity=".65"/><rect x="3" y="21" width="26" height="7" rx="3.5"/></svg></div><h1>Jizhang<span>收支统计</span></h1></div><div class="prefs"><span id="themeName"></span><div class="theme"></div></div></header>
@@ -167,12 +168,12 @@ const cats=['居住','餐饮','购物','交通','娱乐'],amounts=[3200,2056,136
 const expenses=[
  [[5,2800,'房租'],[13,295,'物业费'],[22,105,'水电费']],
  [[1,65],[2,80],[4,116],[5,122],[6,36],[7,66],[9,95],[10,75],[11,150],[12,56],[14,84],[15,110],[16,43],[18,130],[19,275],[21,32],[22,51],[23,105],[25,68],[26,134],[28,50],[29,65],[30,48]],
- [[4,120,'日用品'],[12,988,'运动鞋'],[23,252,'衣物']],
+ [[4,120,'日用品'],[12,687.45,'运动鞋'],[23,552.55,'衣物']],
  [[1,236],[6,48],[9,124],[12,82],[15,36],[19,48],[22,24],[26,296],[29,30]],
  [[6,188],[17,76],[20,136],[25,290]]
 ];
 const rows=expenses.flatMap((a,i)=>a.map(r=>({day:r[0],v:r[1],name:r[2]||cats[i],cat:i})));
-const daily=Array.from({length:30},(_,j)=>rows.filter(r=>r.day===j+1).reduce((s,r)=>s+r.v,0));
+const daily=Array.from({length:30},(_,j)=>rows.filter(r=>r.day===j+1).reduce((s,r)=>s+Math.round(r.v*100),0)/100);
 const names=['分类','流向','日历'];
 const receipts=[
  {day:3,name:'兼职',v:1500,time:'18:30'},
@@ -275,8 +276,24 @@ function billList(s){
  ${tx||'<div class="empty align">这一天没有收支</div>'}
  ${r.length>3?'<button class="more" data-pop="day">仅列最近三笔，点日期查看全部。</button>':''}</div>`
 }
+function calendarAmount(v,income){
+ if(!v)return '';
+ const sign=income?'+':'−',cents=Math.round(v*100);
+ if(cents<1000000)return sign+v.toFixed(cents%100?2:0);
+ let unit=1000000,suffix='万';
+ for(const next of ['亿','万亿']){
+   if(cents<9999.5*unit)break;
+   unit*=10000;suffix=next
+ }
+ const scale=cents<100*unit?100:cents<1000*unit?10:1;
+ return sign+Math.round(cents/(unit/scale))/scale+suffix
+}
 function diaryView(s){
- const badge=(v,peak,income)=>`<small class="${income?'incoming':'outgoing'}" style="--heat:${8+22*Math.sqrt(v/peak)}%">${v?(income?'+':'−')+v:''}</small>`;
+ const badge=(v,peak,income)=>{
+   const label=calendarAmount(v,income);
+   const digits=label.replace(/[万亿]/g,'00').length||1;
+   return `<small class="${income?'incoming':'outgoing'}" style="--digits:${digits};--heat:${8+22*Math.sqrt(v/peak)}%">${label}</small>`
+ };
  const day=(n,i)=>`<button class="day ${s.day===i+1?'selected':''}" aria-pressed="${s.day===i+1}" data-day="${i+1}" aria-label="9月${i+1}日 收入${incomes[i]}元 支出${n}元">${i+1}${badge(incomes[i],peakIncome,true)}${badge(n,peakExpense,false)}</button>`;
  return `<div class="row cal-head"><button class="date" data-pop="month"><b>09</b><span><strong>月</strong><small>2026</small></span></button>
  <div class="values"><button data-pop="income"><span class="brief">月收入</span><b>¥12,850</b></button>
@@ -284,10 +301,11 @@ function diaryView(s){
  <div class="card calendar"><div class="week">${[...'一二三四五六日'].map(i=>'<span>'+i+'</span>').join('')}</div>
  <div class="days"><i></i>${daily.map(day).join('')}</div>
  <div class="flex legend"><button data-pop="peakIncome"><b class="incoming">+ 收入最高</b>${money(peakIncome)}</button>
- <button data-pop="peak"><b class="outgoing">− 支出最高</b>${money(peakExpense)}</button></div></div>
+ <button data-pop="peak"><b class="outgoing">− 支出最高</b>${money(peakExpense)}</button></div>
+ ${Math.max(peakIncome,peakExpense)>=10000?'<div class="unitHint">万元及以上显示约数，点日期查看准确金额</div>':''}</div>
  <div class="dayInfo" aria-live="polite">${billList(s)}</div>`
 }
-const state={mode:0,dark:false,day:12,theme:0};
+const state={mode:location.hash==='#calendar'?2:0,dark:false,day:12,theme:0};
 function paint(){
  const s=state,i=s.mode,el=qs('article');
  el.innerHTML=`<div class="screen ${'abc'[i]} ${s.dark?'dark':''}" style="${color(s)}">
@@ -330,5 +348,5 @@ function chooseTheme(j){
 qs('.theme').innerHTML=themes.map(([n,a])=>'<button style="--t:#'+a.split(' ')[6]+'" aria-label="'+n+'" title="'+n+'"></button>').join('');
 all('.theme button').forEach((b,j)=>b.onclick=()=>chooseTheme(j));
 function reset(){Object.assign(state,{mode:0,dark:false,day:12});chooseTheme(0)}
-qs('#reset').onclick=reset;document.onkeydown=e=>{if(e.key==='Escape')all('.shade').forEach(el=>el.remove())};reset()
+qs('#reset').onclick=reset;document.onkeydown=e=>{if(e.key==='Escape')all('.shade').forEach(el=>el.remove())};chooseTheme(0)
 </script></body></html>

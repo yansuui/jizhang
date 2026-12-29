@@ -47,6 +47,7 @@ import SwiftUI
     @Binding var selection: String?
     @StateObject private var summaries = LedgerResource<[String: LedgerDaySummary]>()
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var amountHeight: CGFloat = 17
 
     var body: some View {
         VStack(spacing: 12) {
@@ -89,7 +90,7 @@ import SwiftUI
             }
         } else {
             VStack(spacing: 12) {
-                let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
+                let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 3), count: 7)
                 LazyVGrid(columns: columns, spacing: 5) {
                     ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { label in
                         Text(label).font(.caption).foregroundStyle(.secondary)
@@ -108,9 +109,14 @@ import SwiftUI
                         peakLabel("+ 收入最高", amount: peaks.income, tint: palette.incomeTint)
                         peakLabel("− 支出最高", amount: peaks.expense, tint: palette.expenseTint)
                     }
+                    if max(peaks.income, peaks.expense) >= StatisticsCalendarAmount.abbreviationThreshold {
+                        Text("万元及以上显示约数，点日期查看准确金额")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 12)
             .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             if let selected {
                 let summary = values[selected.id]
@@ -142,22 +148,19 @@ import SwiftUI
     // Scale each direction independently so a salary cannot wash out everyday expenses.
     @ViewBuilder private func amountBadge(_ amount: Int64, peak: Int64, kind: LedgerBillKind) -> some View {
         if amount > 0, peak > 0 {
-            let sign = kind == .income ? "+" : "−"
             let tint = kind == .income ? palette.incomeTint : palette.expenseTint
             let fill = tint.opacity(0.08 + 0.22 * sqrt(Double(amount) / Double(peak)))
-            let compact = String(StatisticsSlice.compactAmount(amount).dropFirst())
-            ViewThatFits(in: .horizontal) {
-                Text(sign + compact).fixedSize()
-                Text(sign + compact.replacingOccurrences(of: ",", with: "")).fixedSize()
-                Text(kind == .income ? "+收" : "−支")
-            }
-            .font(.caption2.weight(.semibold)).monospacedDigit()
-            .foregroundStyle(palette.readableTint(tint, on: fill, minimumContrast: 4.5))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 1)
-            .background(fill, in: RoundedRectangle(cornerRadius: 5))
+            Text(StatisticsCalendarAmount.label(amount, kind: kind))
+                .font(.caption2.weight(.semibold)).monospacedDigit()
+                .fontWidth(.condensed)
+                .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.55)
+                .foregroundStyle(palette.readableTint(tint, on: fill, minimumContrast: 4.5))
+                .padding(.horizontal, 1)
+                .frame(maxWidth: .infinity)
+                .frame(height: amountHeight)
+                .background(fill, in: RoundedRectangle(cornerRadius: 5))
         } else {
-            Text(" ").font(.caption2).padding(.vertical, 1)
+            Color.clear.frame(height: amountHeight)
         }
     }
 
@@ -170,14 +173,14 @@ import SwiftUI
             selection = day.id
         } label: {
             VStack(spacing: 2) {
-                Text(String(day.number)).font(.subheadline.weight(.semibold))
+                Text(String(day.number)).font(.subheadline.weight(.semibold)).monospacedDigit()
                 amountBadge(income, peak: peaks.income, kind: .income)
                 amountBadge(expense, peak: peaks.expense, kind: .expense)
             }
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: 56)
-            .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Color.primary : .clear, lineWidth: 2))
+            .contentShape(Rectangle())
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected ? Color.primary : .clear, lineWidth: 1.5))
         }
         .buttonStyle(.plain)
         .disabled(!day.included)

@@ -55,6 +55,112 @@ final class BillImageImportStoreTests: XCTestCase {
         ], accounts: [])
     }
 
+    func testPaymentCaptureChecksScreenLocallyBeforeParsingAndDoesNotWriteOnCancel() async throws {
+        let suite = "payment-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PaymentCapturePreferences(scope: "fixture", defaults: defaults)
+        let ocr = MockOCR(summary: .init(payloads: [], skippedImageIndices: []))
+        let parser = MockParser { _, _ in
+            XCTFail("No unrelated OCR may reach the parser")
+            throw LedgerDataError.invalidResponse
+        }
+        let committer = MockCommitter { _, _ in
+            XCTFail("No automatic write")
+            throw LedgerDataError.invalidResponse
+        }
+        let store = BillImageImportStore(ocrEngine: ocr, parser: parser, committer: committer,
+            loadMetadata: { Self.metadata }, notifyLedgerChanged: { XCTFail("No write") })
+        XCTAssertFalse(store.setPaymentImage(Data([1]), preferences: settings))
+        settings.enabled = true
+        for text in ["聊天记录", "付款成功 10 元 验证码", "转账成功 10 元", "退款到账 10 元"] {
+            ocr.summary = .init(payloads: [.init(index: 0, ocrText: text, sourceHint: .wechat)], skippedImageIndices: [])
+            XCTAssertTrue(store.setPaymentImage(Data([1]), preferences: settings))
+            await store.startRecognition()
+            XCTAssertEqual(store.stage, .idle)
+            XCTAssertNotNil(store.errorMessage)
+            XCTAssertTrue(store.cachedPayloads.isEmpty)
+            store.clearMemory()
+            XCTAssertFalse(store.isPaymentCapture)
+        }
+        XCTAssertEqual(parser.callCount, 0)
+        XCTAssertTrue(committer.recordedOperationIds.isEmpty)
+    }
+
+    func testPaymentCaptureRequiresConfirmationAndOnlyRemembersAcknowledgedChoices() async throws {
+        let suite = "payment-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = try XCTUnwrap(URL(string: "https://example.com"))
+        let scope = try XCTUnwrap(PaymentCapture.scope(server: server, userID: "first"))
+        XCTAssertNil(PaymentCapture.scope(server: server, userID: nil))
+        XCTAssertNotEqual(scope, PaymentCapture.scope(server: server, userID: "second"))
+        XCTAssertNotEqual(scope, PaymentCapture.scope(server: try XCTUnwrap(URL(string: "http://localhost")), userID: "first"))
+        let settings = PaymentCapturePreferences(scope: scope, defaults: defaults)
+        settings.enabled = true
+        settings.remember = true
+        let meta = LedgerMetadata(categories: Self.metadata.categories, accounts: [
+            LedgerAccount(id: "wallet", name: "微信零钱", type: 3, initialBalanceCents: 0, isBuiltin: false)
+        ])
+        let ocr = MockOCR(summary: .init(payloads: [
+            .init(index: 0, ocrText: "微信支付成功 128.50 元", sourceHint: .wechat)
+        ], skippedImageIndices: []))
+        let parser = MockParser { _, _ in
+            let dto = BillOCRCandidateDTO(candidateId: "item", imageIndex: 0, type: 0, amountCents: 12_850,
+                date: 1_766_160_000_123, categoryId: "cat-1", accountId: "wallet", note: "示例餐厅", tags: [],
+                isRefundCandidate: false, missing: [], duplicateInBatch: nil, ledgerDuplicates: [], defaultSelected: true)
+            return BillOCRParseResponse(items: [dto], imageResults: [
+                .init(imageIndex: 0, status: "ok", extractedCount: 1, errorCode: nil, errorMessage: nil)
+            ], totalExtracted: 1)
+        }
+        var first = true
+        var bumps = 0
+        let committer = MockCommitter { op, items in
+            XCTAssertEqual(items.map(\.amountCents), [12_850])
+            if first {
+                first = false
+                throw APIError(status: 0, code: "TIMEOUT", message: "连接超时")
+            }
+            return .init(operationId: op, count: items.count)
+        }
+        let store = BillImageImportStore(ocrEngine: ocr, parser: parser, committer: committer,
+            loadMetadata: { meta }, notifyLedgerChanged: { bumps += 1 })
+        XCTAssertTrue(store.setPaymentImage(Data([1]), preferences: settings))
+        XCTAssertFalse(store.setPaymentImage(Data([2]), preferences: settings))
+        await store.startRecognition()
+        let missing = try XCTUnwrap(store.candidates.first)
+        XCTAssertNil(missing.accountId, "Payment platform alone must not select a wallet")
+        XCTAssertTrue(store.selectedCandidates.isEmpty)
+        XCTAssertTrue(committer.recordedOperationIds.isEmpty)
+        var completed = missing
+        completed.accountId = "wallet"
+        XCTAssertTrue(store.updateCandidate(completed))
+        await store.commitSelected()
+        XCTAssertTrue(store.isCommitFrozen)
+        XCTAssertEqual(bumps, 0)
+        XCTAssertNil(store.previousChoice(for: missing))
+        await store.commitSelected()
+        XCTAssertEqual(Set(committer.recordedOperationIds).count, 1)
+        XCTAssertEqual(bumps, 1)
+        XCTAssertEqual(store.stage, .committed(count: 1))
+        XCTAssertNotNil(settings.suggestion(for: missing, source: .wechat, metadata: meta))
+        XCTAssertNil(settings.suggestion(for: missing, source: .alipay, metadata: meta))
+        XCTAssertNil(settings.suggestion(for: missing, source: .wechat, metadata: Self.metadata))
+        let other = PaymentCapturePreferences(scope: "other", defaults: defaults)
+        other.enabled = true
+        other.remember = true
+        XCTAssertNil(other.suggestion(for: missing, source: .wechat, metadata: meta))
+        store.clearMemory()
+        XCTAssertTrue(store.setPaymentImage(Data([2]), preferences: settings))
+        await store.startRecognition()
+        store.applyPreviousChoice(id: "item")
+        XCTAssertEqual(store.candidates.first?.accountId, "wallet")
+        settings.remember = false
+        settings.remember = true
+        XCTAssertNil(settings.suggestion(for: missing, source: .wechat, metadata: meta))
+        XCTAssertEqual(bumps, 1)
+    }
+
     func testCategorySuggestionsRequireReviewAndOnlyLiveSameDirectionLeavesCanBeCommitted() async throws {
         let ocr = MockOCR(summary: BillOCRExtractionSummary(
             payloads: [BillOCRImagePayload(index: 0, ocrText: "午餐", sourceHint: .auto)], skippedImageIndices: []))
