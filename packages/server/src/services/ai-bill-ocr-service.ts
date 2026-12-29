@@ -414,6 +414,24 @@ function parseDate(value: unknown, nowMs: number, timeZone: string | null): numb
   return result;
 }
 
+// Vision separates columns with " | " and can put the label, date and clock on
+// consecutive lines. Ignore status bar clocks, order creation and ambiguous labels.
+function paymentTimestamp(text: string, nowMs: number, timeZone: string | null): number | null {
+  const parts = text.normalize('NFKC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t|]+/g, ' ')
+    .split(/^ *(?:付款|支付|交易) *(?:成功)? *时间/m);
+  if (parts.length !== 2 || !parts[1]) return null;
+
+  const value = parts[1]
+    .replace(/^ *:? *\n? */, '')
+    .replace(/^(\d{4}) *年 *(\d{1,2}) *月 *(\d{1,2}) *日/, '$1-$2-$3 ')
+    .replace(/ *[./-] */g, '-')
+    .replace(/ *: */g, ':');
+  const match = /^(\d{4}-\d{1,2}-\d{1,2})(?: +|T| *\n *)(\d{1,2}:\d{2}(?::\d{2})?) *(?:\n|$)/.exec(value);
+  return match ? parseDate(`${match[1]} ${match[2]}`, nowMs, timeZone) : null;
+}
+
 function matchCategory(
   record: Record<string, unknown>,
   type: 0 | 1 | null,
@@ -493,7 +511,7 @@ export class AiBillOcrService {
 
   private normalizeImageItems(
     raw: unknown,
-    imageIndex: number,
+    image: ParsedImageInput,
     categories: readonly CategoryChoice[],
     accounts: readonly AccountChoice[],
     nowMs: number,
@@ -502,6 +520,8 @@ export class AiBillOcrService {
     const envelope = asRecord(raw);
     const list = envelope['items'];
     if (!Array.isArray(list)) throw new AiResponseInvalidError();
+    const imageIndex = image.index;
+    const paidAt = list.length === 1 ? paymentTimestamp(image.ocrText, nowMs, timeZone) : null;
 
     const normalized: Omit<AiBillOcrCandidate, 'duplicateInBatch' | 'ledgerDuplicates' | 'defaultSelected'>[] = [];
     for (let i = 0; i < list.length; i += 1) {
@@ -515,7 +535,8 @@ export class AiBillOcrService {
       const parsedType = declaredMissing.has('type') ? null : parseType(record['type']);
       const type = isRefundCandidate && parsedType === null ? TYPE_INCOME : parsedType;
       const amountCents = declaredMissing.has('amount') ? null : parseAmount(record);
-      const date = declaredMissing.has('date') ? null : parseDate(record['date'], nowMs, timeZone);
+      const modelDate = declaredMissing.has('date') ? null : parseDate(record['date'], nowMs, timeZone);
+      const date = type === TYPE_EXPENSE && !isRefundCandidate ? paidAt ?? modelDate : modelDate;
 
       const rawAccId = declaredMissing.has('account') ? null : record['accountId'];
       const accountId =
@@ -639,7 +660,7 @@ export class AiBillOcrService {
         const raw = await this.provider.complete(stored, secret, context, {
           timeoutMs: Math.min(stored.timeoutMs, remainingMs),
         });
-        const items = this.normalizeImageItems(raw, image.index, categories, accounts, nowMs, timeZone);
+        const items = this.normalizeImageItems(raw, image, categories, accounts, nowMs, timeZone);
         baseCandidates.push(...items);
         imageResults.push({
           imageIndex: image.index,

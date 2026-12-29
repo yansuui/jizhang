@@ -12,8 +12,9 @@ import SwiftUI
             }
             Section("首次设置") {
                 Label("打开系统「快捷指令」，点右上角加号，添加「截屏」操作。", systemImage: "1.circle")
-                Label("在下一步搜索「识别付款截图」，将上一步的截屏图像作为输入，保存为「付款记账」。", systemImage: "2.circle")
-                Label("打开系统「设置 → 辅助功能 → 触控 → 轻点背面」，将轻点两下设为「付款记账」。支持操作按钮的机型也可绑定。", systemImage: "3.circle")
+                Label("紧接着添加「识别付款截图」。检查「识别」后面是否显示第一步的「截屏」变量。", systemImage: "2.circle")
+                Label("如果仍显示「付款截图」或运行时提示「选取」，在编辑页长按第二步的输入框，选择变量，再点第一步下方的「截屏」结果。", systemImage: "link")
+                Label("保存为「付款记账」。在系统「设置 → 辅助功能 → 触控 → 轻点背面」中绑定轻点两下，也可绑定操作按钮。", systemImage: "3.circle")
             }.jizhangThemedRow()
             Section("付款后") {
                 Label("停留在微信或支付宝的支付成功页，轻点手机背面两下。请核对金额、时间和实际扣款账户，确认后才入账。", systemImage: "hand.tap")

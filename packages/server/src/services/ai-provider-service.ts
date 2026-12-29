@@ -215,6 +215,7 @@ function systemPrompt(context: AiPromptContext): string {
       '自动忽略：月/日收支汇总栏、余额与可用额度、信用卡还款、本人账户互转、零钱通/余额宝存取、理财申赎与工资发放。',
       '普通收入和退款的 type 为 income，消费为 expense。仅明确退款（如“退款/已退款/售后退款”）时 isRefundCandidate 为 true，其他记录为 false。',
       'amountYuan 使用正数元；date 必须保留截图中的真实交易时间，格式为 YYYY-MM-DD HH:mm:ss 或 YYYY-MM-DD HH:mm（例如截图出现“12-22 14:35”、“今天 09:20”、“昨天 18:05”、“2026年12月22日 14:35:18”等时，结合当前时间换算为完整日期时间，不要抹成 00:00；仅当截图完全未显示时分时才填 YYYY-MM-DD；完全缺失日期则填 null）；note 用简洁商户名/摘要（不超过 200 字）。',
+      '付款详情优先读取付款时间、支付时间或交易时间，标签和值可能被竖线或换行分隔。不要把手机状态栏时间、订单创建时间或当前时间当作付款时间。只有时分且没有交易日期依据时，date 填 null，missing 包含 date。',
       '逐笔根据商户、商品和摘要匹配可用分类，截图无需出现分类名称。expense 对应 type=0，income 对应 type=1。结合 parentName 判断子分类含义，categoryId 原样填写同方向末级分类的 id，不能填名称或上级。不要因为账户未知而省略分类。',
       'accountId 只能从可用账户中选择明确匹配的 ID。不确定的字段填 null，并把缺失项名（amount/type/category/account/date）列入 missing。',
       `当前时间：${currentDateTime}。`,

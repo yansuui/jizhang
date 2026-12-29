@@ -561,6 +561,74 @@ describe('POST /api/v1/ai/bill-ocr/parse', () => {
     expect(body.items[1].missing).toEqual(expect.arrayContaining(['type', 'category', 'amount']));
   });
 
+  it('uses the single payment timestamp before checking missing fields and ledger duplicates', async () => {
+    await configureProvider();
+    const paidAt = Date.parse('2026-12-19T23:56:08+08:00');
+    db.prepare(
+      "INSERT INTO transactions (id, type, amount_cents, category_id, account_id, date, note, tags_json, is_refund, deleted, updated_at) VALUES ('tx-paid', 0, 1250, 'builtin-expense-food', 'builtin-default-account', ?, '示例餐厅', '[]', 0, 0, ?)",
+    ).run(paidAt, NOW);
+    const item = {
+      type: 'expense', amountYuan: '12.50', note: '示例餐厅', categoryId: 'builtin-expense-food',
+      accountId: 'builtin-default-account', date: null, missing: ['date'],
+    };
+    const dates = [null, '2026-12-20', '2026-12-21 11:27'];
+    fetchResponder = (index) => {
+      const date = dates[index];
+      return chatJson({ items: [date ? { ...item, date, missing: [] } : item] });
+    };
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: {
+        timeZone: 'Asia/Shanghai',
+        images: [
+          { index: 0, ocrText: '00:03\n微信支付\n付款时间 | 2026年12月19日 23：56：08\n支付方式 | 零钱' },
+          { index: 1, ocrText: '支付成功\n创建时间 2026-12-19 23:59\n支付时间：\n2026-12-20 | 00:02:07' },
+          { index: 2, ocrText: '11:27\r\n账单详情\r\n 交易时间 2026/12/21\r\n9:05' },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const { items } = res.json();
+    expect(items[0].date).toBe(paidAt);
+    expect(items[0].missing).not.toContain('date');
+    expect(items[0].ledgerDuplicates).toMatchObject([{ id: 'tx-paid' }]);
+    expect(items[0].defaultSelected).toBe(false);
+    expect(items[1].date).toBe(Date.parse('2026-12-20T00:02:07+08:00'));
+    expect(items[2].date).toBe(Date.parse('2026-12-21T09:05:00+08:00'));
+  });
+
+  it('does not borrow a status clock, unrelated date or ambiguous payment timestamp', async () => {
+    await configureProvider();
+    const item = { type: 'expense', amountYuan: '12.50', date: null, missing: ['date'] };
+    const cases = [
+      { ocrText: '12:36\n付款成功\n创建时间 2026-12-19 12:34', items: [item] },
+      { ocrText: '付款时间 12:36:08', items: [item] },
+      { ocrText: '支付时间 2026-02-30 12:36', items: [item] },
+      { ocrText: '交易时间 2026-12-19 25:06', items: [item] },
+      { ocrText: '付款时间 2026-12-19 12:36\n付款时间 2026-12-19 13:00', items: [item] },
+      { ocrText: '退款到账\n支付时间 2026-12-19 12:36', items: [{ ...item, isRefundCandidate: true }] },
+      { ocrText: '收款成功\n交易时间 2026-12-19 12:36', items: [{ ...item, type: 'income' }] },
+      { ocrText: '支付时间 2026-12-19 12:36', items: [item, item] },
+    ];
+    fetchResponder = (index) => chatJson({ items: cases[index]?.items });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/bill-ocr/parse',
+      headers: authed(),
+      payload: { timeZone: 'Asia/Shanghai', images: cases.map(({ ocrText }, index) => ({ index, ocrText })) },
+    });
+    expect(res.statusCode).toBe(200);
+    const { items } = res.json();
+    expect(items).toHaveLength(cases.length + 1);
+    for (const candidate of items) {
+      expect(candidate.date).toBeNull();
+      expect(candidate.missing).toContain('date');
+      expect(candidate.defaultSelected).toBe(false);
+    }
+  });
+
   it('preserves real transaction timestamps (HH:mm / HH:mm:ss / ISO / epoch) in timeZone and matches ledger/cross-image duplicates accurately', async () => {
     await configureProvider('chat-completions');
     const existingMs = Date.parse('2026-12-19T18:40:00+08:00');
@@ -679,6 +747,7 @@ describe('POST /api/v1/ai/bill-ocr/parse', () => {
     // Prompt carries real time instructions
     const systemContent = (fetchCalls[0]?.body as { messages?: Array<{ content?: string }> })?.messages?.[0]?.content ?? '';
     expect(systemContent).toContain('YYYY-MM-DD HH:mm');
+    expect(systemContent).toContain('不要把手机状态栏时间');
 
     // Exact timestamps preserved (not truncated to 00:00)
     expect(body.items[0].date).toBe(Date.parse('2026-12-20T14:35:18+08:00'));
