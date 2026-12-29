@@ -50,9 +50,9 @@ final class LedgerAccountEditingTests: XCTestCase {
     }
 
     func testSuspensionIncludesHistoryAndRefusesStaleOrBuiltinAccounts() throws {
-        let usage = LedgerAccountUsage(transactions: 11, salaries: 3, transfers: 4, recurringRules: 2, pending: 5, updatedAt: 42)
+        let usage = LedgerAccountUsage(transactions: 11, salaries: 3, transfers: 4, adjustments: 2, recurringRules: 2, pending: 5, updatedAt: 42)
         let message = try usage.confirmation(for: wallet)
-        for value in ["11 笔账单", "3 笔工资", "4 笔转账", "2 条周期规则", "5 笔待确认", "保留余额"] {
+        for value in ["11 笔账单", "3 笔工资", "4 笔转账", "2 条对账调整", "2 条周期规则", "5 笔待确认", "保留余额"] {
             XCTAssertTrue(message.contains(value))
         }
         var stale = wallet
