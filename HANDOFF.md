@@ -8,6 +8,7 @@
 
 - `PROJECT.md` 第 2.2、5.0、5.2、6 节记录了日历、自动记账计划与实现现状。P1-09 未勾选，原生验收未完成。
 - `clients/ios/Jizhang/App/PaymentCaptureIntent.swift` 新建 `PaymentCaptureIntent`。主 App 前台运行「识别付款截图」，接收单张 IntentFile，等待恢复登录并检查会话、开关、设备认证及重复请求，ImageIO 检查图像大小。快捷指令第一步由系统截屏，第二步才打开记账。
+- `PaymentCaptureIntent` 的图片参数已从 iOS 18 专用的 `supportedContentTypes` 改为兼容最低 iOS 17 的 `supportedTypeIdentifiers: [UTType.image.identifier]`。GitHub iOS run 79 的原始错误已定位并修复。
 - `clients/ios/Jizhang/App/AppSession.swift` 新增 `shared` 和 `paymentCapture`，在注销、登录替换及会话结束时清除。 `clients/ios/Jizhang/App/JizhangApp.swift` 的 `MainTabView.queuePayment`、`recordingContent`、`recordingDidDismiss` 与 `presentWhenAvailable` 通过已有弹窗队列展示和释放审核页。 `clients/ios/Jizhang/Core/NativePresentationGate.swift` 增加 `NativePresentationTarget.payment` 和 `NativeRecordingSheet.payment`，绑定 API 身份及投递编号，原标签页保持不变。
 - `clients/ios/Jizhang/Features/Bills/PaymentCapture.swift` 新建 `PaymentCapture`、`PaymentCaptureError` 和 `PaymentCapturePreferences`。本地检查常见非付款页面、敏感提示、转账和退款。以服务器及用户编号区分偏好，按支付来源和规范化备注匹配摘要，当前仅保存最近 100 条，关闭商户记忆时清除。
 - `clients/ios/Jizhang/Features/Bills/BillImageImportStore.swift` 的 `setPaymentImage`、`startRecognition`、`runParse`、`previousChoice`、`applyPreviousChoice` 和 `performCommit` 复用 OCR、AI、查重及确认流程。只有回执校验通过才学习已确认普通支出的分类和账户。 `clients/ios/Jizhang/Features/Bills/BillImageImportView.swift` 一次接收截图并启动识别，增加账户选择和采用上次偏好的操作，保留手动选图回退。
@@ -21,10 +22,11 @@
 - `/tmp/jz-calendar/usr/bin/swiftc -frontend -parse -swift-version 5` 和加 `-D DEBUG` 检查全部 166 份 Swift 文件通过。 `python3 clients/ios/scripts/generate_project.py` 两次生成工程一致，`cmp` 通过。 `python3 clients/ios/scripts/verify_palette.py` 五项通过。相关文件 `git diff --check` 及新增文件空白、工程引用检查通过。
 - Chromium 静态示意图在 320、375、820、860 像素无横向溢出。日历交互预览在 320、375、390、430、820、1360 像素浅深色、金额与选日检查通过。日历 20 项统计用例在上海、UTC、洛杉矶三个时区通过。
 - 容器没有 Xcode、Apple SDK 或模拟器。以上语法及逻辑验证不包含原生类型检查、App Intents 元数据提取、ImageIO 原生测试、Vision、SwiftUI 真机效果、实际 AI 联调或签名构建。当前没有原生构建报错记录。没有提交、部署或触发远程工作流。
+- GitHub iOS run 79（`52464627218`）曾在 Release 编译失败，原始错误为 `PaymentCaptureIntent.swift:15:6: error: 'init(title:description:default:supportedContentTypes:requestValueDialog:inputConnectionBehavior:)' is only available in iOS 18.0 or newer`。已修复为 `supportedTypeIdentifiers`，本地可移植测试和 166 份 Swift 语法解析再次通过，尚未重跑 macOS/Xcode。
 
 # 4. 未完成事项与下一步第一条指令
 
-1. 先阅读 PROJECT.md、当前交接和上述关键文件，运行 `git status --short -- clients/ios PROJECT.md HANDOFF.md docs/ui-preview`。有 macOS / Xcode 26 时运行 `RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh`，优先检查 PaymentCaptureIntent 参数元数据、冷启动会话恢复、原生图片输入测试及弹窗队列。若仍为 Linux，先核查临时包是否还在，继续可移植专项测试，不能把语法通过当作原生编译通过。
+1. 先运行 `git status --short -- clients/ios PROJECT.md HANDOFF.md docs/ui-preview`，然后在 macOS / Xcode 26 重跑 `RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh`，确认 `PaymentCaptureIntent` 的 iOS 17 参数重载已经通过，再检查 App Intents 参数元数据、冷启动会话恢复、原生图片输入测试及弹窗队列。若仍为 Linux，不能把语法通过当作原生编译通过。
 2. 在 iPhone 进入「我的 → 设置 → 自动记账」开启功能并配置 AI。系统快捷指令依次添加「截屏」「识别付款截图」，传入截屏结果，绑定轻点背面或操作按钮。用微信、支付宝各验证一次。重点验证锁屏、后台恢复、已有弹窗、连续触发、取消、模糊图片、缺少日期或账户、重复和退款、断网重试、401 与换账号。对照日历三位小数显示。完成后再更新 PROJECT.md 验收状态。
 3. 第三阶段仅核对了 Apple 官方触发条件，未实现短信或钱包输入。先验证用户配置的「信息」和 Apple 钱包「交易」在真机能提供哪些字段，再考虑仅输入金额、时间和商户并跨来源查重。不要将整条短信交给 AI。普通微信、支付宝扫码付款不会直接触发 Apple 钱包的卡片轻触自动化。
 

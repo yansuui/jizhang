@@ -298,6 +298,8 @@ RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh
 
 ## 6. 变更记录（倒序维护）
 
+- **2026-12-29（P1-09 iOS 17 App Intent 兼容性修复）**　GitHub iOS run 79 暴露 `PaymentCaptureIntent.swift:15` 使用 `supportedContentTypes` 的参数重载仅支持 iOS 18，而工程最低版本是 iOS 17。改为 `supportedTypeIdentifiers: [UTType.image.identifier]`，保留图片输入限制并兼容当前最低系统版本。Linux 临时 SwiftPM 34 项、166 份 Swift 语法解析和工程生成一致性复验通过，待 macOS/Xcode CI 重跑。
+
 - **2026-12-29（P1-09 付款截图识账）**　新增 `PaymentCaptureIntent`、设置指引和可选的本机商户建议，接入现有登录恢复、弹窗队列及图片识账审核。系统快捷指令需用户手动配置。服务端、数据库与账务口径不变。
   - Linux 临时 SwiftPM 包用 `swift test -j 2` 通过 34 项，其中识账状态 9 项、OCR 排版 4 项、弹窗投递 1 项、统计 20 项。临时包移除 Apple UI 和 Combine 包装，以 OpenSSL 适配 SHA-256。色板 5 项和 Chromium 静态示意图四种宽度检查通过。App Intents 元数据、ImageIO、Vision、SwiftUI 及微信和支付宝真机流程仍需 Xcode 及 iPhone 验收。
 

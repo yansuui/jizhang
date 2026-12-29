@@ -12,7 +12,9 @@ struct PaymentCaptureIntent: AppIntent {
     static var openAppWhenRun: Bool { true }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
-    @Parameter(title: "付款截图", supportedContentTypes: [.image])
+    // `supportedContentTypes` was introduced for this parameter overload in iOS 18.
+    // The app still supports iOS 17, so use the type-identifier form instead.
+    @Parameter(title: "付款截图", supportedTypeIdentifiers: [UTType.image.identifier])
     var screenshot: IntentFile
 
     static var parameterSummary: some ParameterSummary {
