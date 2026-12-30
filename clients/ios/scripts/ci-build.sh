@@ -2,6 +2,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/artifacts build/logs
+
+run_xcodebuild() {
+  local log_path="$1"
+  shift
+  local status=0
+  xcodebuild "$@" 2>&1 | tee "$log_path" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    printf '\nXcode failed with exit code %s. First compiler diagnostics:\n' "$status"
+    if ! python3 scripts/report_build_failure.py "$log_path"; then
+      printf 'Could not extract diagnostics; see %s for the full build log.\n' "$log_path" >&2
+    fi
+    return "$status"
+  fi
+}
+
 python3 scripts/verify_palette.py
 python3 scripts/generate_project.py
 plutil -lint Jizhang.xcodeproj/project.pbxproj Jizhang/Info.plist Jizhang/Jizhang.entitlements \
@@ -14,20 +29,20 @@ run_tests="${RUN_TESTS:-0}"
 if [[ "$run_tests" == "1" ]]; then
   simulator_id="$(python3 scripts/select_simulator.py)"
   printf 'Using iPhone simulator %s\n' "$simulator_id"
-  xcodebuild -project Jizhang.xcodeproj -scheme Jizhang -configuration Debug \
+  run_xcodebuild build/logs/tests.log -project Jizhang.xcodeproj -scheme Jizhang -configuration Debug \
     -destination "platform=iOS Simulator,id=$simulator_id" \
     -derivedDataPath build/SimulatorDerived -resultBundlePath build/TestResults.xcresult \
-    -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test 2>&1 | tee build/logs/tests.log
+    -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
 
   xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path build/artifacts/previews
 else
   echo 'Skipping simulator tests (RUN_TESTS != 1)'
 fi
 
-xcodebuild -project Jizhang.xcodeproj -scheme Jizhang -configuration Release \
+run_xcodebuild build/logs/device-build.log -project Jizhang.xcodeproj -scheme Jizhang -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build/DeviceDerived \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
-  CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build 2>&1 | tee build/logs/device-build.log
+  CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 
 app_path="$PWD/build/DeviceDerived/Build/Products/Release-iphoneos/Jizhang.app"
 test -f "$app_path/Jizhang"

@@ -195,7 +195,7 @@ import SwiftUI
             guard value.month == snapshot.month, value.revision == snapshot.revision + 1 else { throw APIError.invalidResponse }
             api.notifyLedgerChanged(); dismiss()
         } catch {
-            error = error.localizedDescription + (submitted ? " 请关闭后刷新核对保存结果。" : "")
+            self.error = error.localizedDescription + (submitted ? " 请关闭后刷新核对保存结果。" : "")
         }
     }
 }

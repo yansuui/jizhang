@@ -37,16 +37,16 @@ import UIKit
                     Text("通知展示受系统权限、专注模式和通知摘要设置影响。通知中不展示你的金额、账户或账单内容。")
                 }
                 Section("提醒记账") {
-                    Toggle("每天提醒记账", isOn: Binding(get: { store.preferences.recordingEnabled }, set: store.setRecordingEnabled))
-                    DatePicker("提醒时间", selection: Binding(get: { store.preferences.recordingTime.date }, set: store.setRecordingTime), displayedComponents: .hourAndMinute)
+                    Toggle("每天提醒记账", isOn: Binding(get: { @MainActor in store.preferences.recordingEnabled }, set: { @MainActor in store.setRecordingEnabled($0) }))
+                    DatePicker("提醒时间", selection: Binding(get: { @MainActor in store.preferences.recordingTime.date }, set: { @MainActor in store.setRecordingTime($0) }), displayedComponents: .hourAndMinute)
                         .frame(minHeight: 44).disabled(!store.preferences.recordingEnabled)
                     Text("点击通知打开记账，保存前不会记录任何账单。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("每日复盘") {
-                    Toggle("每天提醒复盘", isOn: Binding(get: { store.preferences.reviewEnabled }, set: store.setReviewEnabled))
+                    Toggle("每天提醒复盘", isOn: Binding(get: { @MainActor in store.preferences.reviewEnabled }, set: { @MainActor in store.setReviewEnabled($0) }))
                         .disabled(!store.canReview)
-                    DatePicker("提醒时间", selection: Binding(get: { store.preferences.reviewTime.date }, set: store.setReviewTime), displayedComponents: .hourAndMinute)
+                    DatePicker("提醒时间", selection: Binding(get: { @MainActor in store.preferences.reviewTime.date }, set: { @MainActor in store.setReviewTime($0) }), displayedComponents: .hourAndMinute)
                         .frame(minHeight: 44).disabled(!store.preferences.reviewEnabled || !store.canReview)
                     Text(store.canReview
                          ? "点击通知后，AI 才会生成该次提醒日期的复盘；通知到点不会自动调用模型。复盘日期按账本的北京时间显示。"
