@@ -347,6 +347,9 @@ struct ProfileAvatar: View {
 @MainActor struct LedgerAccountsView: View {
     let api: APIClient
     @StateObject private var resource = LedgerResource<LedgerBalances>()
+    @StateObject private var creditCards = LedgerResource<LedgerCreditCards>()
+    @State private var selectedCardID: String?
+    @Environment(\.scenePhase) private var phase
     @State private var creating = false
     @State private var sorting = false
     @State private var moving = false
@@ -383,6 +386,12 @@ struct ProfileAvatar: View {
                             }
                         }
 
+                        if let cards = creditCards.value, creditCards.error == nil, !sorting {
+                            LedgerCardReminders(cards: cards) { selectedCardID = $0 }
+                        }
+                        if let message = creditCards.error {
+                            Text("还款提醒暂不可用。" + message).font(.footnote).foregroundStyle(.secondary)
+                        }
                         if value.items.isEmpty {
                             LedgerEmptyView(title: "暂无账户", symbol: "creditcard")
                         } else {
@@ -431,7 +440,14 @@ struct ProfileAvatar: View {
                 }
             }
         }
+        // Keep the detail open when paying off the balance removes the reminder.
+        .navigationDestination(item: $selectedCardID) { id in
+            LedgerCreditCardView(api: api, accountID: id).id(api.identity)
+        }
         .sheet(isPresented: $creating) { LedgerAccountEditor(api: api) }
+        .onChange(of: phase) { _, next in
+            if next == .active { Task { await load() } }
+        }
         .task { await load() }
         .refreshable { await load() }
         .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await load() } }
@@ -522,6 +538,18 @@ struct ProfileAvatar: View {
                             color: .primary
                         )
                     }
+                    if account.type == 2 {
+                        NavigationLink {
+                            LedgerCreditCardView(api: api, accountID: account.id).id(api.identity)
+                        } label: {
+                            LedgerCard {
+                                Label("信用卡账单与还款", systemImage: "creditcard")
+                                    .font(.headline)
+                                Text("查看已出账、未出账和还款日，设置提醒。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }.buttonStyle(.plain)
+                    }
                     LedgerAccountActions(api: api, account: account,
                                          usableCount: resource.value?.items.filter { $0.disabled != true }.count ?? 0)
                         .id(account.updatedAt)
@@ -568,5 +596,13 @@ struct ProfileAvatar: View {
         }.background(preset.palette(for: colorScheme).canvas)
     }
 
-    private func load() async { await resource.load { try await api.request("/accounts/balances") } }
+    private func load() async {
+        await resource.load { try await api.request("/accounts/balances") }
+        guard !Task.isCancelled, !resource.loading else { return }
+        guard resource.error == nil, resource.value?.items.contains(where: { $0.type == 2 }) == true else {
+            creditCards.clear()
+            return
+        }
+        await creditCards.load { try await LedgerCreditCards.load(api: api) }
+    }
 }

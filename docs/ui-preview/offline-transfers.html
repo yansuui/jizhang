@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>离线转账 · 交互示意</title>
+<style>
+:root {color-scheme:light;--bg:#eff2ed;--card:#fff;--ink:#182416;--accent:#286600;--muted:#556150;--rule:#d5ddce;--danger:#9f2921;font:16px/1.5 system-ui,sans-serif}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);overflow-wrap:anywhere}
+body.dark {color-scheme:dark;--bg:#151814;--ink:#fafbf8;--card:#232822;--muted:#c2c8bd;--accent:#b0ec65;--rule:#424940;--danger:#ffa69e}
+body.large {font-size:1.4rem}
+nav,main {max-width:430px;margin:auto;padding:16px}
+nav {display:flex;justify-content:center;flex-wrap:wrap;gap:6px}
+button {min-height:44px;font:inherit;font-weight:600;color:var(--accent);background:var(--card);cursor:pointer;border:0;border-radius:24px;padding:6px 12px}
+nav button {font-size:.85em}
+header,h1 {text-align:center}
+header,p,h2,small {font-size:.86em;color:var(--muted)}
+h1 {font-size:1.15em;margin:8px 0 20px}
+h2 {font-weight:500;margin:18px 12px 7px}
+section {padding:16px;background:var(--card);border-radius:18px}
+section button {display:block;padding-left:0;text-align:left}
+section button:first-of-type {margin-top:12px;border-top:1px solid var(--rule);border-radius:0;width:100%}
+p {margin:8px 12px}
+strong,b {display:block}
+b {font-variant-numeric:tabular-nums;font-weight:500}
+#cancel {color:var(--danger)}
+[hidden] {display:none}
+</style>
+<nav aria-label="预览控制">
+  <button id="reset">重置示例</button><button id="privacy">隐藏金额</button>
+  <button id="theme">深色</button><button id="size">大字号</button>
+</nav>
+<main>
+  <header>交互示意 · 固定数据 · 不连接账本</header>
+  <h1>离线转账</h1>
+  <h2 id="title"></h2>
+  <section>
+    <strong>日常账户 → 备用账户</strong>
+    <b id="amount"></b><small>12月15日 08:00</small>
+    <p id="hint" role="status"></p>
+    <button id="action"></button>
+    <button id="cancel">取消同步并移除</button>
+    <button id="conflict">模拟账户已变化</button>
+  </section>
+  <p>每次只能有一笔转账待同步或待核对。余额以服务端为准，转账不计入收支。</p>
+  <h2>草稿与同步失败</h2>
+  <section>
+    <small>草稿</small>
+    <strong>备用账户 → 现金</strong>
+    <b id="draft"></b><small>12月15日 07:35</small>
+    <p>只保存在本机，联网后也不会自动提交。</p>
+  </section>
+  <h2>示例中的服务端余额</h2>
+  <section id="balances"></section>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const states = {
+  draft: ['草稿', '核对转出、转入账户和金额后再确认。', '确认同步', 'queued'],
+  queued: ['待同步 · 新建转账', '已确认，尚未发送。演示联网后转账成功但响应丢失。', '模拟联网', 'uncertain'],
+  uncertain: ['结果未明 · 新建转账', '未收到响应。核对回执时不会重发转账。', '核对回执', 'posted'],
+  posted: ['已入账', '回执与原提交一致，转账已入账一次。', '再试一次示例', 'draft'],
+  failed: ['同步失败', '账户已变化，转账未入账。请重新选择账户并确认。', '模拟重新选择', 'draft'],
+  removed: ['已取消同步', '未向服务端发送这笔转账。', '重新填写示例', 'draft']
+}
+let state = 'draft'
+let hidden = false
+function render() {
+  const [title, hint, action] = states[state]
+  $('title').textContent = title
+  $('hint').textContent = hint
+  $('action').textContent = action
+  $('privacy').textContent = hidden ? '显示金额' : '隐藏金额'
+  $('amount').textContent = hidden ? '••••' : '¥10.00 · 账户调整'
+  $('draft').textContent = hidden ? '••••' : '¥15.00 · 备用金'
+  $('conflict').hidden = $('cancel').hidden = state !== 'queued'
+  const posted = state === 'posted' || state === 'uncertain'
+  $('balances').textContent = hidden ? '••••' : posted ? '日常账户 ¥90.00 · 备用账户 ¥10.00' : '日常账户 ¥100.00 · 备用账户 ¥0.00'
+}
+$('action').onclick = () => { state = states[state][3]; render() }
+$('cancel').onclick = () => { state = 'removed'; render() }
+$('conflict').onclick = () => { state = 'failed'; render() }
+$('reset').onclick = () => { state = 'draft'; render() }
+$('privacy').onclick = () => { hidden = !hidden; render() }
+$('theme').onclick = () => document.body.classList.toggle('dark')
+$('size').onclick = () => document.body.classList.toggle('large')
+render()
+</script>
+</html>

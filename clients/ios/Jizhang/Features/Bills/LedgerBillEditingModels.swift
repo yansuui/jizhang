@@ -255,7 +255,23 @@ struct LedgerBillPurposeSnapshot: Decodable {
     let billPurpose: Facts
 }
 
-struct LedgerTransactionDraft: Equatable {
+/// Preserve manually entered tags while allowing a catalog label to be toggled.
+enum LedgerBillTagSelection {
+    static func names(in text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    static func toggling(_ name: String, in text: String) -> String {
+        var values = names(in: text)
+        if values.contains(name) { values.removeAll { $0 == name } }
+        else { values.append(name) }
+        return values.joined(separator: "，")
+    }
+}
+
+struct LedgerTransactionDraft: Equatable, Codable {
     var type: LedgerBillKind = .expense
     var amount = ""
     var categoryId = ""
@@ -335,6 +351,16 @@ struct LedgerTransactionDraft: Equatable {
         return amount
     }
 
+    var tagNames: [String] {
+        Array(Set(LedgerBillTagSelection.names(in: tags))).sorted()
+    }
+
+    static func validateTags(_ names: [String]) throws {
+        guard names.count <= 20, names.allSatisfy({ $0.utf16.count <= 32 }) else {
+            throw LedgerOfflineError.invalidTags
+        }
+    }
+
     func body(operationId: String, snapshot: LedgerBillPurposeSnapshot.Facts? = nil,
               baseline: LedgerTransactionDraft? = nil) throws -> JSONValue {
         guard !categoryId.isEmpty else { throw LedgerBillEditError.missingCategory }
@@ -347,13 +373,11 @@ struct LedgerTransactionDraft: Equatable {
             preservedUnlinkedRefund = baseline.isRefund && baseline.refundLinkedTxIds.isEmpty
         }
         guard !isRefund || (type == .income && (!refundLinkedTxIds.isEmpty || preservedUnlinkedRefund)) else { throw LedgerBillEditError.invalidRefund }
-        let tagValues = tags.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         var body: [String: JSONValue] = [
             "type": .integer(Int64(type.rawValue)), "amountCents": .integer(try LedgerAmountExpression.cents(amount)),
             "categoryId": .string(categoryId), "accountId": .string(accountId),
             "date": .integer(LedgerBillDates.milliseconds(date)), "note": .string(note),
-            "tags": .array(Array(Set(tagValues)).sorted().map(JSONValue.string)),
+            "tags": .array(tagNames.map(JSONValue.string)),
             "isRefund": .bool(isRefund),
             "refundLinkedTxIds": .array(isRefund ? refundLinkedTxIds.map(JSONValue.string) : []),
             // Explicit null also opts into the server's existing idempotent writer.
@@ -396,6 +420,8 @@ enum LedgerEditorExitDisposition: Equatable {
     @Published private(set) var ready = false
     @Published private(set) var saving = false
     @Published private(set) var awaitingReconciliation = false
+    @Published private(set) var usingCachedOptions = false
+    @Published private(set) var localOutcome: LedgerOfflineBill.Status?
     @Published private(set) var error: String?
     @Published private(set) var conflictSource: LedgerTransaction?
     @Published private(set) var amountEntryIntent: LedgerAmountEntryIntent = .typing
@@ -405,24 +431,126 @@ enum LedgerEditorExitDisposition: Equatable {
     private var baseline: LedgerTransactionDraft?
     private var retainedRefundLinkedTxIds: [String] = []
     private var generatedRefundNote: String?
+    private struct BeforeTemplate {
+        let draft: LedgerTransactionDraft
+        let amountIntent: LedgerAmountEntryIntent
+        let retainedLinks: [String]
+        let refundNote: String?
+    }
+    @Published private var beforeTemplate: BeforeTemplate?
     private var needsConflictRefresh = false
     private let transaction: LedgerTransaction?
     private let refundOf: LedgerTransaction?
     private let correctingSalary: LedgerSalaryDetail?
+    private let localID: UUID?
+    private var offlineOptions: LedgerOfflineOptions?
+    private var original: LedgerTransaction?
     private var owner: UUID?
     private var generation = 0
     private var committed = false
     private var pending: LedgerBillPendingWrite?
     private var key: String { correctingSalary.map { "correct-salary:" + $0.id } ?? transaction.map { "edit:" + $0.id } ?? "create" }
 
+    var isOfflineEdit: Bool { original != nil }
     var isSalaryCorrection: Bool { correctingSalary != nil }
-    var availableModes: [LedgerEditorMode] { isSalaryCorrection ? [.income, .refund] : LedgerEditorMode.allCases }
+    var availableModes: [LedgerEditorMode] {
+        if isSalaryCorrection { return [.income, .refund] }
+        return usingCachedOptions || localID != nil ? [.expense, .income] : LedgerEditorMode.allCases
+    }
+
+    var localSaveTitle: String? {
+        if usingCachedOptions { return "确认同步" }
+        if isOfflineEdit && canSaveDraft { return "确认修改" }
+        return localID == nil ? nil : "确认入账"
+    }
+
+    var canSaveDraft: Bool {
+        guard offlineOptions != nil, ready, !draft.isRefund, !awaitingReconciliation, !committed else { return false }
+        return !metadata.categories.contains { $0.id == draft.categoryId && !LedgerOfflineOptions.isOrdinary($0) }
+    }
+
+    func canUseTemplates(api: APIClient) -> Bool {
+        owner == api.identity && api.offlineBills?.current(api) == true &&
+            ready && !loading && canChangeDraft && !committed && pending == nil &&
+            transaction == nil && original == nil && correctingSalary == nil && refundOf == nil && !draft.isRefund
+    }
+
+    var canUndoTemplate: Bool { beforeTemplate != nil }
+
+    var templateWarning: String? {
+        guard canUndoTemplate else { return nil }
+        if draft.categoryId.isEmpty && draft.accountId.isEmpty { return "模板的分类和账户已失效，请重新选择。" }
+        if draft.categoryId.isEmpty { return "模板的分类已失效，请重新选择。" }
+        if draft.accountId.isEmpty { return "模板的账户已停用或不可用，请重新选择。" }
+        return nil
+    }
+
+    func saveTemplate(named name: String, replacing previous: LedgerBillTemplate? = nil, api: APIClient) throws {
+        guard canUseTemplates(api: api), let bills = api.offlineBills else { throw LedgerTemplateError.changed }
+        let item = try LedgerBillTemplate(name: name, draft: draft, metadata: metadata, id: previous?.id ?? UUID())
+        try bills.changeTemplate(previous, to: item, api: api)
+    }
+
+    func applyTemplate(_ item: LedgerBillTemplate, api: APIClient) throws {
+        guard canUseTemplates(api: api), let bills = api.offlineBills else { throw LedgerTemplateError.changed }
+        try bills.loadTemplates(api: api)
+        guard bills.templates.contains(item) else { throw LedgerTemplateError.changed }
+        beforeTemplate = BeforeTemplate(draft: draft, amountIntent: amountEntryIntent,
+                                        retainedLinks: retainedRefundLinkedTxIds, refundNote: generatedRefundNote)
+        draft = item.prefill(in: metadata, date: draft.date)
+        amountEntryIntent = draft.amount.isEmpty ? .typing : .replaceOnNextDigit
+        retainedRefundLinkedTxIds = []
+        generatedRefundNote = nil
+        error = nil
+    }
+
+    func undoTemplate(api: APIClient) {
+        guard canUseTemplates(api: api), let prior = beforeTemplate else { return }
+        draft = prior.draft
+        amountEntryIntent = prior.amountIntent
+        retainedRefundLinkedTxIds = prior.retainedLinks
+        generatedRefundNote = prior.refundNote
+        beforeTemplate = nil
+        error = nil
+        recheckSelections()
+    }
+
+    private func recheckSelections() {
+        // A refresh or undo must not substitute defaults for unavailable references.
+        if !metadata.accounts.contains(where: { $0.id == draft.accountId && $0.disabled != true }) {
+            draft.accountId = ""
+            if !canUndoTemplate { error = LedgerBillEditError.missingAccount.localizedDescription }
+        }
+        let categoryValid = metadata.categories.contains { category in
+            category.id == draft.categoryId && category.type == draft.type.rawValue &&
+                (!canUndoTemplate || draft.isRefund || LedgerOfflineOptions.isOrdinary(category))
+        }
+        if !categoryValid {
+            draft.categoryId = ""
+            if !canUndoTemplate { error = LedgerBillEditError.missingCategory.localizedDescription }
+        }
+    }
+
+    func saveDraft(api: APIClient) -> Bool {
+        guard canSaveDraft, owner == api.identity, !saving, !loading,
+              let offlineOptions, let bills = api.offlineBills else { return false }
+        do {
+            _ = try bills.store(draft, replacing: localID, options: offlineOptions, confirmed: false, api: api, original: original)
+            committed = true
+            localOutcome = .draft
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
 
     init(transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil, initialType: LedgerBillKind = .expense,
-         correctingSalary: LedgerSalaryDetail? = nil) {
+         correctingSalary: LedgerSalaryDetail? = nil, localID: UUID? = nil) {
         self.transaction = transaction
         self.refundOf = refundOf
         self.correctingSalary = correctingSalary
+        self.localID = localID
         var initial = LedgerTransactionDraft(transaction: transaction, refundOf: refundOf)
         if transaction == nil && refundOf == nil { initial.type = initialType }
         if let salary = correctingSalary {
@@ -460,9 +588,10 @@ enum LedgerEditorExitDisposition: Equatable {
         ready = false
         error = nil
         defer { if ticket == generation { loading = false } }
-        if let retained = LedgerBillPendingWrites.records[api.identity]?[key] {
+        if localID == nil, let retained = LedgerBillPendingWrites.records[api.identity]?[key] {
             pending = retained
             draft = retained.draft
+            beforeTemplate = nil
             // A definitively rejected retry must remain editable. The original snapshot and
             // baseline also let a 409 rebase distinguish user edits from untouched fields.
             exitBaseline = retained.exitBaseline
@@ -474,54 +603,78 @@ enum LedgerEditorExitDisposition: Equatable {
         }
         do {
             if let refundOf, refundOf.type != .expense || refundOf.isRefund { throw LedgerBillEditError.invalidRefund }
-            let categories: LedgerPage<LedgerCategory> = try await api.request("/categories")
-            let accounts: LedgerPage<LedgerAccount> = try await api.request("/accounts")
-            var latest: LedgerTransaction?
-            var facts: LedgerBillPurposeSnapshot.Facts?
-            if let transaction, pending == nil {
-                let purpose: LedgerBillPurposeSnapshot = try await api.request("/financial-planning/bill-purposes/" + LedgerURL.segment(transaction.id))
-                latest = try await api.request("/transactions/" + LedgerURL.segment(transaction.id))
-                guard purpose.billPurpose.transactionId == transaction.id else { throw LedgerDataError.invalidResponse }
-                facts = purpose.billPurpose
-            }
-            guard owner == api.identity, generation == ticket, !Task.isCancelled else { return }
-            metadata = LedgerMetadata(categories: LedgerCategory.bookable(in: categories.items), accounts: accounts.items)
-            if let latest {
-                let previousAmount = draft.amount
-                let fresh = LedgerTransactionDraft(transaction: latest)
-                if needsConflictRefresh, let baseline {
-                    draft.mergeUnedited(from: baseline, latest: fresh)
-                    conflictSource = latest
-                    error = "已读取最新原单并保留你的修改。请对照下方原单，核对草稿后再保存。"
-                } else { draft = fresh }
-                baseline = fresh
-                exitBaseline = fresh
-                if draft.amount != previousAmount || !hasEstablishedExitBaseline {
+            var local: LedgerOfflineBill?
+            if let localID {
+                guard let bills = api.offlineBills, bills.current(api),
+                      let item = bills.items.first(where: { $0.id == localID && $0.status.editable }) else {
+                    throw LedgerOfflineError.changed
+                }
+                local = item
+                if !hasEstablishedExitBaseline {
+                    draft = item.draft
+                    exitBaseline = draft
+                    hasEstablishedExitBaseline = true
                     amountEntryIntent = draft.amount.isEmpty ? .typing : .replaceOnNextDigit
                 }
-                hasEstablishedExitBaseline = true
-                needsConflictRefresh = false
+            }
+            let source = transaction ?? local?.original
+            if let source, pending == nil, api.offlineBills?.hasEdit(source.id, except: localID) == true {
+                throw LedgerOfflineError.pendingEdit
+            }
+            let choices = try await loadOptions(api: api, source: source)
+            let loaded: LedgerMetadata
+            if let choices {
+                loaded = choices.values.metadata(ordinaryOnly: choices.cached || localID != nil)
+            } else {
+                guard localID == nil else { throw LedgerOfflineError.changed }
+                let categories: LedgerPage<LedgerCategory> = try await api.request("/categories")
+                let accounts: LedgerPage<LedgerAccount> = try await api.request("/accounts")
+                loaded = LedgerMetadata(categories: LedgerCategory.bookable(in: categories.items),
+                                        accounts: accounts.items.filter { $0.disabled != true })
+            }
+
+            var latest: LedgerTransaction?
+            var facts: LedgerBillPurposeSnapshot.Facts?
+            var editable: LedgerTransaction?
+            if let source, pending == nil {
+                if let choices {
+                    let row = try await loadEditSource(source, local: local, cached: choices.cached, api: api)
+                    let version = try row.editVersion(userID: choices.values.userId)
+                    if version.ordinary { editable = row }
+                    else if choices.cached || localID != nil { throw LedgerOfflineError.missingOriginal }
+                    facts = version.facts(for: row)
+                    latest = row
+                } else {
+                    let segment = LedgerURL.segment(source.id)
+                    let purpose: LedgerBillPurposeSnapshot = try await api.request("/financial-planning/bill-purposes/" + segment)
+                    latest = try await api.request("/transactions/" + segment)
+                    guard purpose.billPurpose.transactionId == source.id, latest?.id == source.id else {
+                        throw LedgerDataError.invalidResponse
+                    }
+                    facts = purpose.billPurpose
+                }
+            }
+            guard owner == api.identity, generation == ticket, !Task.isCancelled else { return }
+            if let choices {
+                guard let bills = api.offlineBills, bills.current(api) else { throw CancellationError() }
+                if let localID, !bills.items.contains(where: { $0.id == localID && $0.status.editable }) {
+                    throw LedgerOfflineError.changed
+                }
+                if let latest, !choices.cached { try bills.rememberDetail(latest, api: api) }
+            }
+            metadata = loaded
+            original = editable
+            offlineOptions = source == nil || editable != nil ? choices?.values : nil
+            usingCachedOptions = choices?.cached == true
+            if let latest {
+                applySource(latest, local: local)
             }
             if pending == nil { snapshot = facts }
-            if pending == nil && transaction == nil {
-                // A rejected create has no original transaction/CAS snapshot to rebase. Its
-                // metadata reload still unlocks the preserved draft for an explicit retry.
+            if pending == nil && source == nil {
+                // All rejected creates unlock on refresh, including prefilled ones.
                 needsConflictRefresh = false
-                if !accounts.items.contains(where: { $0.id == draft.accountId }) {
-                    if isSalaryCorrection { error = "请先重新启用原到账账户，再更正这笔记录。" }
-                    else if draft.isRefund && !draft.refundLinkedTxIds.isEmpty { error = Self.inactiveRefundAccount }
-                    else { draft.accountId = accounts.items.first?.id ?? "" }
-                }
-                if draft.categoryId.isEmpty {
-                    let matching = metadata.categories.filter { $0.type == draft.type.rawValue }
-                    if draft.isRefund {
-                        draft.categoryId = matching.first { $0.name.contains("退款") }?.id ?? matching.first?.id ?? ""
-                    } else if draft.type == .income {
-                        draft.categoryId = LedgerCategory.defaultIncome(in: matching)?.id ?? ""
-                    } else {
-                        draft.categoryId = matching.first?.id ?? ""
-                    }
-                }
+                if localID != nil || canUndoTemplate { recheckSelections() }
+                else { applyInitialSelections() }
             }
             if !hasEstablishedExitBaseline && pending == nil {
                 // Account/category defaults are not user edits. Do not move this baseline on a
@@ -533,6 +686,94 @@ enum LedgerEditorExitDisposition: Equatable {
         } catch {
             guard owner == api.identity, generation == ticket, !Task.isCancelled else { return }
             self.error = error.localizedDescription
+        }
+    }
+
+    private func loadOptions(api: APIClient, source: LedgerTransaction?) async throws
+        -> (values: LedgerOfflineOptions, cached: Bool)? {
+        guard correctingSalary == nil, refundOf == nil, pending == nil, source?.isRefund != true,
+              let bills = api.offlineBills else { return nil }
+        do {
+            let choices = try await bills.options(api: api)
+            if source != nil && choices.values.editOperationVersion != 1 {
+                if localID != nil || choices.cached { throw LedgerOfflineError.upgrade }
+                return nil
+            }
+            return choices
+        } catch let failure as APIError where failure.status == 404 {
+            // Only a fresh online editor may use a legacy writer.
+            if localID != nil { throw LedgerOfflineError.upgrade }
+            return nil
+        }
+    }
+
+    private func loadEditSource(_ source: LedgerTransaction, local: LedgerOfflineBill?,
+                                cached: Bool, api: APIClient) async throws -> LedgerTransaction {
+        if cached {
+            guard local?.status != .failed, !needsConflictRefresh else { throw LedgerOfflineError.reviewOnline }
+            return source
+        }
+        do {
+            let row: LedgerTransaction = try await api.request("/transactions/" + LedgerURL.segment(source.id) + "?offlineEdit=1",
+                                                               expectedStatus: 200)
+            guard row.id == source.id else { throw LedgerDataError.invalidResponse }
+            return row
+        } catch let failure as APIError where failure.status == 404 {
+            throw LedgerOfflineError.missingOriginal
+        }
+    }
+
+    private func applySource(_ latest: LedgerTransaction, local: LedgerOfflineBill?) {
+        let previousAmount = draft.amount
+        let fresh = LedgerTransactionDraft(transaction: latest)
+        if let saved = local?.original {
+            // Reopening an edit never discards a draft. A new server version
+            // requires a visible comparison and another user confirmation.
+            if saved.offlineEdit?.revision != latest.offlineEdit?.revision || saved.updatedAt != latest.updatedAt {
+                draft.mergeUnedited(from: LedgerTransactionDraft(transaction: saved), latest: fresh)
+                conflictSource = latest
+                error = "原单已变化。已保留你的修改，请对照最新原单再确认。"
+            }
+            if let version = local?.accountVersion, draft.accountId == local?.draft.accountId,
+               metadata.accounts.first(where: { $0.id == draft.accountId })?.updatedAt != version {
+                draft.accountId = ""
+            }
+            if let version = local?.categoryVersion, draft.categoryId == local?.draft.categoryId,
+               metadata.categories.first(where: { $0.id == draft.categoryId })?.updatedAt != version {
+                draft.categoryId = ""
+            }
+        } else if needsConflictRefresh, let baseline {
+            draft.mergeUnedited(from: baseline, latest: fresh)
+            conflictSource = latest
+            error = "已读取最新原单并保留你的修改。请对照下方原单，核对草稿后再保存。"
+        } else {
+            draft = fresh
+        }
+        if isOfflineEdit { recheckSelections() }
+        baseline = fresh
+        exitBaseline = local?.draft ?? fresh
+        if draft.amount != previousAmount || !hasEstablishedExitBaseline {
+            amountEntryIntent = draft.amount.isEmpty ? .typing : .replaceOnNextDigit
+        }
+        hasEstablishedExitBaseline = true
+        needsConflictRefresh = false
+    }
+
+    private func applyInitialSelections() {
+        if !metadata.accounts.contains(where: { $0.id == draft.accountId }) {
+            if isSalaryCorrection { error = "请先重新启用原到账账户，再更正这笔记录。" }
+            else if draft.isRefund && !draft.refundLinkedTxIds.isEmpty { error = Self.inactiveRefundAccount }
+            else { draft.accountId = metadata.accounts.first?.id ?? "" }
+        }
+        if draft.categoryId.isEmpty {
+            let matching = metadata.categories.filter { $0.type == draft.type.rawValue }
+            if draft.isRefund {
+                draft.categoryId = matching.first { $0.name.contains("退款") }?.id ?? matching.first?.id ?? ""
+            } else if draft.type == .income {
+                draft.categoryId = LedgerCategory.defaultIncome(in: matching)?.id ?? ""
+            } else {
+                draft.categoryId = matching.first?.id ?? ""
+            }
         }
     }
 
@@ -658,7 +899,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// valid original prefills the account and untouched note; accepted changes clear feedback.
     @discardableResult
     func toggleRefundSource(_ source: LedgerTransaction) -> Bool {
-        guard canChangeDraft, source.type == .expense, !source.isRefund,
+        guard canChangeDraft, availableModes.contains(.refund), source.type == .expense, !source.isRefund,
               !source.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if !draft.isRefund { setRefund(true) }
         if draft.refundLinkedTxIds.contains(source.id) { return removeRefundSource(id: source.id) }
@@ -712,7 +953,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// Resets entry-specific fields after a successful create so "再记一笔" can continue smoothly
     /// while preserving the active mode, category, account, and date.
     func resetForNextEntry() {
-        guard transaction == nil, correctingSalary == nil, canChangeDraft else { return }
+        guard transaction == nil, correctingSalary == nil, localID == nil, canChangeDraft else { return }
         draft.amount = ""
         draft.note = ""
         draft.tags = ""
@@ -721,11 +962,13 @@ enum LedgerEditorExitDisposition: Equatable {
         }
         retainedRefundLinkedTxIds = []
         generatedRefundNote = nil
+        beforeTemplate = nil
         amountEntryIntent = .typing
         exitBaseline = draft
         hasEstablishedExitBaseline = true
         error = nil
         committed = false
+        localOutcome = nil
         pending = nil
     }
 
@@ -733,7 +976,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// keeps the category legal for income and prefers the built-in 退款 category; turning it off
     /// drops the links so a plain income never carries stale references.
     func setRefund(_ value: Bool) {
-        guard canChangeDraft, draft.isRefund != value else { return }
+        guard canChangeDraft, draft.isRefund != value, !value || availableModes.contains(.refund) else { return }
         draft.isRefund = value
         if value {
             draft.type = .income
@@ -753,7 +996,7 @@ enum LedgerEditorExitDisposition: Equatable {
     /// the existing operationId/CAS gates, and resets only after a confirmed successful create.
     /// Failures (including ambiguous submissions) keep every input and original link untouched.
     func saveAndResetForNextEntry(api: APIClient) async -> Bool {
-        guard transaction == nil, correctingSalary == nil, await save(api: api) else { return false }
+        guard transaction == nil, correctingSalary == nil, localID == nil, await save(api: api) else { return false }
         resetForNextEntry()
         return true
     }
@@ -762,6 +1005,9 @@ enum LedgerEditorExitDisposition: Equatable {
     func save(api: APIClient, retryPending: Bool = false) async -> Bool {
         guard owner == api.identity, !loading, !saving, !committed,
               (retryPending ? pending != nil : (ready && pending == nil)) else { return false }
+        if pending == nil, canSaveDraft || usingCachedOptions || localID != nil {
+            return await saveOrdinaryBill(api: api)
+        }
         if pending == nil {
             // Freeze the request only after local validation passes. A rejected draft never sent a
             // request, so it must stay editable instead of looking like an ambiguous submission.
@@ -821,6 +1067,35 @@ enum LedgerEditorExitDisposition: Equatable {
                 awaitingReconciliation = true
                 self.error = "提交结果尚未确认。请先核对；如需重试，将沿用同一笔提交，避免重复记账。"
             }
+            return false
+        }
+    }
+
+    private func saveOrdinaryBill(api: APIClient) async -> Bool {
+        guard let bills = api.offlineBills, let offlineOptions, canSaveDraft else {
+            error = LedgerOfflineError.changed.localizedDescription
+            return false
+        }
+        saving = true
+        error = nil
+        defer { saving = false }
+        do {
+            let item = try bills.store(draft, replacing: localID, options: offlineOptions, confirmed: true, api: api, original: original)
+            committed = true
+            if usingCachedOptions {
+                // A path change may already have happened while the user was typing.
+                localOutcome = .queued
+                Task { await bills.resume(api: api) }
+                return false
+            }
+            await bills.send(item.id, api: api, options: offlineOptions)
+            guard api.offlineBills === bills, !Task.isCancelled else { return false }
+            let status = bills.items.first { $0.id == item.id }?.status ?? .uncertain
+            if status == .posted { return true }
+            localOutcome = status
+            return false
+        } catch {
+            self.error = error.localizedDescription
             return false
         }
     }

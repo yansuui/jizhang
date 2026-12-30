@@ -2,7 +2,7 @@ import Foundation
 
 /// The four continuous funding purposes. Shared by the app and its widget extension so both
 /// surfaces use one set of wire keys, titles and symbols.
-enum LedgerPurpose: String, Decodable, CaseIterable, Identifiable {
+enum LedgerPurpose: String, Codable, CaseIterable, Identifiable {
     case growth, reserve, essentials, joy
     var id: String { rawValue }
     var title: String {

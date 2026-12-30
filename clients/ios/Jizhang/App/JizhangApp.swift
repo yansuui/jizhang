@@ -265,7 +265,7 @@ struct MainTabView: View {
         _paymentCapture = paymentCapture
         self.api = api; self.user = user; self._selectedTab = selectedTab; self.onLogout = onLogout
         _homePath = homePath
-        _transfers = StateObject(wrappedValue: LedgerTransferMutation(api: api, userID: user.id))
+        _transfers = StateObject(wrappedValue: api.offlineBills?.transfers ?? LedgerTransferMutation(api: api, userID: user.id))
         _presentation = StateObject(wrappedValue: NativePresentationQueue(ownerIdentity: api.identity))
         _workspaceCompletions = StateObject(wrappedValue: NativeWorkspaceCompletionRelay(ownerIdentity: api.identity))
     }
@@ -286,6 +286,11 @@ struct MainTabView: View {
         // Keeps the home-screen widgets current without making any tab own the snapshot: one
         // coalesced read after startup and after every successful ledger write.
         .ledgerWidgetSnapshot(api: api, userID: user.id ?? "")
+        .background {
+            if let bills = api.offlineBills {
+                LedgerOfflineSync(api: api, bills: bills)
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if reminders.notice != nil || presentation.notice != nil {
                 VStack(spacing: 6) {

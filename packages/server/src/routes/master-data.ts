@@ -9,6 +9,8 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  *   POST   /api/v1/categories/:id/move   `{dir:-1|1}` swap with the neighbour
  *   GET    /api/v1/accounts              list (`?includeDeleted=true`)
  *   GET    /api/v1/accounts/balances     every live account's balance + the total
+ *   GET    /api/v1/accounts/credit-cards  current statements and reminders, optional accountId
+ *   PUT    /api/v1/accounts/:id/credit-card  versioned statement and reminder preferences
  *   POST   /api/v1/accounts              create
  *   PATCH  /api/v1/accounts/:id          edit
  *   POST   /api/v1/accounts/:id/status   suspend or resume without removing history or balances
@@ -25,6 +27,7 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
+import { CreditCardService } from '../services/credit-card-service.js';
 import { AccountBalanceService } from '../services/account-balance-service.js';
 import { NetAssetHistoryService } from '../services/net-asset-history-service.js';
 import { AccountReconciliationService } from '../services/account-reconciliation-service.js';
@@ -93,7 +96,8 @@ export async function registerMasterDataRoutes(
     // ── categories ────────────────────────────────────────────────────────────
 
     const history = new NetAssetHistoryService(options.db, options);
-    return { service, balances, reconciliation, history, options };
+    const cards = new CreditCardService(options.db, options);
+    return { service, balances, reconciliation, history, cards, options };
   });
 
   app.get('/api/v1/categories', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -147,6 +151,16 @@ export async function registerMasterDataRoutes(
   app.get('/api/v1/accounts/balances', async (_request: FastifyRequest, reply: FastifyReply) => {
       const { balances } = getServices(_request);
     return reply.send(balances.balances());
+  });
+
+  app.get('/api/v1/accounts/credit-cards', async (request, reply) => {
+    const { cards } = getServices(request);
+    return reply.send(cards.list((request.query ?? {}) as Record<string, unknown>));
+  });
+
+  app.put('/api/v1/accounts/:id/credit-card', async (request, reply) => {
+    const { cards } = getServices(request);
+    return reply.send(cards.save(requireId(request), (request.body ?? {}) as Record<string, unknown>));
   });
 
   app.get('/api/v1/accounts/net-asset-history', async (request: FastifyRequest, reply: FastifyReply) => {

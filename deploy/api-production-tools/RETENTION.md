@@ -1,4 +1,6 @@
-# Enrolled host snapshot retention
+# Jizhang 个人记账软件 · 历史单库快照保留规则
+
+This is the October 2026 retention record for explicitly enrolled single-database snapshots of the personal bookkeeping service. It does not manage the current multi-account recovery bundles, central identity or every private ledger. Follow [DEPLOY.md](../../DEPLOY.md) and [account recovery](../../docs/MULTIUSER.md) for full backups. Historical task-attachment paths below are archival references and are no longer maintained in this repository.
 
 ## Delivery and approval boundary
 

@@ -1,18 +1,63 @@
 # 1. 当前总目标与验收标准
 
-最新任务（2026-12-29）：在主会话中修复工资历史混入普通收入/退款，以及「记一笔」的工资分类不显示；要求来源可追溯、退款优先、收入只计一次、更正不改变到账金额和已确认比例，重试不重复、跨账号隔离。代码与 Linux 验证已完成，待 Xcode 原生验收，未部署。
+产品定位：Jizhang 是个人记账软件，文档优先使用「个人收入记录」「日常收支记录」等生活用途说明；工资仅在来源判定、兼容接口及历史问题需要时具体说明。以下保留此前开发任务与待验收事项，当前功能总览见 PROJECT.md。
 
-在主会话顺序实现 PROJECT.md 的 P1-03、P1-05、P1-06 和 P1-08，并通过 Linux 回归；后续用 Xcode/iPhone 完成四项及原 P1-09 截屏识账的原生验收，余额可核对、确认前不写账、重试不重复、账号隔离。P1-04 离线记账仍未开发。
+最新进度（2026-12-30 UTC）　P2-01 信用卡账单管理已完成 shared、服务端、iOS 代码与 Linux 回归。消费只记一次，部分还款走转账，退款归实际收款账户。先升级服务端，无迁移。未部署，原生验收待完成。
+
+此前进度（2026-12-30 UTC）　P1-04 离线修改普通账单已完成服务端、iOS 和 Linux 回归。最近查看的普通账单可离线修改，草稿不写账，原单变动、删除或恢复后需重新核对。修改重试不能另建账单。未部署，原生验收待完成。
+
+此前进度（2026-12-30 UTC）　P1-04 离线新建转账已完成服务端和 iOS 代码及 Linux 回归。未确认草稿不写账，确认后先保存，尚未发送可取消，结果未明只自动查回执。转出与转入账户各有版本保护。普通账单离线修改见最新进度。未部署，原生验收待完成。
+
+此前进度（2026-12-30 UTC）　P1-07 常用记账模板已接入两套记账布局并通过 Linux 验证。套用后可编辑、撤销或取消，失效选项需重选，确认前不写账，连续录入不复用退款关联或操作编号。仍待 Xcode 和真机验收，未部署。
+
+此前进度（2026-12-30 UTC）：按 PROJECT.md 仅 Linux 环境的下一步完成 P1-04 离线普通收支开发与 Linux 验证。验收要求草稿不写账、仅同步用户已确认的内容、重启后回执可核对、最多入账一次、服务器和用户隔离、余额仍以服务端为准。后续已接入转账新建和普通账单修改，原生验收仍待完成，未部署。
+
+此前任务（2026-12-29）：在主会话中修复工资历史混入普通收入/退款，以及「记一笔」的工资分类不显示；要求来源可追溯、退款优先、收入只计一次、更正不改变到账金额和已确认比例，重试不重复、跨账号隔离。代码与 Linux 验证已完成，待 Xcode 原生验收，未部署。
+
+在主会话顺序实现 PROJECT.md 的 P1-03、P1-05、P1-06 和 P1-08，并通过 Linux 回归；后续用 Xcode/iPhone 完成四项及原 P1-09 截屏识账的原生验收，余额可核对、确认前不写账、重试不重复、账号隔离。P1-04 普通收支已接入，详见上方最新进度。
 
 # 2. 已完成改动清单
 
+P2-01 信用卡账单管理（2026-12-30 UTC）
+- packages/shared/src/credit-card.ts 与 index.ts 新增并导出 computeCreditCard。packages/shared/test/credit-card.test.ts 覆盖跨月、月末、闰年、部分还款、逾期、未来记录、期初和金额边界。
+- packages/server/src/services/credit-card-service.ts、packages/server/src/routes/master-data.ts 新增 CreditCardService.list/save、GET /accounts/credit-cards 与 PUT /accounts/:id/credit-card，沿用租户与账户版本。packages/server/test/credit-cards.test.ts、packages/server/test/multiuser-isolation.test.ts 验证到账、汇总、恢复、冲突、认证及隔离。
+- clients/ios/Jizhang/Features/My/LedgerCreditCard.swift 和 LedgerCreditCardView.swift 新增响应校验、账期设置与提醒及账单详情。MyView.swift 接入账户页提醒和信用卡入口，LedgerTransferEditor.swift 的 LedgerCardRepayment 绑定当前会话与转入账户。
+- clients/ios/JizhangTests/LedgerCreditCardTests.swift、ScreenPreviewTests.swift 增加模型、写入与截图用例。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/credit-card.html、USAGE.md、README.md、clients/ios/README.md、PROJECT.md 及本文件。
+
+P1-04 离线修改普通账单（2026-12-30 UTC）
+- packages/server/src/routes/transactions.ts 与 packages/server/src/services/transaction-service.ts 的 getForOfflineEdit、updateOffline、validateOfflineBill 增加 editOperationVersion=1、详情参数 offlineEdit=1 与 PATCH /offline/transactions/:id。校验原单、用途、账户和分类，回执先于版本校验，修改和实际恢复递增更新时间。packages/server/test/offline-bills.test.ts 与 packages/server/test/multiuser-isolation.test.ts 增加 16 项。
+- clients/ios/Jizhang/Features/Home/LedgerModels.swift 与 Features/Bills/LedgerOfflineBills.swift 的 LedgerOfflineEdit、LedgerOfflineBill、LedgerOfflineBills 按账号保存最多 20 份最近查看的普通账单副本，冻结请求、校验重启数据和回执。Features/Bills/LedgerBillEditingModels.swift 的 loadEditSource、applySource 和保存路径接入冲突对照及重选。LedgerBillDetailCard.swift、LedgerOfflineBillsView.swift 与 LedgerTransactionEditor.swift 接入详情缓存、最近查看、修改状态、隐私与提示。
+- clients/ios/JizhangTests/LedgerOfflineEditTests.swift 新增 11 项，ScreenPreviewTests.swift 增加 375pt 截图用例。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/offline-bills.html、README.md、USAGE.md、clients/ios/README.md、PROJECT.md 和本文件。
+
+P1-04 离线新建转账（2026-12-30 UTC）
+- packages/server/src/routes/transactions.ts 的 /offline/bill-options 新增 transferOperationVersion=1。packages/server/src/routes/transfers.ts 和 services/transfer-service.ts 的 TransferService.createOffline 接入 POST /offline/transfers，沿用已登录会话、账户版本、runFinancialOperation 和原转账写入。packages/server/test/transfers.test.ts、multiuser-isolation.test.ts 增加 7 项测试。
+- clients/ios/Jizhang/Features/My/LedgerOfflineTransfer.swift、LedgerTransferMutation.swift 新增本机转账记录、单条待办、原子保存、取消、回执与失败恢复。Features/Bills/LedgerOfflineBills.swift 和 App/JizhangApp.swift 共用当前账号的转账实例以及前台同步时机。
+- Features/My/LedgerTransferEditor.swift、LedgerCatalogViews.swift、LedgerOfflineTransfersView.swift 和 Features/Bills/LedgerOfflineBillsView.swift 接入草稿、重选和隐私。Features/My/LedgerAccountEditing.swift 修复未修改的默认偏好被提交，避免不必要的账户版本变化。
+- clients/ios/JizhangTests/LedgerOfflineTransferTests.swift、LedgerAccountEditingTests.swift、ScreenPreviewTests.swift 新增恢复、偏好及 375pt 截图用例。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/offline-transfers.html、PROJECT.md、README.md、USAGE.md、clients/ios/README.md 和本交接文件。
+
+P1-07（2026-12-30 UTC）
+- clients/ios/Jizhang/Features/Bills/LedgerBillTemplate.swift 和 LedgerBillTemplatesView.swift 新增独立模板字段、校验、预填、列表、新建、更新、删除和隐私展示。
+- 同目录 LedgerOfflineBills.swift 的 loadTemplates / changeTemplate 按服务器与稳定用户编号读写独立文件，复用受保护的原子写入。模板不进入同步队列。LedgerBillEditingModels.swift 的 saveTemplate / applyTemplate / undoTemplate 共用现有草稿、金额表达式和标签处理。重新读取时核对失效选项，修复旧服务端 409 后输入锁未解除。
+- 同目录 LedgerTransactionEditor.swift、LedgerKeypadTransactionEditor.swift、LedgerCardFormTransactionEditor.swift 和 LedgerOfflineBillsView.swift 在两种布局接入 LedgerDraftActions 与统一弹窗。
+- clients/ios/JizhangTests/LedgerOfflineBillsTests.swift 提取共用测试夹具，LedgerBillTemplateTests.swift 增加 11 项测试，ScreenPreviewTests.swift 增加模板截图用例。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/bill-templates.html、PROJECT.md、USAGE.md、README.md、clients/ios/README.md 和本文件。
+
+文档同步（2026-12-30）：更新 README.md、USAGE.md、PROJECT.md、PLAN.md、DEPLOY.md、HANDOFF.md、clients/README.md、clients/ios/README.md、docs/MULTIUSER.md、docs/migrations/022-template-to-tag.md、packages/cutout/README.md、packages/server/src/db/migrations/README.md、deploy/API-PRODUCTION-README.md、deploy/CUTOVER-KNOWN-SERVER.md、deploy/api-production-tools/README.md 和 RETENTION.md。明确个人记账定位，按当前实现同步功能、术语、备份与构建说明；此前开发和原生待验收状态保留。18 份 Markdown 的 84 个本地链接及 8 个章节锚点检查通过，556 个非 Markdown 文件与本轮开始快照一致；未重新运行应用构建或业务测试。
+
+本轮 P1-04（2026-12-30 UTC）：
+- packages/server/src/routes/transactions.ts、services/transaction-service.ts：新增 GET /api/v1/offline/bill-options 和 POST /api/v1/offline/transactions。TransactionService.createOffline 在现有 runFinancialOperation 事务中复用原记账逻辑，校验用户与引用版本。账单金额统一检查安全整数分。services/master-data-service.ts 的分类更新、排序和解除上级关系使用递增版本，保留原工作区 CRLF。
+- packages/server/test/offline-bills.test.ts（10 项）和 multiuser-isolation.test.ts（新增 1 项）：重放、冲突、授权、边界、回滚与隔离。
+- clients/ios/Jizhang/Core/APIClient.swift、App/AppSession.swift、App/JizhangApp.swift：按稳定用户编号激活 LedgerOfflineBills，登出或会话失效时停止，在前台联通时启动同步。
+- clients/ios/Jizhang/Features/Bills/LedgerOfflineBills.swift、LedgerOfflineBillsView.swift：受保护的选项、草稿、已确认请求及回执状态，恢复时核对属主、编号及原字段。新建普通收支在兼容服务端上先保存再发送。仅待同步可以自动 POST，结果未明只查回执，显式重试也先查回执。
+- 同目录 BillsView.swift、LedgerBillEditingModels.swift、LedgerTransactionEditor.swift、LedgerCardFormTransactionEditor.swift、LedgerKeypadTransactionEditor.swift：离线记账入口、两套编辑器、保存草稿和继续编辑、失效选项要求重选。Features/Home/LedgerModels.swift、clients/ios/Shared/LedgerPurpose.swift：可编码的草稿字段和分类版本。
+- clients/ios/JizhangTests/LedgerOfflineBillsTests.swift（14 项）、ScreenPreviewTests.swift（新增 375pt 截图用例）、clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/offline-bills.html、PROJECT.md 与本交接文件。
+
 本轮工资修复（2026-12-29，接在 P1-05 之后）：
 
-- 根因证据：历史提交 a039921 的 clients/ios/Jizhang/Features/Plan/PlanEditorViews.swift 中 PlanIncomeEditor 以「新增收入分配」承接所有收入，却调用 /salaries；salary_records 没有分类和退款标记，无法从现存事实自动区别误记。现行工资列表又只读该表，遗漏 transactions 内的工资分类。
+- 根因证据：历史提交 a039921 的 clients/ios/Jizhang/Features/Plan/PlanEditorViews.swift 中 PlanIncomeEditor 以「新增收入分配」承接所有收入，却调用 /salaries；salary_records 没有分类和退款标记，无法从现存事实自动区别误记。现行个人收入记录页又只读该表，遗漏 transactions 内的工资分类。
 - packages/server/src/services/salary-classification.ts：统一判定收入方向、非退款、内置工资 ID 或精确工资分类名。备注和比例分配不决定工资类型；保留已删除分类的历史归属。
 - packages/server/src/services/ledger-entries.ts、stats-service.ts：工资历史合并两种来源；交易来源保留 transaction，kind=salary。退款优先，分类账单不复制为独立工资，收入统计只计一次。收入分类合计改从分类事实汇总，以免工资小计扩大后错误扣除工资分类。
 - packages/server/src/services/salary-correction-service.ts、financial-fund-income-allocation.ts、routes/budget.ts：新增 POST /salaries/:id/correction，expectedSalary 快照与 operationId 单事务回执；替换来源并软删旧工资，保留金额、日期、账户和单笔冻结比例。历史合并分配、待核对分配及残缺来源拒绝猜测。无新迁移。
-- clients/ios/Jizhang/Features/My/LedgerCatalogViews.swift、LedgerCatalogModels.swift：工资列表改用可分页的统一工资筛选，隐藏金额；独立工资详情新增显式更正入口和事实快照。已更正后展示成功状态。
+- clients/ios/Jizhang/Features/My/LedgerCatalogViews.swift、LedgerCatalogModels.swift：个人收入记录页改用可分页的统一工资筛选，隐藏金额；独立工资详情新增显式更正入口和事实快照。已更正后展示成功状态。
 - clients/ios/Jizhang/Features/Bills/LedgerEntries.swift：接受 transaction/salary 来源并仍打开原账单。LedgerTransactionEditor.swift、LedgerBillEditingModels.swift、LedgerKeypadTransactionEditor.swift、LedgerCardFormTransactionEditor.swift：复用编辑器更正历史误记，锁定原金额/日期/账户、限制收入或退款、退款关联原支出、冻结请求、回执恢复、会话隔离及成功字段校验。记工资分类的提示同步说明会显示在工资记录。
 - packages/server/test/salary-history-regression.test.ts（7 项）、ledger-entries.test.ts、stats.test.ts、multiuser-isolation.test.ts（新增 1 项）：分类、退款优先、余额与统计、冻结比例、回滚、幂等和隔离回归。只更新工资分类语义改变的旧断言，未删断言或跳过测试。
 - clients/ios/JizhangTests/SalaryHistoryTests.swift（6 项）、clients/ios/Jizhang.xcodeproj/project.pbxproj、PROJECT.md：补模型、状态机、超时回执恢复和会话隔离测试，同步工程与文档。
@@ -50,6 +95,32 @@
 
 # 3. 已运行验证与真实结果
 
+P2-01 信用卡账单管理本轮验证
+- bash /tmp/card/server.sh full 按原锁文件隔离安装。shared、server 的 build、typecheck、lint 通过，TZ=Asia/Shanghai 下全量 435 项和 1,824 项通过。首次新增接口测试 404，接入后通过。测试编写中首次 typecheck 出现尚未使用的测试辅助项，补齐测试后通过。SQLite 快照恢复、重复初始化、跨用户、同编号重试与收支口径已验证。
+- bash /tmp/card/test.sh 以 Swift 6.2.3、Swift 5、targeted 并发检查、警告视为错误，131 项通过，含 6 项新增 Swift 测试及 1 项 Swift 经 URLProtocol 联调真实 Fastify 与内存 SQLite。还款成功响应丢失，仅 1 次 POST、1 次查回执、1 条转账、1 份回执。重建客户端后待还 30 元、未出账 20 元、卡余额 −50 元。临时适配 Combine、Keychain、CryptoKit 和网络，未验证 Apple SDK。
+- bash /tmp/card/preview.sh 在 Chromium 的 320、375、430、820 宽度验证逾期、结清、隐私、深色大字号、提醒开关与横向溢出。bash /tmp/card/native.sh 通过 190 份 Swift 普通和 DEBUG 语法、重复工程生成、plist、色板 5 项、构建诊断 6 项。隔离运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，适配 Linux plutil 后停在 line 24: xcodebuild: command not found。未提交、推送或部署。
+
+P1-04 离线修改普通账单本轮验证
+- bash /tmp/billedit/check-server.sh full 按原锁文件隔离安装，shared、server 构建及 server typecheck、lint 通过。TZ=Asia/Shanghai 下 86 文件 1,814 项全量通过。最初 13 项定向测试缺少版本和能力标记。首次全量 transactions.test.ts:1032 的 toContainEqual(deletedBill) 失败，修复同毫秒删除时间兼容性后保留原断言通过。
+- bash /tmp/billedit/test.sh 使用 Swift 6.2.3 临时适配包，Swift 5、targeted 并发检查、警告视为错误，128 项通过。含 4 项 Fastify 内存 SQLite 联调。13.50 元支出修改为 16.03 元，响应丢失并重启后 1 次 PATCH、1 次回执查询、1 笔账单、1 份回执、余额 −16.03 元。另一设备先改成 15 元时旧提交没有写回执，再确认后保留 15 元和本机备注。
+- bash /tmp/billedit/preview.sh 通过 Chromium 320、375、430、820 宽度的草稿、取消、冲突、核对、隐私、深色大字号及横向溢出检查。bash /tmp/billedit/native.sh 通过 187 份 Swift 普通与 DEBUG 语法、工程重复生成、plist、色板 5 项、构建诊断 6 项。隔离运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，适配 Linux plutil 后停在 line 24: xcodebuild: command not found。临时包适配 Combine、Keychain、CryptoKit 和网络，未验证 SwiftUI 或 Apple SDK。未提交、推送或部署。
+
+P1-04 离线新建转账本轮验证
+- bash /tmp/p104/check-server.sh full 在相同锁文件隔离安装下，shared 构建、server build、typecheck、lint 及 TZ=Asia/Shanghai 全量测试通过，86 文件 1,798 项。先运行新增测试复现接口 404 和能力标记缺失，完成后 7 项全部通过。
+- bash /tmp/p104/test.sh 使用 Linux Swift 6.2.3 临时适配包、Swift 5、targeted 并发检查及警告视为错误。115 项通过，含 13 项离线转账、12 项原转账、7 项账户和两项 Swift 经 URLProtocol 调用 Fastify 内存 SQLite 联调。账户原有两项断言最初因多发默认偏好失败，修正生产代码后原断言通过。断网确认 10 元前 0 笔，重连写入后模拟响应丢失并重启，最终 1 次 POST、1 次回执查询到达服务端、1 笔转账、1 份回执、0 笔普通账单，余额 90 和 10 元。
+- bash /tmp/p104/preview.sh 在 Chromium 320、375、430、820 宽度下验证取消、冲突、核对、隐私、深色大字号及横向溢出。bash /tmp/p104/native.sh 验证 186 份 Swift 普通及 DEBUG 语法、工程重复生成、plist、色板 5 项、构建诊断 6 项通过。隔离 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh 适配 Linux plutil 后报 line 24: xcodebuild: command not found。临时包适配 Combine、Keychain、CryptoKit 及网络依赖，不含 SwiftUI 或 Apple SDK。未提交、推送、部署。
+
+P1-07 本轮验证
+- bash /tmp/p107/test.sh 使用临时 Swift 6.2.3 和 SwiftPM 适配包，Swift 5、targeted 并发检查、警告视为错误。82 项通过，含 11 项模板、14 项离线、19 项账单编辑、29 项编辑器审计、2 项退款与键盘、6 项收入历史及 1 项真实 Fastify 内存 SQLite 联调。旧服务端冲突回归初次出现重新读取后键盘、撤销和选择账户失败，修复后同一测试通过。联调中两笔支出 13.34 元与 6.66 元，第二笔响应丢失，重启后仅查回执，最终 2 次 POST、2 笔账单、2 个回执和 −20.00 元余额。
+- bash /tmp/p107/server-check.sh 在 /tmp/p107/validation 内按原锁文件安装，shared 和 server 构建通过。TZ=Asia/Shanghai 下 offline-bills、transactions 及 multiuser-isolation 三个测试文件共 125 项通过。没有修改服务端。
+- bash /tmp/p107/preview.sh 在 Chromium 320、375、430、820 宽度下检查隐私、大字号、深色、失效重选、撤销、取消和横向溢出，通过。bash /tmp/p107/native.sh 检查 183 份 Swift 的普通和 DEBUG 语法、工程重复生成、色板 5 项、构建诊断 6 项和 plist 均通过。隔离运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，适配 Linux plutil 后停在 line 24: xcodebuild: command not found。SwiftPM 适配 Combine、Keychain、CryptoKit 与网络，不含 SwiftUI、Apple SDK、锁屏及签名。未提交、推送、部署。
+
+P1-04 最终验证：
+- /tmp/jizhang-validation 按原锁文件隔离安装，corepack pnpm --filter @jizhang/shared build 通过。该目录中 TZ=Asia/Shanghai corepack pnpm --filter @jizhang/server 的 typecheck、lint、build 和 test --maxWorkers=2 --minWorkers=1 --pool=threads 均通过，86 文件 1791 项。首次定向发现超安全整数金额返回 201，修正共用校验后原断言通过。
+- bash /tmp/run-offline-swift.sh -Xswiftc -strict-concurrency=targeted -Xswiftc -warnings-as-errors 在临时 SwiftPM 包通过 45 项。含 14 项离线、19 项原账单编辑、5 项会话恢复、6 项工资和 1 项 Swift 经 URLProtocol 调用真实 Fastify 内存 SQLite 联调。13.34 元支出成功响应丢失，重启后只读一次回执，随后 20 元收入，期末余额 6.66 元。临时包适配了 Combine、Keychain、CryptoKit、网络及上传依赖，不能代替 SwiftUI 或 Apple SDK。
+- bash /tmp/offline-verify.sh 检查 180 份 Swift 普通及 DEBUG 语法、工程重复生成及 plist 一致性。色板 5 项、构建诊断 6 项通过。Chromium 预览 320/375/430/820 宽度下隐私、状态切换及无溢出检查通过。既有 CRLF 会使普通 git diff --check 报错，按 cr-at-eol 检查变更通过，未改全局配置。
+- RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh 初次因 plutil: command not found 停下。使用临时 Linux Swift 6.2.3 工具链适配 plutil 参数后，脚本通过颜色、工程生成和 plist 检查，随后报 clients/ios/scripts/ci-build.sh: line 24: xcodebuild: command not found。未跑原生构建、完整 XCTest、设备保护或真机，未提交、推送、部署。
+
 工资修复最终验证：
 
 - corepack pnpm --dir /tmp/jizhang-validation --filter @jizhang/server test --maxWorkers=2 --minWorkers=1 --pool=threads：85 文件、1779 项全量通过，日志 /tmp/jizhang-salary-server-final.log。首次全量有 3 项 stats 测试把工资分类收入算作普通收入，按新分类规则修正预期后通过，合计与余额断言保留。
@@ -86,14 +157,33 @@
 
 # 4. 未完成事项与下一步第一条指令
 
-最新优先：macOS/Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh。验证两个记账布局录入工资分类后工资列表立即出现，普通收入和退款不混入；分类工资详情仍为原账单。逐笔检查「工资详情 → 更正为普通收入或退款」的退款原单选择、金额/日期/账户锁定、冻结比例、超时恢复和换账号。旧混入数据不会按备注自动更正；历史合并分配需先核对整组。新 transaction/salary 组合需要新 iOS 解码，请配套发布。
+先完整读取 HANDOFF.md、PROJECT.md 并核对 git status。P2-01 信用卡账单已开发。仅有 Linux 时按 PROJECT.md 第 5.3 节继续 P2-02 借入借出。先查 packages/shared/src/account-balance.ts、packages/server/src/services/account-balance-service.ts、transaction-service.ts、transfer-service.ts、stats-service.ts 和 clients/ios/Jizhang/Features/My/LedgerTransferEditor.swift。明确应收应付、本金、利息、部分归还与结清的事实来源，避免本金往返虚增收支，确认剩余金额可追溯。保留前期改动与换行差异。
+
+P2-01 先升级服务端，无迁移。macOS / Xcode 26 运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点检查 LedgerCreditCardTests、testCreditCardAt375PointsWithPrivacyAndLargeText 及原有转账测试。在「我的 → 账户」新增信用卡与转出账户，点信用卡详情的「信用卡账单与还款」，设置 25 日出账、10 日还款，提前 3 天提醒。核对 100 元出账、20 元未出账、退款 30 元、部分还款 40 元后已出账待还 30 元。验证逾期和结清、关闭提醒、取消、冲突、失联重连、停用和换账号、隐藏金额及旧服务端 404。
+
+P1-04 离线修改请先升级服务端，无迁移。macOS / Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点检查 LedgerOfflineEditTests 和 testOfflineEditsAt375PointsWithPrivacyAndLargeText。联网查看普通账单后从「账单 → 离线记账 → 最近查看」断网修改，切换两种布局、存草稿、重启、取消尚未发送的确认。另一设备先改备注、标签、资金用途或删除再恢复，旧提交均应失败，重读对照后再次确认。核对丢失响应、401、旧服务端、切换账号、锁屏和金额隐私。
+
+P1-04 离线转账需先升级服务端，无迁移。在 macOS / Xcode 26 运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，包括 LedgerOfflineTransferTests.testOfflineTransfersAt375PointsWithPrivacyAndLargeText、LedgerTransferEditingTests 与 LedgerAccountEditingTests。在「我的 → 转账」缓存账户后断网，存草稿、强退、重启、确认同步、取消尚未发送项。另确认 10 元并模拟丢失响应，重启核对只入账一次。检查账户变动、服务端回退、锁屏、隐私、401 和换账号。
+
+macOS / Xcode 26 按下方命令验收原有事项，另运行 LedgerBillTemplateTests，包括 testTemplatesAt375PointsWithPrivacyAndLargeText。两种模式互相切换，核对普通收入与支出、变动金额、重选、撤销、更新、删除、断网重启、锁屏、隐私与换账号。从退款切回普通收支并连续套用两次，确认前余额不变，确认后两笔各写一次。
+
+P1-04：先升级服务端，无迁移。macOS / Xcode 26 运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh。优先核对下面的工资流程和 LedgerOfflineBillsTests 及 ScreenPreviewTests.testOfflineBillsAt375PointsWithPrivacyAndLargeText。联网获取选项后，断网冷启动，分别在速记和卡片中存未确认草稿及确认普通收支，强退并重启。核对重连后仅已确认内容入账一次、失效分类与停用账户需重选、回执丢失与显式重试、锁屏、隐私、401、登出及换账号。
+
+最新优先：macOS/Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh。验证两个记账布局录入工资分类后个人收入记录页立即出现，普通收入和退款不混入；分类工资详情仍为原账单。逐笔检查「工资详情 → 更正为普通收入或退款」的退款原单选择、金额/日期/账户锁定、冻结比例、超时恢复和换账号。旧混入数据不会按备注自动更正；历史合并分配需先核对整组。新 transaction/salary 组合需要新 iOS 解码，请配套发布。
 
 
 1. 先完整读取本文件、PROJECT.md 及对应关键实现，运行 git status --short -- clients/ios PROJECT.md HANDOFF.md docs/ui-preview packages/server。macOS/Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点检查新增 SwiftUI 与原 PaymentCaptureIntent 的 iOS 17 参数和宏兼容。Linux 语法通过不等于原生构建通过。
 2. 原生验收 P1-05：收支统计 → 净资产历史趋势，检查 375pt、深色大字号、金额及曲线隐私、3/6/12/24/60 月、历史月份、排除及停用账户、刷新、404 和切换账号；核对当前账面与账户页、未来记录提示及历史不完整说明。原生验收 P1-03：4000 预算、2860 已用、含今天 10 天应为剩 1140、71.5%、每天 114；核对月界、隐私、分类、80%/100% 提醒重开去重及换账号。P1-06 核对月末、暂停恢复、生成不改余额、重复确认、忽略、失效账户及结果不明。P1-08 核对 375pt 深色大字号、排序、全部隐藏、恢复、固定入口与深链。通过后再勾选相应任务。
-3. 延续 P1-09：真机开启自动记账并配置 AI，系统快捷指令先截屏后识别付款截图，明确绑定截屏变量。微信与支付宝各验证一次，覆盖冷启动、锁屏、已有弹窗、连续触发、取消、缺时间/账户、退款/转账、断网重试、401 和换账号。短信/钱包输入尚未实现，先真机确定字段，勿发送整条短信。P1-04 离线、P1-07 常用模板及后续 P2/P3 仍未实现；P1-05 已开发，勿重复实现。
+3. 延续 P1-09：真机开启自动记账并配置 AI，系统快捷指令先截屏后识别付款截图，明确绑定截屏变量。微信与支付宝各验证一次，覆盖冷启动、锁屏、已有弹窗、连续触发、取消、缺时间/账户、退款/转账、断网重试、401 和换账号。短信/钱包输入尚未实现，先真机确定字段，勿发送整条短信。后续 P2/P3 仍待开发。P1-05、P1-07 已开发，勿重复实现。
 
 # 5. 关键约束与已排雷结论
+
+- P2-01 只管理类型 2 的信用卡。北京时间账单日全天计入本期，次日出账。还款日取账单日后首个指定日期，短月取月末。优先抵扣无日期期初欠款，再按出账先后抵扣，剩余用于未出账和溢缴款。期初欠款不推测逾期。只计实际到账账户，不联接退款原单。按当前设置与现有账目重算，账面余额包含未来记录，账期截至读取时刻。提醒仅在账户页显示，不会自动扣款或发送推送。
+
+- P1-07 仅用于普通收支预填。模板列表隐藏金额时同步隐藏标签和备注，套用后的记账页仍可见可编辑内容。没有稳定账号编号时不启用。模板不保存日期、退款原单、确认状态或提交编号，不涉及已退役的分配模板。
+
+- P1-04 支持普通收支新增和修改、转账新建。修改确认必须保留原单与用途版本，冲突后对照最新原单并显式重新确认。转账与普通收支分文件，转账每个账号只有一笔待同步或待核对。自动 POST 和 PATCH 仅限从未发送的确认，重试必须核对原编号与原字段，旧服务端不得接收既有离线请求。两端账户的 updatedAt 使用用户确认时看到的版本，重连不得静默替换。
+- 工资、退款和修改转账仍用原在线流程。账户与分类选项不含余额。稳定用户编号缺失时禁用持久离线功能。旧服务端 404 时允许新建在线账单，既有离线请求不得降级到旧接口重发。前台同步依赖 NWPathMonitor 与有效登录，应用关闭期间不会后台同步。
 
 - 工资分类账单保持原 transaction 来源，不创建第二笔工资，不因显示工资而自动分配。旧 salary_records 没有可靠类型信息，只能由用户显式更正。更正不支持历史整组合并分配猜分。请保留既有 P1 改动及工作区换行差异。
 

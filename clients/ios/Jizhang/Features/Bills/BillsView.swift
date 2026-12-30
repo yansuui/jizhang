@@ -255,6 +255,10 @@ struct LedgerTransactionPage: Decodable {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     filterControls(palette: palette)
 
+                    if let bills = api.offlineBills {
+                        LedgerOfflineLink(api: api, bills: bills)
+                    }
+
                     if store.loading && !store.hasLoaded {
                         LedgerCard { LedgerLoadingView(title: "正在读取账单…") }
                     }

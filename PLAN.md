@@ -1,6 +1,8 @@
-# iOS AI 助手思考流程图修复计划
+# Jizhang 个人记账软件 · AI 执行步骤历史修复计划
 
-2026-12-26 · 服务端和 iOS 修复已实现，第 68 次 Xcode 构建通过，待真机与服务端联调。交接信息见 [HANDOFF.md](HANDOFF.md)。
+本文保留 2026-12-26 的 AI 执行步骤专项计划及当时验证结果，服务于个人记账中的查询、预览和确认操作。当前功能范围与后续计划统一见 [PROJECT.md](PROJECT.md)，日常使用见 [USAGE.md](USAGE.md)；[HANDOFF.md](HANDOFF.md) 记录后续会话的开发交接。
+
+历史进度（2026-12-26）：服务端和 iOS 修复已实现，第 68 次 Xcode 构建通过，真机与服务端联调仍需另行验收。
 
 ## 进展记录
 
@@ -64,7 +66,7 @@ pnpm --filter @jizhang/server exec vitest run --maxWorkers=1 --minWorkers=1 --no
 ```
 
 - [x] iOS 回归覆盖 `AssistantTraceTests`、`AssistantWorkspaceTests` 和 `PlanAssistantAuditTests`。验证同一步骤更新、失败恢复、轮询停止、迟到响应隔离、折叠状态和只读请求。增加 `ScreenPreviewTests` 场景，检查 375pt、深色大字号、长步骤列表。
-- [x] 增删 Swift 文件后用 `python3 clients/ios/scripts/generate_project.py` 同步工程。在 macOS/Xcode 26 执行 `bash clients/ios/scripts/ci-build.sh`，检查 XCTest、模拟器截图及 IPA。Linux 语法检查单独记录。
+- [x] 增删 Swift 文件后用 `python3 clients/ios/scripts/generate_project.py` 同步工程。在 macOS/Xcode 26 执行 `RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh`，检查 XCTest、模拟器截图及 IPA。Linux 语法检查单独记录。
 - [ ] 补充切换对话的截图场景，真机联调输入栏、停止、断网恢复、前后台切换和历史重开。
 - [x] 交付时说明已复现的触发条件、实际修复点、回归结果和未验收项。更新 `PROJECT.md` 功能说明与变更记录，同步交接状态。
 

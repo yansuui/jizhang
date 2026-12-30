@@ -22,13 +22,13 @@ enum LedgerDataError: LocalizedError {
     }
 }
 
-enum LedgerBillKind: Int, Decodable, CaseIterable {
+enum LedgerBillKind: Int, Codable, CaseIterable {
     case expense = 0
     case income = 1
     var title: String { self == .expense ? "支出" : "收入" }
 }
 
-struct LedgerTransaction: Decodable, Identifiable {
+struct LedgerTransaction: Codable, Identifiable {
     let id: String
     let type: LedgerBillKind
     let amountCents: Int64
@@ -42,9 +42,12 @@ struct LedgerTransaction: Decodable, Identifiable {
     /// Present only when the server confirmed this income into the four-purpose split by ratio.
     let fundIncomeAllocated: Bool?
     let refundSummary: LedgerRefundSummary?
-    let refundDetails: [LedgerRefundDetail]?
+    var refundDetails: [LedgerRefundDetail]?
     let refundLinkedTxIds: [String]?
     let updatedAt: Int64
+
+    var fundPurposeRevision: Int64?
+    var offlineEdit: LedgerOfflineEdit?
 
     /// Splits can change without touching the expense's own updatedAt. Keep hydrated
     /// details only while the list still describes the same refund amounts and state.
@@ -59,7 +62,7 @@ struct LedgerTransaction: Decodable, Identifiable {
     var sign: String { type == .income ? "+" : "−" }
 }
 
-struct LedgerRefundSummary: Decodable, Equatable {
+struct LedgerRefundSummary: Codable, Equatable {
     /// The gross value of the linked receipts, never the amount refunded to this expense.
     let totalRefundCents: Int64
     let refundCount: Int
@@ -83,7 +86,7 @@ struct LedgerRefundSummary: Decodable, Equatable {
     }
 }
 
-struct LedgerRefundDetail: Decodable, Identifiable {
+struct LedgerRefundDetail: Codable, Identifiable {
     let id: String
     let amountCents: Int64
     let date: Int64
@@ -106,7 +109,7 @@ struct LedgerRefundDetail: Decodable, Identifiable {
     }
 }
 
-struct LedgerCategory: Decodable, Identifiable {
+struct LedgerCategory: Codable, Identifiable {
     let id: String
     let name: String
     let type: Int
@@ -114,6 +117,8 @@ struct LedgerCategory: Decodable, Identifiable {
     let icon: String
     let color: Int64
     let isBuiltin: Bool
+
+    var updatedAt: Int64? = nil
 
     static func bookable(in categories: [LedgerCategory]) -> [LedgerCategory] {
         let parents = Set(categories.compactMap(\.parentId))

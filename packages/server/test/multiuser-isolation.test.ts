@@ -69,6 +69,49 @@ afterEach(async () => {
 });
 
 describe('private account route ownership', () => {
+  it('keeps offline selections, writes and lost-response recovery with their original account', async () => {
+    const optionsURL = '/api/v1/offline/bill-options';
+    const writeURL = '/api/v1/offline/transactions';
+    const options = (await request(owner, 'GET', optionsURL)).json();
+    expect(options.userId).toBe(ownerId);
+    expect((await request(member, 'GET', optionsURL)).json().userId).toBe(memberId);
+    const category = options.categories.find((row: { id: string }) => row.id === 'builtin-income-other');
+    const operationId = randomUUID();
+    const payload = { operationId, expectedUserId: ownerId, expectedAccountUpdatedAt: options.accounts[0].updatedAt,
+      expectedCategoryUpdatedAt: category.updatedAt, accountId: options.accounts[0].id, categoryId: category.id,
+      date: NOW, type: 1, amountCents: 123, note: '示例', tags: [], fundPurpose: null, isRefund: false, refundLinkedTxIds: [] };
+    expect((await request(member, 'POST', writeURL, payload)).statusCode).toBe(409);
+    expect((await request(owner, 'POST', writeURL, payload)).statusCode).toBe(201);
+    const receipt = '/api/v1/financial-planning/operations/' + operationId;
+    expect((await request(owner, 'GET', receipt)).statusCode).toBe(200);
+    expect((await request(member, 'GET', receipt)).statusCode).toBe(404);
+    expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(0);
+  });
+
+  it('isolates offline edits, source snapshots and receipts between accounts', async () => {
+    const options = (await request(member, 'GET', '/api/v1/offline/bill-options')).json();
+    const category = options.categories.find((item: { id: string }) => item.id === 'builtin-income-other');
+    const bill = { accountId: options.accounts[0].id, categoryId: category.id, date: NOW, type: 1,
+      amountCents: 900, note: '', tags: [], fundPurpose: null, isRefund: false, refundLinkedTxIds: [] };
+    const id = (await request(member, 'POST', '/api/v1/transactions', bill)).json().id;
+    const detail = '/api/v1/transactions/' + id + '?offlineEdit=1';
+    const source = (await request(member, 'GET', detail)).json();
+    expect(source.offlineEdit.userId).toBe(memberId);
+    expect((await request(owner, 'GET', detail)).statusCode).toBe(404);
+    const payload = { ...bill, operationId: randomUUID(), expectedUserId: memberId, amountCents: 1200,
+      expectedAccountUpdatedAt: options.accounts[0].updatedAt, expectedCategoryUpdatedAt: category.updatedAt,
+      expectedUpdatedAt: source.updatedAt, expectedEditRevision: source.offlineEdit.revision,
+      expectedTransactionToken: source.offlineEdit.transactionToken, expectedFundPurposeRevision: source.fundPurposeRevision };
+    const url = '/api/v1/offline/transactions/' + id;
+    expect((await request(owner, 'PATCH', url, payload)).statusCode).toBe(409);
+    expect((await request(member, 'PATCH', url, payload)).statusCode).toBe(200);
+    const receipt = '/api/v1/financial-planning/operations/' + payload.operationId;
+    expect((await request(member, 'GET', receipt)).json().response.id).toBe(id);
+    expect((await request(owner, 'GET', receipt)).statusCode).toBe(404);
+    expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(1200);
+    expect((await request(owner, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(0);
+  });
+
   it('isolates categorized salary history and corrections between users', async () => {
     const ordinary = { type: 1, categoryId: 'builtin-income-other', accountId: 'builtin-default-account', date: NOW, amountCents: 100 };
     expect((await request(owner, 'POST', '/api/v1/transactions', ordinary)).statusCode).toBe(201);
@@ -91,6 +134,22 @@ describe('private account route ownership', () => {
     expect((await request(member, 'GET', '/api/v1/ledger-entries?kind=salary')).json().total).toBe(1);
   });
 
+  it('isolates credit card statements, settings and reminders by ledger', async () => {
+    const created = await request(member, 'POST', '/api/v1/accounts', { name: '示例卡', type: 2, initialBalanceCents: -1200 });
+    expect(created.statusCode).toBe(201);
+    const { id, updatedAt } = created.json();
+    const list = '/api/v1/accounts/credit-cards';
+    const write = '/api/v1/accounts/' + id + '/credit-card';
+    const body = { expectedRevision: 0, expectedUpdatedAt: updatedAt, statementDay: 20, dueDay: 5, reminderDays: 3 };
+    expect((await request(owner, 'PUT', write, body)).statusCode).toBe(404);
+    expect((await request(member, 'PUT', write, body)).statusCode).toBe(200);
+    expect((await request(owner, 'GET', list)).json().items).toEqual([]);
+    expect((await request(owner, 'GET', list + '?accountId=' + id)).statusCode).toBe(404);
+    expect((await request(member, 'GET', list)).json().items).toMatchObject([
+      { accountId: id, revision: 1, summary: { openingDueCents: 1200 } },
+    ]);
+  });
+
   it('isolates net asset history and account contribution filters between users', async () => {
     const ownAccount = await request(owner, 'POST', '/api/v1/accounts', { name: '示例甲账户', type: 1, initialBalanceCents: 123400 });
     const memberAccount = await request(member, 'POST', '/api/v1/accounts', { name: '示例乙账户', type: 1, initialBalanceCents: 50000 });
@@ -107,6 +166,25 @@ describe('private account route ownership', () => {
     expect(memberHistory.body).not.toContain(ownAccount.json().id);
     expect((await request(owner, 'GET', path + '&accountId=' + memberAccount.json().id)).statusCode).toBe(404);
     expect((await request(member, 'GET', path + '&accountId=' + ownAccount.json().id)).statusCode).toBe(404);
+  });
+
+  it('binds offline transfer confirmation and recovery to the originating member', async () => {
+    const bank = await request(member, 'POST', '/api/v1/accounts', { name: '备用账户', type: 1, initialBalanceCents: 0 });
+    expect(bank.statusCode).toBe(201);
+    const choices = (await request(member, 'GET', '/api/v1/offline/bill-options')).json();
+    const from = choices.accounts.find((row: { id: string }) => row.id === 'builtin-default-account');
+    const payload = { operationId: randomUUID(), expectedUserId: memberId, fromAccountId: from.id,
+      expectedFromAccountUpdatedAt: from.updatedAt, toAccountId: bank.json().id,
+      expectedToAccountUpdatedAt: bank.json().updatedAt, date: NOW, amountCents: 123, note: '备用金' };
+    const url = '/api/v1/offline/transfers';
+    expect((await request(owner, 'POST', url, payload)).statusCode).toBe(409);
+    const posted = await request(member, 'POST', url, payload);
+    expect(posted.statusCode).toBe(201);
+    const receipt = '/api/v1/financial-planning/operations/' + payload.operationId;
+    expect((await request(owner, 'GET', receipt)).statusCode).toBe(404);
+    expect((await request(member, 'GET', receipt)).json().response).toEqual(posted.json());
+    expect((await request(owner, 'GET', '/api/v1/transfers')).json().total).toBe(0);
+    expect((await request(member, 'GET', '/api/v1/transfers')).json().total).toBe(1);
   });
 
   it('recovers the member transfer once after reopening the ledger without sharing receipts', async () => {

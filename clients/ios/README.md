@@ -1,199 +1,148 @@
-# Jizhang for iPhone
+# Jizhang · iPhone 个人记账客户端
 
-Native SwiftUI client for iOS 17 and later (with native iOS 26 Liquid Glass navigation and surfaces). It connects to the authenticated Fastify API, supporting invitation registration, isolated user ledgers, bill entry/refunds, multi-photo Apple Vision OCR import, account/date filtering, four-purpose allocation editing, confirmed AI business actions, 6 curated color themes and two WidgetKit home-screen widgets that render the server aggregates shared through the app's App Group container.
+Jizhang 是个人记账软件。本目录维护 **SwiftUI / iOS 17+ 原生客户端与 WidgetKit 桌面小组件**，用于个人收入记录、日常收支记录、账户余额核对、预算和生活资金安排。客户端连接自托管 Fastify API，每个账号使用独立账本和 AI 配置。
 
-## Build and install from Windows
+iOS 26 使用原生液态玻璃导航与界面，较早系统使用兼容材质。工程使用 Swift 5，无 CocoaPods、XcodeGen 或第三方 Swift 包依赖。日常操作见 [USAGE.md](../../USAGE.md)，当前实现、待验收项和变更记录以 [PROJECT.md](../../PROJECT.md) 为准。
 
-The GitHub workflow [iOS build and IPA](../../.github/workflows/ios.yml) uses a `macos-26` runner with Xcode 26 (iOS 26 SDK, deployment target iOS 17.0). It runs XCTest on an available iPhone simulator, builds the device app for arm64, and prepares two IPAs for local signing. Apple ID credentials and signing certificates are not required by CI.
+## 当前功能与入口
 
-1. Push the iOS source and workflow to your GitHub repository. The workflow runs on iOS changes; it also supports manual dispatch.
-2. Wait for a successful run. Download its `Jizhang-ios-<run number>` artifact, containing `Jizhang-unsigned.ipa`, `widgets/Jizhang-widgets.ipa`, separate SHA-256 manifests, `build-metadata.json` and a simulator launch screenshot.
-3. Or use the PowerShell helper with the exact successful run ID:
+| 功能 | 当前实现 | 边界 |
+|---|---|---|
+| 登录与账号 | HTTPS 地址配置、邀请码注册、会话恢复、改密、退出和管理员邀请码管理 | 每个账号独立；更换服务器或账号会隔离请求、页面和缓存 |
+| 首页与导航 | 首页、账单、计划、AI 助手四栏；头像打开我的；可配置最多四个常用操作 | 保留统计和物品的固定可达入口；快捷操作按服务器与账号保存 |
+| 日常收支记录 | 速记键盘、卡片表单、加减金额、分类标签、搜索、账户和日期筛选、详情卡与回收站 | 普通账单与独立收入、转账分开保存；合并查询可查看各来源 |
+| 个人收入记录 | 按实际来源区分工资、其他收入与退款，支持比例分配和旧版误记更正 | 工资来源历史保留原始记录；普通收入和退款不因备注或分配变为工资 |
+| 账户 | 新建、编辑、排序、默认支付账户、图标颜色、计入总览、停用恢复与对账 | 余额由服务端派生；停用保留历史与余额，对账调整不计入收支 |
+| [信用卡账单](../../USAGE.md#信用卡账单与还款) | 信用卡账户详情设置账期、查看各期账单和账户页提醒、核对流水、记录部分还款 | 先升级服务端。还款固定转入本卡，复用转账流程。期初欠款不推测逾期，[交互示意](../../docs/ui-preview/credit-card.html) |
+| 常用模板 | 速记和卡片共用，支持普通收支预填、撤销、更新和删除 | 按服务器与账号保存在本机，套用不确认账单，不保存日期、退款关联或提交编号 |
+| 离线记账 | 缓存账户与分类、普通收支和转账草稿、确认后的前台同步、回执核对和失败处理 | 支持新增和修改普通收支、新建转账。工资分类、退款和修改转账仍走在线流程 |
+| 退款与转账 | 多原单退款归属、置顶原支出、快捷金额；转账新增、编辑、删除与结果核对 | 共享退款不重复计入；转账不计收支，未知结果先核对原操作 |
+| 预算与四用途资金 | 自然月总预算、分类限额、站内提醒、跨月保留的用途余额、比例和核对入口 | 原始支出计预算，退款不回补；用途分配不改变真实账户余额 |
+| 周期账单 | 我的 → 账本工具 → 周期账单；规则编辑、启停、生成、确认、忽略和历史 | 待确认项不影响余额，确认后才入账 |
+| 收支统计 | 分类、流向、收支日历；月、年、近 30 天、自定义日期与账户筛选 | 完整汇总取自服务端；趋势预览和切换整月是不同操作 |
+| 净资产趋势 | 从统计进入，按月与账户回溯资产、负债、净值及账户贡献 | 历史缺少期初日期或账户设置时标为不完整；补记、更正会重算 |
+| 图片识账 | 1–10 张截图本地 Vision OCR、文字解析、逐笔分类与重复审核、原子批量入账 | 原图不离开手机；不完整、建议分类、疑似退款和重复项需核对 |
+| 付款截图 | 设置 → 自动记账；快捷指令截屏后打开审核，可选本机商户建议 | 需要主动触发、有效登录和 AI 配置；确认前不写账 |
+| 文件与备份 | 账单或转账 CSV 审核、1–5 个微信或支付宝文件融合审核、CSV 导出与个人快照 | 原文件、批次版本和确认内容需匹配；完整恢复另含身份库 |
+| AI 助手 | 流式对话、停止与恢复、草稿修改、执行步骤、旧账整理和每日复盘 | 每次修改都需明确确认；执行步骤只读且不展示模型私有推理 |
+| 个人物品 | 照片、状态、日均成本、卡片与贴纸陈列柜，可选私有抠图 | 未配置抠图时仍可管理物品与照片 |
+| 外观与隐私 | 六套主题、浅深色、跟随系统、金额隐藏、大字号和减少动态效果适配 | 隐私偏好持久保存；相关金额及净资产曲线遵守隐藏状态 |
+| 提醒与小组件 | 本机记账和复盘提醒、记账概览和四用途桌面小组件、图片上传实时活动 | 通知需系统授权；小组件需双端共享容器权限；真机行为单独验收 |
+
+## 构建、下载和安装
+
+### Windows：使用 GitHub Actions 获取 IPA
+
+工作流 [iOS build and IPA](../../.github/workflows/ios.yml) 使用 `macos-26`、Xcode 26 和 iOS 26 SDK，设备目标为 arm64，最低 iOS 17.0。
+
+1. 推送 iOS 源码或工作流改动，或在 GitHub 手动运行工作流。默认只构建和打包；手动勾选「运行测试和模拟器截图」后才执行 XCTest 与测试预览。
+2. 从成功运行下载 `Jizhang-ios-<run number>` 工件。它包含未签名 IPA、小组件重签包、SHA-256 清单和构建元数据；测试与构建日志保存在独立诊断工件中。
+3. 也可在仓库根目录用 PowerShell 下载指定成功运行：
 
    ```powershell
-   .\clients\ios\scripts\download-ipa.ps1 -RunId <run-id> -Repository <owner>/jizhang
+   .clientsiosscriptsdownload-ipa.ps1 -RunId <run-id> -Repository <owner>/jizhang
    ```
 
-   Add `-Widgets` to select the widget package. The helper verifies the selected IPA’s checksum and the artifact commit. Older runs such as build 64 only have the unsigned IPA.
+   加 `-Widgets` 选择小组件重签包。脚本校验所选 IPA 的摘要和工件提交信息。
 
-4. For the original unsigned package, open the IPA in [Sideloadly](https://sideloadly.io/), select your connected iPhone and use your Apple ID locally to sign/install. On this workstation, the existing application is `D:\Sideloadly\Sideloadly.exe`.
-5. Complete any iPhone trust or Developer Mode prompt. Keep the app's bundle identifier stable when updating so iOS can retain its local session. The server remains the authoritative store for accounting data.
+4. `Jizhang-unsigned.ipa` 可交给本机签名工具签名安装，例如 [Sideloadly](https://sideloadly.io/)。Apple 账号与证书只在本机使用，CI 不需要它们。更新时尽量保持应用标识一致，以便保留本机数据。
 
-### Signing for Home Screen amounts
+成功构建、签名安装和真机验收是不同结果；请保留所安装工件的提交号与校验记录。
 
-Use **`widgets/Jizhang-widgets.ipa`** for local re-signing. CI uses an ad hoc signature to carry the App Group request on both executables and checks both declarations. The package still needs device provisioning. The original `Jizhang-unsigned.ipa` has no entitlements for a signer to discover.
+### 小组件签名与共享数据
 
-1. Keep `JizhangWidgets.appex` when signing. The app and extension need separate App IDs under the same team, with the same App Group in both final signatures and provisioning profiles. A signer that drops the group cannot enable widget amounts. Apple lists App Groups for free developer accounts too.
-2. In Xcode, select the same team and tick the same group under **Signing & Capabilities → App Groups** for both `Jizhang` and `JizhangWidgets`. The project uses `group.com.yansuu1.jizhang.ios`. If your team needs a different identifier, update both entitlements files and `LedgerWidgetSnapshotStore.appGroupIdentifier` together before building.
-3. On Windows, one option is to install the widget IPA through AltStore Classic with the extension retained. The app and extension recognize the default group and the variant where the signer appends the same 10-character team ID to the parent bundle ID and the group. Only containers granted by iOS are used. Changing signing tools or bundle IDs can create a separate installation, so keep your server address and login available.
-4. Log in and open **首页左上角头像 → 设置 → 桌面小组件**. If the app reports no container, check its signature. If it shows a group, tap **立即同步**. If the desktop still reports a permission error after the timeline updates, check the extension’s signature against the displayed group. Neither signing issue can be fixed by a network refresh.
+需要桌面金额时使用 `widgets/Jizhang-widgets.ipa`。CI 的临时签名写入并检查共享权限声明，但设备安装仍需重新签名及匹配的描述文件。
 
-Sideloadly documents device trust, Developer Mode and signing renewal in its [official FAQ](https://sideloadly.io/faq). A free account's signing expires after seven days; its automatic refresh feature requires the computer to reach the device. Installation is separate from a successful GitHub build.
+- 签名时保留 `JizhangWidgets.appex`，主 App 与扩展由同一团队签名，两者的最终签名与描述文件都需包含同一 App Group。
+- 默认组名为 `group.com.yansuu1.jizhang.ios`。源码还兼容主包名与组名同时追加相同十位团队编号的形式；仅使用系统实际授权的共享目录。
+- 在 Xcode 修改组名时，同步主 App、扩展的 entitlements 与 `LedgerWidgetSnapshotStore.appGroupIdentifier`。
+- 安装后进入「首页头像 → 设置 → 桌面小组件」，查看主 App 容器状态并点「立即同步」。主 App 能访问容器仍需在桌面确认扩展能读取，网络刷新不能补齐签名权限。
 
-## Local Mac build
+### Mac：本地原生构建与测试
 
-No CocoaPods, XcodeGen or third-party Swift packages are required. Open `Jizhang.xcodeproj`, choose the `Jizhang` scheme and an iPhone simulator. Add your own signing team only when installing directly from Xcode.
+从仓库根目录执行，先同步工程，再构建设备或模拟器。也可直接打开 `clients/ios/Jizhang.xcodeproj`，选择 `Jizhang` scheme。
 
-The project is checked in and generated deterministically. After adding/removing Swift files:
+```bash
+python3 clients/ios/scripts/generate_project.py
+xcodebuild -project clients/ios/Jizhang.xcodeproj -scheme Jizhang \
+  -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 
-```sh
-python3 scripts/generate_project.py
-xcodebuild -project Jizhang.xcodeproj -scheme Jizhang -sdk iphonesimulator \
-  -configuration Debug CODE_SIGNING_ALLOWED=NO build
+# 与 CI 一致，显式启用 XCTest 和模拟器测试预览。
+RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh
 ```
 
-Run the same build/test/package sequence as Actions:
+不启用测试时可直接运行 `bash clients/ios/scripts/ci-build.sh`。增删 `Jizhang/`、`Shared/`、`JizhangWidgets/` 或 `JizhangTests/` 的 Swift 文件后须重新生成工程。产物在被忽略的 `clients/ios/build/` 下。
 
-```sh
-bash scripts/ci-build.sh
+构建失败时优先检查诊断工件中的 `logs/device-build.log`、`logs/tests.log` 和原生测试结果。脚本会汇总首批不同的 `error:` 并保留失败退出码；只有 `CompileSwift` 或退出码 65 不能确定根因。
+
+可独立运行的脚本检查：
+
+```bash
+python clients/ios/scripts/verify_palette.py
+python -m unittest discover -s clients/ios/scripts -p 'test_build_diagnostics.py'
 ```
 
-The generated project contains app, `JizhangWidgets` extension and XCTest targets. The script selects a simulator compatible with the selected Xcode SDK rather than assuming a particular device UUID. Native build output stays in the ignored `build/` directory.
+## 数据与交互约定
 
-`Shared/` holds the types and views compiled into both the app and the widget extension (`AppTheme`, `LedgerFormat`, `LedgerPurpose`, the snapshot contract and the widget views). Add a Swift file under `Jizhang/`, `Shared/`, `JizhangWidgets/` or `JizhangTests/` and re-run the generator; the widget extension keeps its own `Info.plist` and App Group entitlement, and the app embeds `JizhangWidgets.appex` through a copy-files phase.
+### 会话、余额与刷新
 
-## Feature inventory
+API 前缀为 `/api/v1`，写请求带 `X-Requested-With: fetch`，会话 Cookie 为 `jizhang_session`。各功能遵守 `APIClient.identity` 隔离，成功写入后通过 `ledgerRevision` 刷新当前账号页面和已获授权的小组件；旧请求不能更新新账号。
 
-| Area | Intended behavior | Boundary |
-|---|---|---|
-| Login/session | Configurable HTTPS server, login, invite-only registration, verified session restoration, logout | A successful registration requires a stable account ID and session cookie; server/account changes replace request and screen ownership |
-| Invitations | Administrator-only entry under the Home avatar → 账号与安全: create, copy once, list status/expiry and revoke | Single use, seven-day validity; server capability required; codes/passwords are never persisted in preferences |
-| Navigation | Home, Bills, Plan, Assistant | The top-left Home avatar opens 我的. The profile card opens 账号与安全, and the gear opens 设置. Bills no longer exposes recurring rules or pending occurrences. Plan → 工资 opens salary history. Plan → 新增收入 offers separate actions for salary and ordinary income. The legacy `jizhang://my` link opens the profile on Home. |
-| Home-screen widgets | 记账概览 shows the account total balance plus this month's server income/expense (small, medium); 四用途 shows the four purpose balances, and funded/spent evidence on the large family (small, medium, large). Both open their tab through `jizhang://` | The app copies only server aggregates into the shared App Group file after a successful read; the extension performs no request, owns no session and never displays bill rows, notes, tokens or credentials. A failed read keeps the previous snapshot instead of writing zeroes. Both targets must have access to the same App Group. 首页左上角头像 → 设置 → 桌面小组件 displays the app’s container status and signing guidance. The snapshot is removed on logout, 401 and account switch |
-| Conversations | Full-width history, title search/date groups, creation, selection, archive | Stable server IDs, no narrow fixed-width cards |
-| Chat | Real streaming, Stop/recovery, live execution metadata, resource/date cards, readable transaction receipts and result paging, draft revision and confirmed task continuation | Every modification has its own preview/consent; superseded drafts cannot execute; uncertain retries retain the same operation identity |
-| AI configuration | Connection-section protocol picker: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages or custom; address/key/model, searchable model picker/manual entry, explicit save/test | Protocol changes update recognized endpoint/auth/response defaults while preserving custom overrides; advanced fields folded; blank key preserves saved credential; no automatic inference. On the matching updated server, native Responses POST + `output_text` assistant generations stream through the existing iOS SSE entry point; unphased/wrapped replies may wait within that same request for validated final selection. Anthropic/custom/nondefault paths and other buffered AI calls remain buffered. Assistant Provider requests force public `User-Agent: dsh`; non-assistant explicit UA remains compatible. No Swift/IPA change or signed-device/live-gateway acceptance is established by this backend change. A 2026-12-16 backend follow-up keeps a single JSON object followed by explanatory prose in an explicit final answer: the object's message still streams, the tail is never displayed and is validated at completion by the same single-envelope rules, while multiple objects or fence tails still fail |
-| Bills | Visible entry on Home/Bills/Plan, expense and **non-salary income** editing with a calculator-style `+`/`-` amount (live running total, `=` collapses it), centred modal detail card (Android-parity layout), linked refunds, delete, account and month/date-range filters, authoritative per-day expense/income/count summary | An income bill is 其他收入 and carries exactly one 资金用途; salary is never a bill (see Four-purpose plan). An expense can be marked as a refund and linked to one or more original expenses inside the editor (searchable, paginated, expenses only), or started from an expense's 记录退款 action; a refund with no link is refused before any request and carries no single-purpose override. After a successful refund save or import, the server atomically splits it by the current four-purpose ratios; the original expense stays gross and is not credited again. The amount expression is evaluated on-device into one integer cents value and never sent as text; server totals; the detail card is an overlay so the tab, filters and scroll position survive; daily totals come only from `/transactions/daily-summary` (whole month, ≤32 days) and are never summed from loaded rows |
-| Four-purpose plan | Add **salary** income, change current ratios, review allocations and legacy sources, split ordinary non-salary income into the four purposes by ratio, classify bills that still have no 资金用途, and open a purpose's records | 工资 is the only thing that goes through `/salaries`, where the server freezes the ratio split into a grant. Ordinary non-salary income uses `POST /financial-funds/income-allocations` and remains an explicit bill-level allocation. Refunds are allocated automatically in the same server transaction that saves or imports them, using current ratios; the decision belongs to the transaction, not 工资记录, and prevents a second credit to its original expense. Existing unresolved historical refunds remain available in the refund review path when they have no allocation decision. Each purpose card opens the evidence behind its balance; the 部分资金待核对 card routes each figure to its repair path (待分配工资 → the allocation sheet, 未归类账单 → the classifier, 退款待核对 → the refund list) |
-| Transfers | Home avatar → 转账 supports creating, editing, deleting and verifying transfers | Both accounts must be distinct and enabled. Transfers stay outside income and expense statistics. An unresolved transfer can be checked from the list after reopening the app. |
-| Other accounting screens | Server-backed stats, accounts, categories, goals and items | Press or drag a trend bar to preview amounts. Tap a month row to open that month with the same account filter. |
-| Categories and tags | Home avatar → 分类 or 标签 → + creates a category or tag. Expense categories and tags support two levels. Income categories support one. | Bill entry and image review offer leaf categories. Migrated tags with zero linked bills stay visible. |
-| Historical organization | Start a background analysis of a date range, poll its progress, preview bill category/tag suggestions, select specific actions, prepare/confirm, undo through conversation | No automatic all-selection; note suggestions are reference only; paginated suggestions remain inspectable; template suggestions were retired with the allocation-template surface and are neither produced nor applicable |
-| Bill image upload / Live Activity | AI Assistant submits one normalized image using a protected file-backed background URLSession; optional Lock Screen/Dynamic Island states show uploading, recognizing, review or failure with 0.8-second transitions | Reattaches the same system session after process termination, never auto-resends; uncertain explicit retries retain the frozen request ID. Generic activity content contains no bill/account data. Progress is best-effort, user force-quit cancels transfer, no APNs updates; real signed-device behavior remains unverified |
-| Multi-photo bill OCR import | Dedicated native entry from Bills toolbar (`doc.text.viewfinder`) and Home avatar → 导入账单: pick 1–10 WeChat/Alipay/bank screenshots, run on-device Apple Vision OCR (with long-screenshot slicing and two-column row formatting), parse via configured server text AI (`POST /api/v1/ai/bill-ocr/parse`), review categories directly on date-grouped cards and commit atomically (`POST /api/v1/transactions/batch`) | Original images never leave the iPhone and require no paid Apple Developer entitlements; OCR text is cached in memory so AI retries skip re-OCR; incomplete rows, fallback category suggestions, possible refunds and duplicates default to unselected; confirmation freezes one UUID `operationId` for safe replay on ambiguous network outcomes and unfreezes on 4xx rejection; `BillOCRParser` protocol keeps a seam for future on-device models; macOS Xcode CI build/XCTest and physical-device Vision accuracy remain separate acceptance |
-| File import | Existing single-file assistant import; native reviewed transaction/transfer CSV; 1–5 merged WeChat/Alipay files with pages, conflict comparison, category/note review, replacement/removal and selected confirmation | Original-file identity, current version/review token and frozen retry body are required; parser limits refuse oversized inputs rather than cropping them |
-| Export | Authenticated transaction/salary/recurring/transfer CSV download and system sharing | Same-origin transport; protected temporary files are removed on dismissal, including late responses |
-| Item photos | Native photo/file selection, preview/save/remove; cutout progress/cancel/candidate preview and explicit application | JPEG/PNG/WebP input, existing byte/pixel limits; metadata stripped on-device, transparent candidate alpha retained |
-| Daily reminders | Device-local 20:00 recording and 21:00 review defaults, independently editable, permission status; tapping a review opens its dated AI conversation automatically, with preparation/generation status and the existing result card | Local notifications require OS permission. The Assistant owns its NavigationStack and review launch outside the disappearing conversation list, so a tap can replace another pushed chat. Persisted owner/date/request recovery keeps repeat taps on the original result without another inference; late completions cannot override a newer reminder or manual navigation. No unattended daily inference |
-| Protected native actions | Trusted conversation cards open provider/invitation/password/import/export/photo/reminder flows | Enum routes and actual account capabilities; passwords, invitation plaintext, files and existing API keys stay outside model arguments/history |
-| Backups/admin | Existing read results and trusted UI | No model access to account secrets, unrestricted filesystem operations or offline restore |
+冷启动可使用 Keychain 中未过期会话及缓存身份直接恢复主界面，再后台校验 `/auth/me`。401 会清理会话，临时离线不会被当作密码失效。旧登录缺少稳定用户编号时，不开启持久离线记账等依赖编号的功能。
 
-The current plan surface follows the backend's continuous four-purpose fund contracts. Cumulative balances are not presented as a monthly reset. Ordinary income/expense views retain their server-defined refund treatment.
+金额使用整数分，时间戳使用毫秒，收支日历按北京时间。余额、完整筛选合计、分配结果由服务端提供，客户端不得累加当前分页替代它们。
 
-## Contracts
+### 日常收支与个人收入来源
 
-- API paths remain under `/api/v1`; mutations require `X-Requested-With: fetch`.
-- Authentication consumes additive `id`, `role` and `capabilities` fields. Old servers can still log in; missing permissions hide invitation administration. Registration uses `/auth/register` and never sends a previous account cookie. Public login/registration failures cannot clear another saved account's session.
-- Registration validates a 3–64 character ASCII username (letters/digits/`_.-`), an 8–128 UTF-16-unit password plus matching confirmation, and an invitation code. Only username/code outer whitespace is trimmed. The server remains authoritative; successful registration automatically enters the account after validating its cookie.
-- Invitations use `/admin/invitations`; one-time plaintext is only held while its screen is open. Copy is local to the device and expires from the clipboard after at most ten minutes. Unknown/missing permissions never imply administrator access. A rejected admin request removes sensitive invitation presentation.
-- Accounts have separate ledger data, conversations and provider configuration on the multi-user backend. The iOS shell and feature stores are recreated for each activated API identity; credentials represent one active account per server, not a multi-account vault.
-- Session cookie is `jizhang_session`. A restored username does not establish authentication; `/auth/me` must succeed.
-- Money uses integer cents and timestamps use epoch milliseconds. Server results own balances, totals and financial windows.
-- AI secrets remain encrypted server-side. Model discovery uses saved configuration; the phone never receives an existing plaintext key. Anthropic Messages normalizes root/version URLs to `/v1/messages`, defaults to `x-api-key` authentication and receives its version header from the server. Standard model discovery maps the saved endpoint to same-prefix `/models`; Anthropic pagination is bounded by one deadline, 2 MiB and 2000 raw rows. Update the server with the app: older servers reject `mode: anthropic`. Responses extracts the raw HTTP `output` text blocks as well as gateway `output_text`.
-- Same-draft retries keep their request ID. A disconnect reconciles the same generation; it does not automatically create another model request.
-- The updated server handles native Responses `response.completed` separately from Chat stop/`[DONE]`; no indefinite upstream EOF wait or paid buffered fallback. Only decoded final prose is incremental; unphased/wrapped output may wait for full validation within the same request. Provider-native tools, failed/incomplete/refused or inconsistent completion metadata never confirm a ledger change. A failed stream may retain already-public unvalidated partial text, not a successful result.
-- The assistant's public compatibility UA is fixed to `dsh`, not the iPhone's UA or a copied DSH account/session. Default Magpie ID rules can recognize it; named paths/keys, special-client precedence, the installed gateway and intermediary header rewriting remain separate acceptance. Buffered assistant `complete` and streaming `openStream` force it; other completions/model discovery preserve explicit UA. Extra-header settings remain stored without changing an encrypted key; reserved UA/stream Accept authentication collisions safely fail before I/O. No Magpie settings, DSH installation, Swift source or IPA was changed by this backend transport patch.
-- Drafts, messages and in-flight work belong to a server/session/conversation identity. Changing server or expiring a session cannot publish into a newer one.
-- Generated previews do not confirm ledger changes. A reply being complete does not mean money was recorded.
-- Background organization turns hand off a durable task card. The phone observes the existing run with bounded, cancellable GET polling; a temporary read failure can recover, and manual refresh restarts observation without another model request. Known safe stream-failure causes have distinct explanations; unknown provider text is never displayed directly.
-- `APIClient.ledgerRevision` invalidates ledger surfaces after successful writes within one API identity. Obsolete sessions cannot broadcast into another account.
-- Ambiguous bill/plan/assistant writes retain the same operation/action identity and payload while the current session remains alive. Closing and reopening a sheet must recover that pending operation. Cold-start persistence of manual draft state is not implemented.
-- Spreadsheet/import bytes and selected confirmation payloads remain in memory only for the active assistant store. Bill-image background uploads are the exception: the frozen JSON body and completed response live in protected, backup-excluded app-private files until adoption/cancellation/account cleanup; the small manifest holds hashed ownership, conversation/request identity and lifecycle only. Reopening an old import card can reattach its original file; mismatched hashes or sizes cannot confirm it.
-- `AssistantImageUploadCoordinator` owns the stable `com.yansuu1.jizhang.ios.assistant-image-upload.v1` session, file upload and reattachment. No automatic retry occurs after an orphaned/uncertain result. Logout/401/account or credential replacement cancels owned tasks, discards files and ends activities; late old-client invalidation cannot end the new account. Cancel stops local transfer, not an AI request already received by the server. Parsing still only creates a review draft, never a ledger mutation.
-- Platform exception: unlike the ordinary API session, Apple's background session automatically follows redirects without calling `willPerformHTTPRedirection`. The existing upload endpoint and reverse proxy must return directly. Exact TLS challenge host/port filtering and final origin/path/MIME/size checks are defenses, not a documented guarantee against redirected transmission while the app is absent. Do not configure a redirecting upload proxy; no service configuration was changed in this delivery.
-- Live Activities start only while foregrounded and permitted; unavailable/disabled/dismissed activity presentation never owns or cancels the upload. The 0.8-second transitions can be suppressed by the system/Always-On. Upload percentage and recognizing/result updates depend on delivered process callbacks; no remote/APNs or perpetual-animation promise. Free-signing capability, Lock Screen, background relaunch and Dynamic Island hardware behavior require a signed-device check.
-- Bill detail uses a shared native full-screen presentation with a centred card and transparent/dimmed background. It covers the outer navigation and tab bar and blocks background touches. Closing retains the original screen, active query, loaded pages and scroll position. Long details scroll inside the card; large text adapts field/action layout. The system sheet variant (`LedgerBillDetailSheet`) remains for existing item-detail entry points.
-- Type/account/date filters are part of the bill List content and scroll with the records. Daily statistics group the date/count and authoritative expense/income values, with vertical fallback for accessibility text or long amounts.
-- Daily totals come exclusively from `GET /transactions/daily-summary?from=&to=&timeZone=` with the displayed calendar zone. The endpoint accepts at most 32 days, so the summary is shown for a whole month and hidden (with an explanation) for "all dates" or a custom range. Decoding is strict and a search revision must match the list page; any mismatch clears the totals instead of fabricating them. Never sum loaded rows.
-- Allocation templates are retired: there is no template entry, no `LedgerTemplate` model and no template action in the historical-review sheet. Tag names are the record-level label; existing template rows stay on the server for old clients and are folded into tags by migration 022.
-- A tool-result bubble is a human receipt, not a transport dump. A written or updated bill leads with the amount, its note or category and the 资金用途 label; its type, account name, bill date, tags and refund evidence are folded into a collapsed 更多信息 disclosure rather than shown on the card face; a bill page shows one readable line per row; the daily review shows the day's income/expense/net, category and account splits and duplicate-check hints instead of its `from`/`to`/`calculatedAt` envelope; other tools show Chinese-labelled facts with nested collections folded. Revision, token, fingerprint, page-envelope and timestamp fields never become rows. Names come from the same authenticated `/categories` and `/accounts` reads, loaded once per assistant store; a failed name read falls back to generic labels and never blocks the conversation. A confirmed write whose server summary is already the message text is not printed twice.
-- Historical-organization analysis starts in the background: the assistant tool returns a run id, progress is polled, and the card is readable only once the run is `ready`. One assistant generation must never await the whole batched analysis — that exceeded the server's per-generation deadline and made the second reply fail.
-- Each reply may carry a diagnostic execution trace (`GET /assistant/conversations/:id/generations/:id/trace`), rendered as a collapsed timeline under the bubble. It holds bounded metadata only — step ordinal, kind, tool name, an argument summary, status and duration — never model reasoning, provider bodies, prompts or raw bill notes. It is collapsed by default and expands automatically when a step failed, which is how a user finds out where a reply stopped. A trace request that fails never disturbs the conversation.
-- Upgrade the server first. `GET /transfers/capabilities` reports `operationVersion: 1` and the authenticated user ID. Create and edit send both account IDs, integer cents, date, note and a UUID `operationId`. DELETE sends only `operationId` in the JSON body. The server continues to accept older clients without this field.
-- `LedgerTransferMutation` saves one unresolved request per server and immutable user ID in a protected file excluded from device backups. Legacy sessions without a stable user ID keep it in memory only. After an ambiguous write, the app reads `GET /financial-planning/operations/:operationId` and verifies the receipt against the frozen request. Only an explicit retry can resubmit it, after a second lookup and confirmation that both server versions support transfer replay. Older servers returning 404 for the capability check allow a single submission and manual verification.
-- A refund is an income row with `isRefund` and one or more `refundLinkedTxIds`. The editor's picker pages `GET /transactions?type=0` (expenses only) and the server re-validates that every new link exists, is not deleted, is an expense and is not itself a refund; an already-linked live original that later became income is preserved for refund review (`not-expense`), may be resubmitted while editing that refund, and can be replaced or removed. Turning the flag off drops the links; a new or newly flagged refund without a link, or an existing linked refund whose links were cleared, is rejected locally before any request and never counts as an unconfirmed submission. Only a legacy/imported refund that was already saved unlinked may keep its empty links while other fields are edited.
-- A presentation request is queued per entry point, not per tap: every "记一笔" request shares one slot, so repeat taps (or a reminder arriving while the editor is open) replace the pending request instead of stacking another sheet after dismissal. The presented sheet carries its queue request ID in the presented value (`NativeRecordingSheet`/`NativeWorkspaceSheet`), so the appearance acknowledgement cannot read a second state binding that the sheet content captured before it was set. A bounded appearance wait never dismisses a modal that is already on screen and never treats a busy presenter as an acknowledgement: the request stays pending until the sheet itself appears, and a busy presenter is re-checked once it settles. Only a binding that never became a presentation is cleared and re-armed, and the 记一笔 entry clears such a stale binding only when nothing is presented. Only a request that actually failed to present shows the waiting banner, and it is re-armed automatically a bounded number of times before the manual retry takes over.
-- `GET /financial-funds/migration-issues` returns archival history, not a task list. Only an open `salary`/`unallocated` issue whose source is still provable carries `source`, and only that row is presented as 待分配工资; open `salary`/`transaction`/`period` rows are already represented by live facts (the salary grant, the bill's 资金用途) and are summarized as one 已归档 count instead of an unactionable "来源状态尚不完整" line per row. A row of any other kind (for example `config`/`invalid-current-config`) still keeps the fund configuration unavailable and is shown as server-side work. That queue never shortens on its own: the server resolves only salary issues, so bill rows stay `open` after the purpose is classified.
-- The plan page's coverage card is computed from live facts, so it never clears through that archive. `未归类账单` therefore pushes a repair list: `LedgerUnclassifiedBillsView` reads authoritative `/transactions` pages (100 rows) and keeps live rows without a confirmed decision — expenses whose `fundPurpose` is null (one purpose each) and ordinary income bills whose `fundIncomeAllocated` is not true (the ratio split). `退款待核对` opens `LedgerUnallocatedRefundView` with live refunds that have no active ratio allocation, such as pre-upgrade history or rows left unresolved because the fund configuration was unavailable; successfully saved/imported refunds are allocated by the server and do not normally enter this queue. An expense is written with a guarded `PATCH /transactions/:id` (`operationId`, `fundPurpose`, plus `expectedFundPurposeRevision`/`expectedTransactionToken` read from `/financial-planning/bill-purposes/:id`). A 4xx other than 408 is a rejection and keeps the row editable; any other outcome freezes the exact body and offers 重试, so the same operation id replays instead of writing a second revision.
-- Salary is not "any income". Only `POST /salaries` creates a salary record and appears in 工资记录. Ordinary non-salary income is explicitly allocated through `POST /financial-funds/income-allocations` (`operationId`, `transactionId`, `expectedTransactionToken`, `expectedFundConfigRevision`). Refunds are automatically allocated by the server in the same transaction as a successful bill create/edit-to-refund/import, using the current valid ratios; their frozen allocation belongs to the transaction, not a salary row. The server reports `fundIncomeAllocated` on the bill (additive field, present only when an active allocation still matches the current source facts) and excludes the refund's original-purpose split credit to prevent double counting. An unknown outcome of a manual ordinary-income allocation replays the same operation id rather than rebuilding the request.
-- A purpose card opens `LedgerFundDetailView`, which shows the evidence behind the cumulative balance rather than recomputing it: recorded allocations from `/salaries` (the exact frozen share for this purpose is read per visible row from `/salaries/:id`, because the list omits `fundGrant`) and live bills whose `fundPurpose` matches, selected client-side from authoritative `/transactions` pages. Rows are never summed into a balance.
-- Home-screen widgets read one file (`ledger-widget-snapshot.json` in the resolved App Group) that the app writes from `/accounts/balances`, `/stats/monthly-trend?months=1` and `/financial-funds/summary`. The file contains display aggregates only — balances, month income/expense, the four purpose balances with funded/gross-spent, the coverage counts and a timestamp — never account names, bill notes, session cookies or API keys. The extension has no network or ledger access.
-- A snapshot is validated on write and on read (schema version, plausibility of every amount, known purpose keys, `yyyy-MM` month). An unknown schema, an implausible value or an empty document renders the widgets' explicit 尚未同步 state instead of a number, so a damaged shared file cannot become a fabricated zero balance.
-- The snapshot belongs to one account, keyed by server address plus the server's immutable user id (a legacy login without an id falls back to the session identity, which resets per launch rather than mixing accounts). A different account clears the stored file before it is read, and logout/401, or a cold start that ended without a usable session, removes it; a read that was already in flight when the account ended cannot republish it. The app refreshes on shell appearance and after each `ledgerRevision` change (600 ms coalescing), reloads WidgetKit only when a new file was written, and a foreground return re-reads only when the snapshot is at least a minute old. An installation without an App Group container performs no widget reads and asks WidgetKit for no timeline reload, because the extension could never see the result.
-- Widget taps use the registered `jizhang://home|plan` scheme. The parser rejects another scheme, an unknown host or an unknown path, so a malformed URL cannot change the tab or fabricate navigation state.
-- The app and the extension both declare `com.apple.security.application-groups` (`CODE_SIGN_ENTITLEMENTS`) and the app embeds `JizhangWidgets.appex` with the same version/build as the app; CI asserts the embedded extension point, package type, versions and arm64 slice. Whether local signing (for example Sideloadly with a free Apple ID) grants the App Group is an installation-time property, not something a successful unsigned CI build proves.
+- 普通账单使用 `/transactions`。其中可以有工资分类的收入账单；退款使用收入方向、`isRefund` 和原支出关联。独立收入记录另存于 `/salaries`。
+- `/ledger-entries` 合并普通账单、独立记录与转账，以 `source` 加 `id` 标识来源。`kind=cashflow` 包含收支及退款、排除转账，`kind=salary` 合并两种工资来源。
+- 工资分类按收入方向、非退款、内置分类编号或精确分类名称判定，保留已删除分类的历史归属。备注和四用途分配不改变收入类型。`/salaries` 仍只返回独立记录。
+- 旧版误记更正使用 `POST /salaries/:id/correction`，携带来源事实、分配版本和 `operationId`。锁定金额、日期、账户和单笔冻结比例；历史合并或来源不完整时拒绝猜测。
+- 收支统计包含全部个人收入和退款；分类排行仅使用账单来源，因此排除独立记录、保留工资分类账单。转账和对账调整均不计收支。
+- 普通账单每日小计使用 `/transactions/daily-summary`；统计日历使用 `/ledger-entries/daily-summary`，包含独立收入。两者均核对服务端范围与响应，不从最近几笔推算当天合计。
 
-## Verification record
+### 离线记账与未知结果
 
-2026-12-13 the recorded-bill receipt is verified at source commit
-`b08a4a09740205cc93ad687da1fe7da665a4d957` by
-[iOS build #51 / run 49072187765](https://github.com/yansuui/jizhang/actions/runs/49072187765):
-Xcode 16.4 on `macos-15-intel` passed **308 XCTest cases with 0 failures** (one new
-compact-width receipt preview: expense with a purpose, income without one) and built the
-Release arm64 app plus embedded WidgetKit extension. The rendered attachment showed the
-card face as intended — amount and note on the first line, `分类 · 资金用途` beneath, and a
-collapsed 更多信息 row instead of the bill date, account, tags and kind. The matching
-**0.1.0 (51)** unsigned IPA was downloaded and independently checked: 4,085,327 bytes,
-SHA-256 `b7c60667c828660c3f3ede45653f0d7cd28bf098f04d366abc3482465718ab37`, bundle
-`com.yansuu1.jizhang.ios` device app with app/widget versions at build 51 and a matching
-arm64 slice. It is **READY_FOR_LOCAL_INSTALL**, not installed. The expanded 更多信息 content,
-physical-device rendering and a real assistant conversation remain unverified.
+`LedgerOfflineBills` 使用 `/offline/bill-options` 获取账户、分类与版本，不缓存余额。新增普通收支在支持的服务端上先保存本机请求，再通过 `/offline/transactions` 提交；未确认草稿不会同步。
 
-2026-12-11 daily-review reminder navigation is verified at source commit
-`2e0a64f3e4e10a81eb08acd5174391b07636e358` by
-[iOS build #50 / run 48727398539](https://github.com/yansuui/jizhang/actions/runs/48727398539):
-Xcode 16.4 on `macos-15-intel` passed **307 XCTest cases with 0 failures**, including all
-10 new navigation/hosted reminder regression cases, and built the Release arm64 app plus
-embedded WidgetKit extension. The Assistant owns one explicit NavigationStack, with review
-launch outside the disappearing list; tap receipts and manual revisions reject late result
-navigation. Simulator attachments for repeated-tap dated results and the compact list were
-inspected. The matching **0.1.0 (50)** unsigned IPA was downloaded and independently checked:
-4,080,656 bytes, SHA-256 `987b187750c480e4d23531c800248b937f9bddd0cf7e662d0b6afbff499472ff`,
-iOS 17.0+, app/widget versions and arm64 headers matching. It is **READY_FOR_LOCAL_INSTALL**,
-not installed. Reminder times/permissions, outbox identity and the server endpoint are
-unchanged. Signed-device notification delivery/clicks and actual Provider responses remain
-unverified. See the [delivery verification record](../../.trellis/tasks/archive/2026-12/12-11-ios-daily-ai-push/verification.md).
+离线修改先升级服务端，无数据库迁移。`editOperationVersion=1` 表示可使用 `PATCH /offline/transactions/:id`。普通账单详情请求 `GET /transactions/:id?offlineEdit=1`，同一份响应带原单和用途版本。只读卡片不写入最近查看。最多保留 20 份普通账单副本，剔除关联退款明细，可单独移除。两种布局复用原编辑器，见[使用说明](../../USAGE.md#离线修改普通账单)和[界面预览](../../docs/ui-preview/offline-bills.html)。
 
-Native compilation, XCTest, simulator launch and device installation are recorded separately in the task delivery evidence. A Windows source review alone is not a build. Live-provider behavior also requires a configured backend and explicit interaction.
+每笔原单同时允许一份待处理修改。草稿保留原单，确认后冻结原请求。收到冲突后联网读取最新原单，只合并未改字段，显示对照入口并等待再次确认。原单删除或改为特殊类型时阻止写入。核对修改回执还要匹配原账单编号、PATCH 路径、200 状态、更新后的时间和用途版本。旧服务端可继续全新在线编辑，既有修改不会改发为新增或旧版 PATCH。
 
-The background image-upload / Live Activity continuation is verified at code commit `6a7333243f95b8191e4882c228e8ea18d9f5381b` by [iOS build and IPA run 46848899929](https://github.com/yansuui/jizhang/actions/runs/46848899929): Xcode 16.4 on `macos-15-intel` ran **297 XCTest cases with 0 failures**, built the Release iPhone arm64 app and embedded WidgetKit extension, and packaged build **47**. The matching unsigned IPA was downloaded and independently checked on Windows: SHA-256 `3b9f1db7fe53d07b7f3f0704cf7756ffc75b819a7161ad572f58e06b51ed19c0`, bundle `com.yansuu1.jizhang.ios`, extension `com.yansuu1.jizhang.ios.widgets`, and `NSSupportsLiveActivities=true`. See the [delivery verification record](../../.trellis/tasks/12-02-ios-assistant-background-upload-live-activity/verification.md) for the exact local path, CI checksum/commit match, ZIP/plist checks and remaining boundaries. The artifact is **READY_FOR_LOCAL_INSTALL**, not installed.
+本机记录使用应用私有目录、原子写入、完整文件保护并排除设备备份，按服务器与不可变用户编号分开。退出清除内存，原账号重新登录可继续核对。草稿、待同步、结果未明、失败与已入账分别展示。
 
-Still unverified on a signed physical iPhone: Sideloadly signing, lock-screen/background relaunch and force-quit behavior, real server recognition timing, permission/Always-On behavior, Dynamic Island appearance and free-signing capabilities. Background URLSession redirect handling remains the documented Apple platform exception; final response/TLS checks are defense in depth, not a guarantee that a redirected transmission was prevented.
+只有待同步项可在前台联网时自动发送。未知结果先查 `/financial-planning/operations/:operationId`，校验编号、资源、方法、状态及字段；显式重试也先查回执，再按原编号和原内容发送。旧服务端返回 404 时保留既有队列，不改走旧写接口。
 
-The current bill modal/filter/statistics continuation is verified at code commit `f381bfc` by [native run 42147423830](https://github.com/yansuui/jizhang/actions/runs/42147423830): 133 XCTest cases passed and the Release arm64 IPA was packaged. See [the delivery record](../../.trellis/tasks/11-04-ios-assistant/bill-ui-polish-verification.md) for exact source, visual checks, local IPA and checksum. Physical-device interaction remains separate acceptance.
+`LedgerTransferMutation` 与普通收支共用账户选项和前台联网触发。先升级服务端，无迁移。`/offline/bill-options` 中的 `transferOperationVersion=1` 表示支持 `POST /offline/transfers`。新建转账保存两端账户版本和用户编号。旧服务端仅允许全新在线表单走原接口，离线草稿或请求不会降级提交。
 
-Initial implementation and verification are tracked in [the iOS task](../../.trellis/tasks/11-04-ios-assistant/implement.md).
+「我的 → 转账」及「账单 → 离线记账」可进入「离线转账」。转账独立文件兼容原有单条待核对记录，原子地将草稿替换为待同步请求，发送前先保存结果未明状态。每个账号同时保留一笔待同步或待核对转账，可以有多份草稿。失败保留内容，重选变更的账户后需再次确认。最近 20 笔成功记录仅供核对。[交互示意](../../docs/ui-preview/offline-transfers.html)使用固定数据。
 
-Multi-user source and mocked-network coverage are tracked in [the multi-user task](../../.trellis/tasks/11-05-multiuser-invites/implement.md). The added tests cover registration validation, additive identity/capability decoding, cookie-free registration, failed registration preserving saved credentials, required session cookies, account replacement, invitation create/revoke/403, duplicate submission and late results after leaving. Simulator preview tests include registration at compact width and invitation management with large text. These are test sources until the macOS CI run passes; physical registration/invitation interaction and device installation remain separate acceptance checks.
+### 退款、分配与预算
 
-The app icon reuses the existing Android brand artwork, converted to the iOS asset-catalog size; no new brand is introduced.
+关联原支出不表示每张原单都收到整笔退款。服务端区分直接归属、完整分摊、共享待核对及来源异常；部分或未知份额不能生成不可靠的快捷金额。新建关联退款必须选有效原支出，历史未关联记录按兼容规则处理。
 
-2026-12-11 refund auto-allocation backend contract: saving/importing a refund now creates its frozen ratio allocation in the same ledger transaction; active allocation markers remain readable through the existing bill DTO. The iOS client source was not changed. Local verification in the server task passed 13 isolated suites / 318 tests, shared/server builds, server lint and typecheck. This is backend source/test evidence only: no Xcode/iOS build or device run, no server deployment, and no real-ledger mutation was performed.
+退款在保存或导入时自动按当前比例分配，归属账单，不重复回补原支出用途。普通收入可通过 `/financial-funds/income-allocations` 明确按比例分配。工资分类账单仅因出现在收入历史中，不会额外创建独立记录或自动分配。
 
-2026-11-06 conversational workspaces and daily reminders: [native run 42233753337](https://github.com/yansuui/jizhang/actions/runs/42233753337)
-at `b5d9013` passed **214 XCTest cases, zero failures**, and Release iPhone arm64
-packaging (build **22**, Xcode 16.4). The matching backend is `d32b044`:
-[run 42229314232](https://github.com/yansuui/jizhang/actions/runs/42229314232) passed all four
-backend/Android/container/cutout jobs, including **405 shared + 1380 server tests** and
-13 private image-service tests. Upgrade the server with the app; upgrade the optional
-cutout worker for native JPEG/PNG input. See [the final verification record](../../.trellis/tasks/11-04-ios-assistant/harness-verification.md)
-for actual screenshot review, exact artifact source/checksum and the signed-device/live-provider
-acceptance boundary. Local reminder permission and physical delivery require the phone.
+四用途余额持续跨月保存；调整比例不重算历史。自然月预算是独立配置，按原始支出统计，退款单列。旧分配模板已退役，迁移 022 将名称保留为标签，历史快照仍可读取。
 
-2026-11-06 assistant reliability: [native run 42179267691](https://github.com/yansuui/jizhang/actions/runs/42179267691)
-at `d3eddc3` passed **142 XCTest cases, zero failures**, and unsigned iPhone arm64
-packaging with Xcode 16.4. Build **14** is 2,698,116 bytes, SHA-256
-`cb83e009bb158eba8b2356382b9597b0f27322a9728f8ac0aee58015b173dd8a`.
-The matching backend repair is `ebc8086` (no subsequent native source changes), whose
-[verification run 42180534737](https://github.com/yansuui/jizhang/actions/runs/42180534737)
-passed repository lint/typecheck/build, **405 shared + 1315 server tests**, Android
-unit/package/lint and isolated production-container lifecycle checks. Deploy the server
-repair as well as updating the app: IPA replacement alone cannot fix orchestration.
-See [reliability verification](../../.trellis/tasks/11-04-ios-assistant/assistant-reliability-verification.md)
-for workflow evidence, verified local IPA and the separate live-provider/device boundary.
+### 导入、AI 与附件
 
-2026-11-13 income allocation and production deployment: [iOS run 43395220914](https://github.com/yansuui/jizhang/actions/runs/43395220914) at `ac8e350` passed **234 XCTest cases, zero failures** (Xcode 16.4) and packaged build **32** (3,685,746 bytes, SHA-256 `da72d17e9c90eb74a7d170453a236353527c9659711ff5baba650de91a1ce3e7`). The same commit's [backend run](https://github.com/yansuui/jizhang/actions/runs/43395221053) passed lint, typecheck, **1387 server tests** (+7) and build. It was then deployed to the production Compose project `jizhang` as image `jizhang:api-ac8e350-20261113`: consistent SQLite snapshots of `jizhang.db`, `auth.db` and the tenant DB were taken first (`/data/backups/pre-income-allocation-2026-11-13T09-51-48-856Z`), the container reported healthy, `schema_migrations` on the owner DB reached **26** with `financial_fund_income_allocations` present, and `POST /financial-funds/income-allocations` answers 401 (route present) instead of 404 over both loopback and HTTPS. Tenant databases migrate lazily on that account's next request. Rollback is image-only: restore `image.override.yml.bak-before-income-allocation` and run `manage.sh up`. The App Store-style signing and on-device interaction remain separate acceptance.
+图片识账的多图入口使用本地 Vision OCR，只上传文字，经审核后用同一 `operationId` 原子批量入账。付款截图 Intent 复用该流程，每次接收一张图片；普通 iOS 应用不直接监听微信或支付宝付款通知。
 
-2026-11-05 bill/detail/tag work (modal bill card with bottom capsule actions, authoritative daily totals, template removal, tag-first catalog, background historical analysis) was verified by [iOS build and IPA run 42013499694](https://github.com/yansuui/jizhang/actions/runs/42013499694) on commit `b114d1f`: Xcode 16.4 on `macos-15-intel` ran **129 XCTest cases with 0 failures** (12 suites; includes the two added previews `testCentredBillDetailOverlayPreview` and `testDaySummaryHeaderPreview`, whose simulator renders were reviewed), built the arm64 device app and packaged `Jizhang-unsigned.ipa` (2,627,321 bytes, SHA-256 `36feac9e012d5fb9a8019f4e56c9b6249ea65b28f618911c3bdf2ee6806958a0`). The server side of the same change passed `pnpm lint`, `pnpm typecheck`, `pnpm build` and 405 shared + 1244 server tests. **Still unverified:** physical-device installation and interaction (Sideloadly signing, real taps, scroll and Dynamic Type on hardware), and live-provider behaviour for the new background analysis flow.
+文件导入的原文件、审核版本和冻结确认内容只保留在所属会话流程中。重开批次先读状态，版本变化后清除过时选择；未知写入结果保留原确认内容。导出使用受保护临时文件，关闭分享后清理。
 
-2026-11-15 home-screen widgets: [iOS run 43716903468](https://github.com/yansuui/jizhang/actions/runs/43716903468) at `e26caea` passed **258 XCTest cases, zero failures** (Xcode 16.4, iPhone SE 3rd-generation simulator), embedded `JizhangWidgets.appex` with extension point `com.apple.widgetkit-extension` and the app's exact `0.1.0`/build **37**, and packaged `Jizhang-unsigned.ipa` (3,897,580 bytes, SHA-256 `e9f92d0dfcab59b6de56f9dfab9888a4408846e21153ad6cc7977ab31261b9fc`). The exported simulator previews of the widget views were reviewed (`widget-balance-small-medium`, `widget-purposes-compact`, `widget-purposes-large`). The first attempt of the feature commit `7e5c40e` hit one pre-existing preview test timing out (`LedgerBillEditingTests.testAccountAndDateFiltersWithLargeTextPreview`); it passed on retry and in the follow-up run, and `e26caea` additionally stops asking WidgetKit to reload when no App Group container exists. **Still unverified:** physical-device installation and Home Screen rendering under a signature that actually grants the App Group entitlement (Sideloadly with a free Apple ID usually does not), plus App Store-style signing.
+AI 服务支持 `chat-completions`、`responses`、`anthropic`、`custom`。密钥保存在服务端，已有明文密钥不会返回客户端。AI 修改先生成预览，用户确认后由服务端校验写入。执行步骤仅显示诊断元数据，活动轨迹有记录时默认展开；后台暂停观察，失败或达到次数上限时可手动恢复，只读刷新不重发对话。
+
+助手单图上传与多图 OCR 不同：`AssistantImageUploadCoordinator` 使用受保护、排除备份的本机文件及后台 URLSession，进程重开可接续原任务，不自动重发未知请求。实时活动只展示通用状态，不含账单或账号内容。Apple 后台会话存在自动跟随重定向的平台边界，上传地址和代理应直接响应，不能把最终响应校验当作阻止重定向传输的保证。后台、强退、锁屏和灵动岛行为仍需签名真机验收。
+
+### 小组件与隐私
+
+`Shared/` 中的主题、金额、用途与快照类型供主 App 和扩展共用。主 App 从余额、月度统计、四用途摘要接口读取后写共享快照；扩展不联网、不持有凭据、不读取账单正文。
+
+快照包含展示合计和时间，不含账户名称、备注、Cookie 或 API key。读写均校验版本、金额和用途，损坏或未知版本显示尚未同步；读取失败保留旧快照。换账号、401 或退出会清理旧快照，迟到响应不能重新发布。未获共享容器权限时不拉取小组件摘要。
+
+## 验证状态
+
+[PROJECT.md 的变更记录](../../PROJECT.md#6-变更记录倒序维护)保存具体测试命令、结果及交付边界。2026-12-26 的第 68 次原生构建通过了当时的 538 项 XCTest；这项历史结果不覆盖后续新增功能。
+
+当前信用卡账单、常用模板、离线记账、账户与转账恢复、预算、周期规则、净资产趋势及付款截图等改动，仍须按项目计划在 Xcode 26 验证原生构建、入口、375pt 深色大字号、隐私、账号切换和失败恢复。Linux 或 Windows 的脚本、语法、临时适配测试和 HTML 示意图都不能代替这些结果。

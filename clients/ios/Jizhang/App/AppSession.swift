@@ -163,6 +163,7 @@ final class AppSession: ObservableObject {
 
     func signOut() async {
         guard !isBusy, let client = api else { return }
+        client.offlineBills?.deactivate()
         backgroundVerifyTask?.cancel()
         backgroundVerifyTask = nil
         paymentCapture = nil
@@ -232,6 +233,7 @@ final class AppSession: ObservableObject {
         let uploads = AssistantImageUploadCoordinator.shared
         try uploads.activate(api: client, user: user)
         client.assistantImageUploads = uploads
+        client.activateOfflineBills(userID: user.id)
         let identity = client.identity
         client.onUnauthorized = { [weak self] in
             guard let self, self.api?.identity == identity else { return }
@@ -263,7 +265,8 @@ final class AppSession: ObservableObject {
             do {
                 let refreshed: AuthenticatedUser = try await client.request("/auth/me")
                 guard let self, !Task.isCancelled, self.api?.identity == identity else { return }
-                guard refreshed.expiresAt > Int64(Date().timeIntervalSince1970 * 1_000) else {
+                guard refreshed.expiresAt > Int64(Date().timeIntervalSince1970 * 1_000),
+                      self.user?.id == refreshed.id else {
                     try? client.clearStoredSession()
                     client.invalidate()
                     self.operation = UUID()

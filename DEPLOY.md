@@ -1,266 +1,159 @@
-# API deployment and migration
+# Jizhang 个人记账软件 · 部署与恢复
 
-For the invitation/multi-user release, read [MULTIUSER.md](./docs/MULTIUSER.md) first.
-It supersedes single-file backup/restore and online password-bootstrap steps below:
-the server now holds an exclusive storage lock, identity is in `auth.db`, and full
-recovery requires every mapped ledger. Existing production helpers and old image
-rollback procedures require review before applying this release. No production
-cutover is implied by source or CI verification.
+Jizhang 是自托管的个人记账软件，当前由 iOS 客户端连接 Fastify API。服务端使用 SQLite，支持邀请码注册；身份保存在 `auth.db`，每个账号使用独立账本和 AI 配置。完整数据结构与维护边界见 [账号与恢复](./docs/MULTIUSER.md)。
 
-Target: iOS client -> `https://jz.yansuu1.xyz/api/v1/**` -> existing Caddy -> Fastify -> existing `/data`.
-The supplied inventory shows `caddy` (`caddy:2`) uses **host networking**. Use `127.0.0.1:8081` and the host Caddy site example; do not apply the shared-network Caddy overlay to this server. Inspect the actual config mount/path before editing or reloading.
-The image contains no Web UI. `/`, old page routes and static assets return JSON 404. Existing Caddy keeps ports 80/443 and TLS.
+本文描述当前仓库的部署流程，不代表已在某台服务器执行。实际发布记录见 [PROJECT.md](./PROJECT.md)。`deploy/` 中 2026 年 10 月的固定主机切换、单库备份和清理记录保留为历史资料，使用前需按当前多账号结构复核。
 
-These Linux commands are a runbook, not evidence of deployment. Local Docker/Caddy and server access were unavailable during preparation. Image runtime, live data, DNS, HTTPS and APK checks remain required.
+## 1. 组件与配置
 
-## No SSH: upload the API source bundle
-
-Operational update: the operator has now built and trial-verified the new image and has SCP access as `ubuntu@jz.yansuu1.xyz`. The original source-upload procedure below remains for reproducibility. For the inspected final cutover use [CUTOVER-KNOWN-SERVER.md](./deploy/CUTOVER-KNOWN-SERVER.md) and its separately uploaded guarded helper; no image rebuild is needed for that helper.
-
-The prepared package is `artifacts/jizhang-api-source-2026-10-09.tar.gz`, with a matching `.tar.gz.sha256` file. It includes server/shared source, build manifests, Docker/Compose files, `.env.example`, deployment tools and optional cutout source. It excludes Web/native clients, node_modules, dist, real environments, databases, backups, signing keys and repository/task data. It is a **source package**, not a prebuilt Docker image.
-
-Recreate after source changes using Python 3.10+ (no Docker required):
-
-```bash
-python deploy/create-source-bundle.py --include-cutout --output artifacts/jizhang-api-source-2026-10-09.tar.gz
-python deploy/create-source-bundle.py --verify artifacts/jizhang-api-source-2026-10-09.tar.gz
+```text
+iPhone → HTTPS 反向代理 → 127.0.0.1:8081 → Fastify API → /data
+                                               └→ 可选私有抠图服务
 ```
 
-Upload **both files** through the server control panel/file manager into `/opt/jizhang-upload`. Use its Ubuntu terminal, not SSH. Unpack into a **new directory**, leaving the original Compose/environment files untouched:
+API 镜像不包含 Web 页面，根路径、旧登录页和静态页面返回 JSON 404。API 只发布宿主机回环端口，不接管现有代理的 80/443。默认 Compose 只启动记账服务，抠图按需启用。
+
+| 配置 | 用途 |
+|---|---|
+| 根目录 `.env` | Docker Compose 读取并注入容器，按 `.env.example` 配置 |
+| `packages/server/.env` | 本地开发与 CLI 使用，生产容器不会自动读取该文件 |
+| `DATA_DIR` | 数据目录，容器内默认为 `/data` |
+| `JIZHANG_USERNAME` | 初始管理员名称或离线重置密码的目标账号 |
+| `JIZHANG_PASSWORD_HASH` | 启动配置校验项，不会创建登录账号；登录密码由 CLI 设置 |
+| `JIZHANG_AI_ENCRYPTION_KEY` | 可选 AI 密钥加密配置，64 位十六进制；升级必须保留原值 |
+| `TZ` | Compose 固定 `Asia/Shanghai`，用于收支日历与预算日期 |
+| `JIZHANG_IMAGE` | 待部署的明确镜像标签，现有部署应保留上一版本 |
+
+数据库、照片、会话和备份需要受保护的持久存储。照片以 SQLite BLOB 保存；AI 加密密钥在环境配置中，必须与数据分别妥善保管。
+
+## 2. 全新实例
+
+以下命令用于没有旧账本的新实例，在仓库根目录执行。需要 Docker、Compose 2.24+，以及与目标主机架构匹配的构建环境。
 
 ```bash
-cd /opt/jizhang-upload
-sha256sum -c jizhang-api-source-2026-10-09.tar.gz.sha256
-mkdir /opt/jizhang-api-2026-10-09
-tar -xzf jizhang-api-source-2026-10-09.tar.gz -C /opt/jizhang-api-2026-10-09
-cd /opt/jizhang-api-2026-10-09/jizhang-api-source
-sha256sum -c SHA256SUMS
-python3 deploy/create-source-bundle.py --verify /opt/jizhang-upload/jizhang-api-source-2026-10-09.tar.gz
-docker version
-docker compose version
+cp .env.example .env
+# 编辑 .env，设置账号、镜像标签及所需的可选配置。
 docker compose config --quiet
-JIZHANG_IMAGE=jizhang:api-2026-10-09 docker compose build jizhang
+docker compose build jizhang
+
+# 在交互式终端创建初始账号，此时服务尚未启动。
+docker compose run --rm jizhang node packages/server/dist/cli.js set-password
+docker compose up -d --force-recreate jizhang
+curl -fsS http://localhost:8081/api/v1/health
 ```
 
-Stop on checksum, extraction, dependency, or build failure. This build creates the exact API tag without starting a new service or creating a production data volume. Use a host with sufficient memory/disk; if the server is too small, build on another machine and upload the image archive below. Optional cutout source does not build/start unless requested.
+首次设置与之后离线改密都要求所有服务和维护写入者停止。现有账本升级不需要重新初始化密码。其他用户由管理员生成邀请码后自行注册，不继承管理员的账本或 AI 配置。
 
-After building, follow **all** existing-installation, backup/restore and migration steps below before `up`. Copy the original protected environment into the new directory only after inspection; do not initialize the old ledger from example credentials. Use the exact external-volume/bind overlay. This server's host-network Caddy needs no shared-network overlay. Current packaging/config validation does not establish engine-tested build or server acceptance.
+## 3. 构建与传送镜像
 
-## Prepare an image on another machine
-
-Use Docker with Compose **2.24+** (`env_file.required` requires 2.24). Build on a machine with enough memory and matching the server architecture; a 1 GB VPS is unsuitable for native dependency/image builds. From the repository root:
+可以在目标主机构建，也可在资源充足且架构匹配的机器构建后传送镜像。以下标签为示例，发布时替换为可追溯的版本：
 
 ```bash
-docker version
-docker compose version
-docker compose config --quiet
-JIZHANG_IMAGE=jizhang:api-2026-10-09 docker compose build jizhang
-docker save -o jizhang-api-2026-10-09.tar jizhang:api-2026-10-09
-# Transfer the tar file through the available server panel/file upload.
-# No SSH access is currently available; use the server's Ubuntu terminal.
-# On the server:
-docker load -i /opt/jizhang/jizhang-api-2026-10-09.tar
+JIZHANG_IMAGE=jizhang:api-release docker compose build jizhang
+docker save -o jizhang-api-release.tar jizhang:api-release
+# 将镜像文件传送至目标服务器，再在服务器执行：
+docker load -i jizhang-api-release.tar
 ```
 
-Registry push/pull is an alternative. Set `JIZHANG_IMAGE` to the tested tag; retain the old image separately. Transfer `.env.example`, all `docker-compose*.yml` and `deploy/` too. Server startup uses `--no-build`.
-
-## Inspect the existing installation
-
-Find the application container and actual Caddy topology. Inspect specific fields only: full container inspection or `compose config` without `--quiet` can disclose secrets.
+只传源码时，可生成不含真实环境、数据库、备份和本机依赖的包：
 
 ```bash
-docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}'
-OLD_CONTAINER=jizhang # change to the actual old application container
-# Record mount type, Name/Source and Destination; identify the real database mount.
-docker inspect --format '{{range .Mounts}}{{printf "%s %s %s -> %s\n" .Type .Name .Source .Destination}}{{end}}' "$OLD_CONTAINER"
-docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$OLD_CONTAINER"
-docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$OLD_CONTAINER"
-docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$OLD_CONTAINER"
-docker inspect --format '{{.Config.User}}' "$OLD_CONTAINER"
-df -h
+python deploy/create-source-bundle.py --output artifacts/jizhang-api-source.tar.gz
+python deploy/create-source-bundle.py --verify artifacts/jizhang-api-source.tar.gz
 ```
 
-Record the original Compose project/files, service, mount and Caddy config path. Obtain the old `.env` securely, without printing it. Preserve original username, authentication configuration, session TTL, `TZ` and **the exact `JIZHANG_AI_ENCRYPTION_KEY`**. That key is outside SQLite; replacing it makes saved provider secrets unreadable. Keep protected original environment/config copies for rollback. Do not replace old credentials with the example defaults.
+需要附带抠图源码时加 `--include-cutout`。同时传送生成的摘要文件，在新目录校验和解压；不要覆盖生产 `.env`、原 Compose 文件或数据目录。源码包不等于预构建镜像，也不包含 iOS 安装包。
 
-Set the new `.env`, preserving all original runtime settings:
+## 4. 保留数据升级现有实例
 
-```dotenv
-JIZHANG_IMAGE=jizhang:api-2026-10-09
-# Named-volume case: exact Name of the inspected old /data mount.
-JIZHANG_DATA_VOLUME=actual-existing-volume-name
-# Bridge-network Caddy only, not the current host-network Caddy:
-# JIZHANG_CADDY_NETWORK=actual-existing-caddy-network
-```
-
-Named-volume upgrades always include `docker-compose.migration.yml`. Its external lookup fails if the exact volume is missing, regardless of project name. Verify with `docker volume inspect actual-existing-volume-name`. Do not guess `jizhang-data`: Compose normally prefixes it.
-
-If mount Type is **bind**, use `docker-compose.bind.yml` **instead of** the migration overlay and set `JIZHANG_DATA_BIND` to the exact absolute Source. It refuses to create a missing directory. Preserve existing ownership; runtime `node` is UID/GID 1000. Never recursively chown an uninspected path. If old DATA_DIR is not `/data`, resolve its actual database and mount before adapting these commands.
-
-## Backup and isolated restore drill
-
-Stop writes for a short maintenance window. These examples assume the inspected named-volume `/data`; for bind use the exact absolute host path as `DATA_MOUNT_SOURCE` and verify that directory instead of `docker volume inspect`.
+先确认正在使用的容器、镜像、Compose 目录和数据挂载，保留原配置与镜像。以下以容器名 `jizhang` 为例，只检查必要字段，避免输出完整环境：
 
 ```bash
-DATA_MOUNT_SOURCE=actual-existing-volume-name
-# Confirm first: docker run -v would create a missing named volume.
-docker volume inspect "$DATA_MOUNT_SOURCE" >/dev/null
-MIGRATION_DIR="/opt/jizhang/migration-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$MIGRATION_DIR/data"
-chmod 700 "$MIGRATION_DIR"
-cp .env "$MIGRATION_DIR/original.env" # the securely preserved OLD env
-chmod 600 "$MIGRATION_DIR/original.env"
-# Copy original Compose files and Caddy config here too; do not publish them.
-OLD_IMAGE="jizhang:rollback-$(date +%Y%m%d-%H%M%S)"
-OLD_IMAGE_ID=$(docker inspect --format '{{.Image}}' "$OLD_CONTAINER")
-docker tag "$OLD_IMAGE_ID" "$OLD_IMAGE"
-printf '%s\n' "$OLD_IMAGE" > "$MIGRATION_DIR/old-image.txt"
-docker stop "$OLD_CONTAINER"
-# Stop any other writers sharing this database before continuing.
-docker run --rm --env-file "$MIGRATION_DIR/original.env" \
-  -e NODE_ENV=production -e DATA_DIR=/data \
-  -v "$DATA_MOUNT_SOURCE:/data" "$OLD_IMAGE" \
-  node packages/server/dist/cli.js backup /data/backups/pre-api 0
-# CLI uses VACUUM INTO: includes WAL commits, self-verifies, no pruning.
-# With ALL writers stopped, archive the whole /data including old backups.
-docker cp "$OLD_CONTAINER:/data/." "$MIGRATION_DIR/data/"
+docker ps
+docker inspect --format '{{json .Mounts}}' jizhang
+docker inspect --format '{{json .Config.Labels}}' jizhang
+docker inspect --format '{{.Image}}' jizhang
 ```
 
-Choose `BACKUP_FILE` from the successful output (basename only), not a guessed older snapshot. Photographs are SQLite BLOBs and included in the snapshot. The full archive protects old backups and any additional files. Copy the protected migration directory off-server too.
+以实际检查结果为准，保留账号、认证配置、会话有效期、AI 加密密钥、数据权限及原反向代理。先按下一节完成完整备份和隔离恢复验证，再更换镜像。
+
+对于已存在的命名卷，在 `.env` 设置精确的 `JIZHANG_DATA_VOLUME`，每次 Compose 操作都加 `docker-compose.migration.yml`：
 
 ```bash
-BACKUP_FILE=jizhang-YYYY-MM-DDTHH-MM-SS-mmm.db
-RESTORE_VOLUME="jizhang-restore-drill-$(date +%Y%m%d-%H%M%S)"
-docker volume create "$RESTORE_VOLUME"
-docker run --rm --env-file "$MIGRATION_DIR/original.env" \
-  -e NODE_ENV=production -e DATA_DIR=/data \
-  -v "$RESTORE_VOLUME:/data" -v "$MIGRATION_DIR:/migration:ro" "$OLD_IMAGE" \
-  node packages/server/dist/cli.js restore "/migration/data/backups/pre-api/$BACKUP_FILE"
-docker run --rm -v "$RESTORE_VOLUME:/data:ro" -v "$PWD/deploy:/tools:ro" "$OLD_IMAGE" \
-  node /tools/db-manifest.mjs /data/jizhang.db > "$MIGRATION_DIR/restored-manifest.json"
-docker run --rm -v "$MIGRATION_DIR:/migration:ro" -v "$PWD/deploy:/tools:ro" "$OLD_IMAGE" \
-  node /tools/db-manifest.mjs "/migration/data/backups/pre-api/$BACKUP_FILE" > "$MIGRATION_DIR/backup-manifest.json"
-diff -u "$MIGRATION_DIR/backup-manifest.json" "$MIGRATION_DIR/restored-manifest.json"
+docker compose -f docker-compose.yml -f docker-compose.migration.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.migration.yml up -d --no-build --force-recreate jizhang
+docker compose -f docker-compose.yml -f docker-compose.migration.yml ps
+curl -fsS http://localhost:8081/api/v1/health
 ```
 
-Successful restore, integrity `ok` and matching table counts/digests are the drill evidence. The manifest utility logs no rows, keys or tokens. Keep the drill volume until acceptance. On failure restart the unchanged old container and investigate; do not upgrade using an unverified backup. CLI loopback checks cannot detect a different container writing the same volume: stop **every** writer.
+如果原来是 bind mount，用 `docker-compose.bind.yml` **替代** migration 配置，并将 `JIZHANG_DATA_BIND` 设为检查过的绝对目录。该配置拒绝创建不存在的目录。运行用户为 UID/GID 1000，保留原有正确权限。
 
-## Start the API with preserved data
+生产实例若还有 `runtime.override.yml`、`image.override.yml` 或固定项目名，所有维护命令继续按原顺序带齐。不要仅运行默认 Compose 而意外接到新空卷。数据库迁移按各账本打开时的版本执行；迁移与新增客户端应按 [PROJECT.md](./PROJECT.md) 标注的顺序发布，通常先升级服务端。
 
-In Bash, retain an array so every command includes the correct overlay:
+## 5. 完整备份、验证与恢复
+
+应用内 `/backups` 只生成当前账号的个人账本快照，不包含身份库。旧的单用户 `backup` / `restore` 命令会拒绝多账号部署，不能作为当前服务的完整备份流程。
+
+在维护窗口停止所有共享存储的服务与写入者，使用与生产一致的配置执行以下命令。示例用默认 Compose，现有部署须带齐上一节的配置：
 
 ```bash
-compose=(docker compose -f docker-compose.yml -f docker-compose.migration.yml)
-# Bind: replace migration.yml with docker-compose.bind.yml.
-# Bridge-network Caddy only: append -f docker-compose.caddy.yml.
-# Current server's host-network caddy: do not append the Caddy overlay.
-"${compose[@]}" config --quiet
+docker compose stop jizhang
+docker compose run --rm jizhang node packages/server/dist/cli.js backup-all /data/system-backups
+# 使用上一步实际输出的完整恢复包目录。
+docker compose run --rm jizhang node packages/server/dist/cli.js verify-all /data/system-backups/<bundle>
+docker compose up -d jizhang
 ```
 
-If using the old Compose project, set `COMPOSE_PROJECT_NAME` to its inspected name and keep service/container names so Compose replaces the old stopped container. A different project with the same `container_name` conflicts: after backup/image/config recording, rename the old container (e.g. `docker rename "$OLD_CONTAINER" jizhang-pre-api`) and record the new name for rollback. Never start old and new against the same data together.
+`backup-all` 为身份库和所有绑定账本创建包含 WAL 已提交内容的一致性快照，记录 SHA-256 清单；`verify-all` 检查摘要、完整性、所需表、外键和身份绑定。完整恢复包不会自动清理。另行复制到受保护的异地位置，并保留匹配的加密密钥与部署配置。
+
+恢复使用匹配版本的 CLI，在受保护的维护环境中指向完整包和一个新的空目录：
 
 ```bash
-"${compose[@]}" up -d --no-build --force-recreate jizhang
-"${compose[@]}" exec -T jizhang whoami               # node
-curl -fsS http://127.0.0.1:8081/api/v1/health
-curl -sS -D - http://127.0.0.1:8081/                   # 404 application/json
-curl -sS -D - http://127.0.0.1:8081/dashboard          # 404 application/json
-"${compose[@]}" exec -T jizhang node deploy/db-manifest.mjs /data/jizhang.db \
-  > "$MIGRATION_DIR/new-manifest.json"
+node packages/server/dist/cli.js restore-all /protected/bundle /protected/recovered-data
 ```
 
-Compare old/new manifests **before new writes**. Migrations can legitimately add tables/columns: investigate changes against the actual migrations rather than accepting unexplained differences. Confirm existing ledger, salary allocations, budgets, conversations and photographs in the APK. Roll back if health/login/data fail.
+恢复前须提供与部署匹配的运行环境和依赖；在容器内执行时，将上述目录映射到可读写的维护路径。恢复不会直接替换正在使用的目录。完成后再将服务数据挂载切换到恢复目录，保留原目录用于核对。恢复会使旧会话失效，需要重新登录。
 
-For a **brand-new installation** only, use the base Compose file, which initializes a project-scoped volume. Create `.env` from the example, then provision the login interactively after startup:
+在隔离环境验证多个账号的登录、个人收支、余额、物品照片和 AI 配置，确认账号没有串账，再切换正式服务。恢复中断的目录会留下 `.jizhang-restore-in-progress` 并被拒绝启动，应换新空目录重试。存储锁 `.jizhang-storage.lock` 也不能在仍有写入者时删除。
+
+## 6. HTTPS 与现有反向代理
+
+根据实际拓扑选择 [宿主机代理示例](./deploy/Caddyfile.host.example) 或 [容器代理示例](./deploy/Caddyfile.container.example)，只修改本服务站点，保留其他域名和证书存储。
+
+- **Caddy 为宿主机服务或使用 host 网络**：上游为 `127.0.0.1:8081`，无需 `docker-compose.caddy.yml`。
+- **Caddy 使用 bridge 网络**：按实际共享网络配置 `JIZHANG_CADDY_NETWORK` 并加 `docker-compose.caddy.yml`，上游为 `jizhang-api:8081`；容器自己的回环地址不是 API。
+
+确认真实配置挂载后，在已有 Caddy 容器内验证和重载。以下配置路径为占位值，执行前替换：
 
 ```bash
-docker compose exec -it jizhang node packages/server/dist/cli.js set-password
+docker exec caddy caddy validate --config /actual/inspected/path/Caddyfile --adapter caddyfile
+docker exec caddy caddy reload --config /actual/inspected/path/Caddyfile --adapter caddyfile
 ```
 
-The environment password hash is a boot validation setting, not a database login provisioner. Existing users remain in the old database; an upgrade needs no password reset.
+DNS 与证书使用自己的实际域名。代理转发完整 API 路径，移除旧 Web 页面的 SPA 回退；在私有上游场景保留 `TRUST_PROXY=true`，不向公网开放 8081。
 
-## Existing Caddy: actual topology determines upstream
+## 7. 可选个人物品抠图
 
-Replace only the `jz.yansuu1.xyz` site block. Remove its old SPA/file_server fallback and proxy the complete URI. Preserve other domains, global settings, imports and certificate storage. DNS A/AAAA must resolve to this server and its existing 80/443 must reach Caddy. A prior local probe concerned the superseded `.com` domain. Verify the confirmed `.xyz` domain on the server/public resolvers before requesting TLS.
-
-**Current server: host-network Caddy container.** The supplied inventory records `caddy:2` with network `host`, `jizhang:64be4b1` on `jizhang_default` and `jizhang_cutout-internal`, and `jizhang-cutout:64be4b1` on the internal network. `komari` is unrelated and must remain untouched. The old `64be4b1` tag is rollback inspection evidence, not the new API image tag. Data mounts and Caddy config paths are still unconfirmed.
-
-Host networking shares the host's network namespace. Merge [Caddyfile.host.example](./deploy/Caddyfile.host.example), upstream `127.0.0.1:8081`. Use base Compose plus the inspected data migration/bind overlay, **without** `docker-compose.caddy.yml`; retain existing Caddy host networking and other site blocks. After inspecting its actual config path/mount, validate and reload inside the existing container:
-
-```bash
-CADDY_CONTAINER=caddy
-# Set to the verified path INSIDE this container; no config path is assumed.
-CADDY_CONFIG=/actual/inspected/path/Caddyfile
-docker exec "$CADDY_CONTAINER" caddy validate --config "$CADDY_CONFIG" --adapter caddyfile
-docker exec "$CADDY_CONTAINER" caddy reload --config "$CADDY_CONFIG" --adapter caddyfile
-```
-
-**Alternative: Caddy as a host service.** Use the same host site example and loopback upstream. Inspect its actual systemd unit/config first. Typical commands, only if matching that installation:
-
-```bash
-sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-sudo systemctl reload caddy
-```
-
-**Alternative: bridge-network Caddy container.** Merge [Caddyfile.container.example](./deploy/Caddyfile.container.example), use the Caddy Compose overlay. Set `JIZHANG_CADDY_NETWORK` to the existing shared network and ensure alias `jizhang-api` has no collision. Persist that network in the **existing Caddy's** Compose config; an ad-hoc network connection is lost when it is recreated. API diagnostics remain loopback-only. In bridge networking, Caddy's `127.0.0.1` points to its own namespace, so use `jizhang-api:8081`. This alternative does not apply to the supplied host-network server inventory.
-
-```bash
-CADDY_CONTAINER=actual-caddy-container
-# Confirm the actual config path/mount first.
-docker exec "$CADDY_CONTAINER" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-docker exec "$CADDY_CONTAINER" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
-```
-
-Validate using the existing service's modules, environment and permissions. Some modules reserve exclusive resources during provisioning; inspect module guidance if validation conflicts rather than stopping all sites. Graceful reload retains active configuration if new provisioning fails. Recheck all other sites after reload.
-
-Caddy automatically forwards `X-Forwarded-Proto`. Keep `TRUST_PROXY=true` with this private upstream, without exposing 8081 publicly or overriding proxy headers indiscriminately.
-
-## Optional cutout
-
-Default Compose starts only the API. Item CRUD/photo upload works without inference. On an adequately sized host, set `JIZHANG_ITEM_CUTOUT_SERVICE_URL=http://jizhang-cutout:8090` and a tested `JIZHANG_CUTOUT_IMAGE`, then build/transfer the worker separately:
+普通物品和照片操作不依赖抠图。在资源足够的主机上，配置 `JIZHANG_ITEM_CUTOUT_SERVICE_URL=http://jizhang-cutout:8090` 和测试过的 worker 镜像，再按原部署配置启用 profile：
 
 ```bash
 docker compose --profile cutout build jizhang-cutout
-# On the server with the chosen overlays:
-"${compose[@]}" --profile cutout up -d --no-build --force-recreate jizhang jizhang-cutout
+docker compose --profile cutout up -d --no-build jizhang jizhang-cutout
 ```
 
-The worker has no public ports: internal network, 3 GB memory/swap cap, 2 CPUs and 512 MB temporary image tmpfs. Do not impose it on a 1 GB server. Outage shows a cutout error while ordinary upload remains available. To disable, unset the URL, recreate the API and stop the worker. Preserve an existing worker only after resource/compatibility checks.
+worker 仅连接内部网络，不发布端口；Compose 限制为 2 CPU、3 GiB 内存及 512 MiB 临时文件系统。不适合直接加到 1 GiB 主机。模型、数据生命周期和验证要求见 [抠图说明](./packages/cutout/README.md)。
 
-## HTTPS and APK acceptance
+## 8. 验收与回退
 
-Run the read-only API retirement probe locally, then against the real domain. It checks health, JSON 404 for old Web paths and absence of HTML; it performs no ledger writes:
+从源码目录运行只读 API 检查，分别检查本机与自己的真实 HTTPS 地址：
 
 ```bash
-node packages/server/scripts/check-api-only.mjs http://127.0.0.1:8081
-node packages/server/scripts/check-api-only.mjs https://jz.yansuu1.xyz
+node packages/server/scripts/check-api-only.mjs http://localhost:8081
+# 第二次将参数替换为自己的 HTTPS 服务地址。
 ```
 
-Run from a source checkout (the runtime image does not contain server test scripts).
+iPhone 验收包括登录与会话恢复、个人收入记录、日常收支记录、账户余额、退款与转账、预算、导入导出、照片及所用的 AI 功能。新离线记账还需验证重启、重连、回执丢失和切换账号；仅健康检查通过不能替代这些操作。
 
-```bash
-curl -fsS https://jz.yansuu1.xyz/api/v1/health
-curl -sS -D - https://jz.yansuu1.xyz/                 # JSON 404, no HTML
-curl -sS -D - https://jz.yansuu1.xyz/login            # JSON 404, no HTML
-```
+回退前停止所有写入者，先保留新增记录的完整备份。更换旧镜像不会撤销数据库迁移，必须确认旧版本兼容当前结构；已存在多个账号时，单用户镜像不能直接读取新数据树。需要数据回退时，使用验证过的完整恢复包和独立目录，并核对备份后的新增记录。
 
-In the APK verify login, process restart/session restoration, historical data/photos, encrypted AI configuration, new transaction -> budget change, imports/exports, logout and expired-session return to login. Check HTTPS login's `Secure`, `HttpOnly`, SameSite and TTL attributes without logging cookie values. Mutations require `X-Requested-With: fetch`; bodiless POST must omit JSON Content-Type. Verify CSRF and unauthenticated rejection separately. Keep TLS verification enabled.
-
-## Rollback
-
-Stop the new API and **all writers**. If users wrote after migration, preserve a new consistent snapshot first; reverting to the pre-upgrade ledger needs reconciliation of later writes. Changing only the image does not roll back schema migrations.
-
-```bash
-"${compose[@]}" stop jizhang
-docker run --rm --env-file "$MIGRATION_DIR/original.env" \
-  -e NODE_ENV=production -e DATA_DIR=/data \
-  -v "$DATA_MOUNT_SOURCE:/data" "$OLD_IMAGE" \
-  node packages/server/dist/cli.js restore "/data/backups/pre-api/$BACKUP_FILE"
-```
-
-Restore original Compose/environment files and recorded project/image tag, then start the old service with `--no-build --force-recreate`, or start the retained renamed old container after releasing the new port. Restore this site's old Caddy block only if changed; validate/reload, then verify old health/login/ledger and other sites. CLI restore removes stale WAL/SHM and keeps a safety copy. Rollback uses the verified snapshot, not that safety copy; the full cold archive protects other files.
-
-Never use `docker compose down -v`, volume pruning or guessed empty production volumes for migration. Retain old image/config, protected off-server backup and drill evidence until client/server acceptance.
-
-## Official references
-
-Checked 2026-10-09: [Docker host networking](https://docs.docker.com/engine/network/drivers/host/), [external volumes and exact names](https://docs.docker.com/reference/compose-file/volumes/), [Compose service/env_file/profile options](https://docs.docker.com/reference/compose-file/services/), [Caddy URI and forwarded headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy), [Caddy validate/reload](https://caddyserver.com/docs/command-line).
+保留上一镜像、配置、完整备份和恢复演练结果直到验收结束。不要使用 `docker compose down -v`、卷清理或猜测的数据目录处理升级。历史固定主机记录见 [生产维护记录](./deploy/API-PRODUCTION-README.md)，其中旧脚本的适用范围不替代本文。

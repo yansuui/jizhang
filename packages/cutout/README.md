@@ -1,4 +1,6 @@
-# Private item-photo cutout service
+# Jizhang 个人记账软件 · 可选物品照片抠图服务
+
+本服务为 Jizhang 个人记账软件的物品管理提供可选照片抠图。个人收入记录、日常收支记录及普通物品照片管理均可独立使用；部署入口见 [DEPLOY.md](../../DEPLOY.md)。
 
 This optional CPU worker generates a small set of **unlabelled** SAM 2.1 masks for an item
 photo. It does not recognize the depicted object or choose a category; the user must inspect
@@ -33,7 +35,7 @@ remain available.
 ## Build and verify locally
 
 ```sh
-docker compose config
+docker compose config --quiet
 docker build --target test -f packages/cutout/Dockerfile -t jizhang-cutout-test .
 docker compose build jizhang-cutout
 ```

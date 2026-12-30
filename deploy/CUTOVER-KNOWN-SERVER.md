@@ -1,4 +1,6 @@
-# Known-server API cutover
+# Jizhang 个人记账软件 · 固定主机 API 切换历史说明
+
+This document preserves the October 2026 cutover procedure for an inspected host. Jizhang currently maintains an iOS personal bookkeeping client and a multi-account API. Use [DEPLOY.md](../DEPLOY.md) and [account recovery](../docs/MULTIUSER.md) for current deployment and full backups; the single-ledger snapshots below do not recover central identity or every account. The artifact paths and fixed image tags below describe that historical delivery.
 
 This helper is specific to the operator-inspected Ubuntu server. The new `jizhang:api-2026-10-09` image has been built there; the restored-volume trial passed health, root JSON404, non-root user and matching snapshot manifests. This prepares the final switch; it does not prove production has switched.
 
@@ -31,7 +33,7 @@ It stops only the named isolated trial and original app, creates a final consist
 
 On post-recreation failure the helper stops the new API and reports the protected `ROLLBACK.txt`. It does not overwrite any database automatically. The instructions preserve possible post-cutover writes before deciding to restore the final pre-cutover snapshot, then restore the old image with exact captured runtime settings and `WEB_DIST_DIR=/app/public`. Keep these secret-bearing files private; do not upload or paste them. Never delete/prune data volumes or run a whole-stack down.
 
-After `CUTOVER_OK`, verify public HTTPS root JSON404, login, existing ledger/photos/AI configuration, APK session recovery and a new-entry budget change. Container checks do not establish full user acceptance.
+After `CUTOVER_OK`, verify public HTTPS root JSON404, login, existing ledger/photos/AI configuration, client session recovery and a new-entry budget change. Container checks do not establish full user acceptance.
 
 Network verification reads Docker's JSON object keys and checks that the app and retained worker share the same private NetworkID. It tolerates whitespace/trailing blank lines in CLI output. If a switch has already recreated the app and a later verification fails, do **not** rerun this one-time helper: its old-image preflight intentionally rejects the new app. Preserve the reported backup directory, verify the current new container/volume/image/networks, and resume that existing container through the operator's guarded recovery procedure; the final ledger comparison and HTTPS checks still need completion. No database restoration is automatic.
 

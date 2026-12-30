@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>常用记账模板 · 交互示意</title>
+<style>
+:root{color-scheme:light;--bg:#f0f3ee;--paper:#fff;--ink:#182316;--soft:#556352;--line:#e6ebe4;--green:#376800;--lime:#baf458;--tint:#ebf7d9;--warn:#a63819;font:16px/1.5 system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);overflow-wrap:anywhere}
+body.dark{color-scheme:dark;--bg:#131611;--paper:#222720;--ink:#fafcf7;--soft:#c0cabb;--line:#394036;--green:#baf458;--tint:#334328;--warn:#ffab8a}
+body.large{font-size:1.35rem}
+main{max-width:420px;padding:16px 18px 40px;margin:auto}
+nav,header,footer,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{justify-content:center}
+button,input,select{font:inherit;line-height:1.4;border:0;border-radius:14px;min-height:44px;background:var(--paper);color:var(--ink);padding:9px 12px}
+button{color:var(--green);cursor:pointer;font-weight:600}
+button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+nav button{border-radius:22px;font-size:.8em}
+header{justify-content:space-between;margin:18px 0}
+header button,.row button{background:none;padding:0}
+h1{font-size:1.2em;margin:0}
+h2,p,small{color:var(--soft);font-weight:400;font-size:.84em}
+p,h2{margin:8px 10px}
+h2{margin-top:1.6em}
+small{display:block;text-align:center;margin:12px 0}
+article{background:var(--paper);padding:0 16px;border-radius:20px}
+.choice{text-align:left;display:block;width:100%;padding:16px 0;color:var(--ink);border-radius:0}
+.choice+.choice,.row+.row{border-top:1px solid var(--line)}
+strong,b,span,em{display:block}
+.choice span,.choice em{font-size:.88em;font-style:normal;font-weight:400;margin-top:4px;color:var(--soft)}
+.choice b{font-variant-numeric:tabular-nums;margin-top:4px;font-weight:600}
+.choice em,.warning{color:var(--warn)}
+.choice:hover strong{color:var(--green)}
+.row{justify-content:space-between;padding:8px 0}
+.row span{font-size:.9em}
+input,select{min-width:0;width:60%;flex:1 1 54%;background:var(--bg)}
+label{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 0}
+.full{width:100%}
+footer{margin-top:18px}
+footer button{flex:1}
+.primary{background:var(--lime);color:#20340c}
+aside{color:var(--green);font-size:.9em;border-radius:15px;padding:12px;background:var(--tint);margin-bottom:10px}
+aside:empty{display:none}
+[hidden]{display:none!important}
+</style>
+<main>
+<nav aria-label="预览设置">
+<button id="privacy" aria-pressed="false">隐藏金额</button>
+<button id="dark" aria-pressed="false">深色</button>
+<button id="large" aria-pressed="false">大字号</button>
+</nav>
+<small>交互示意 · 固定示例数据 · 不连接账本</small>
+<aside role="status" id="status"></aside>
+<section id="library">
+<header><h1>常用模板</h1><button id="close">关闭</button></header>
+<button class="full" id="create">＋ 将当前填写存为模板</button>
+<p>模板仅保存在本机的当前账号下，用于填写普通收支。</p>
+<h2>点选模板填入记账页</h2>
+<article id="choices"></article>
+<p>套用会保留当前日期和时间。回到记账页后可以修改或撤销，确认前不会入账。</p>
+</section>
+<section id="entry" hidden>
+<header><button id="cancel">取消</button><h1>记一笔</h1><button id="open">常用模板</button></header>
+<article>
+<div class="row"><strong id="direction"></strong><button id="undo">撤销套用</button></div>
+<label>金额（元）<input id="amount" inputmode="decimal" placeholder="待填写"></label>
+<div class="row"><span>时间</span><strong>今天 08:30</strong></div>
+<label>分类<select id="category"></select></label>
+<label>账户<select id="account"><option value="">请选择账户</option><option>日常账户</option><option>现金</option></select></label>
+<label>资金用途<select id="purpose"><option>不指定</option><option>日常必要</option><option>随心生活</option><option>应急储备</option><option>长期增长</option></select></label>
+<label>标签<input id="tags" placeholder="选填"></label>
+<label>备注<input id="note" placeholder="选填"></label>
+</article>
+<p id="warning" class="warning" role="status"></p>
+<footer><button id="next">再记一笔</button><button id="save" class="primary">保存账单</button></footer>
+<p>仅模拟本次操作，刷新页面恢复示例数据。</p>
+</section>
+</main>
+<script>
+const el = id => document.getElementById(id)
+const templates = [
+  {name:'工作日早餐',type:'支出',amount:'13.34',category:'餐饮',account:'日常账户',purpose:'日常必要',tags:'早餐，工作日',note:'豆浆和三明治'},
+  {name:'闲置物品转让',type:'收入',amount:'',category:'其他收入',account:'现金',purpose:'不指定',tags:'闲置',note:'转卖闲置物品'},
+  {name:'通勤',type:'支出',amount:'4.00',category:'',account:'',purpose:'日常必要',tags:'通勤',note:'地铁'}
+]
+const empty = {type:'支出',amount:'',category:'餐饮',account:'日常账户',purpose:'不指定',tags:'',note:''}
+const fields = ['amount','category','account','purpose','tags','note']
+let previous, hidden = false
+function draft(){
+  return Object.fromEntries([['type',el('direction').textContent],...fields.map(k=>[k,el(k).value])])
+}
+function paint(item){
+  el('direction').textContent = item.type
+  const options = item.type==='支出'?['餐饮','交通','购物']:['其他收入','兼职']
+  el('category').replaceChildren(new Option('请选择分类',''),...options.map(x=>new Option(x,x)))
+  for(const k of fields) el(k).value = item[k]
+  el('undo').hidden = !previous
+  validate()
+}
+function validate(){
+  const missing = ['category','account'].filter(k=>!el(k).value).map(k=>k==='category'?'分类':'账户')
+  el('warning').textContent = missing.length?'请重新选择'+missing.join('和')+'。':''
+  return !missing.length
+}
+function showList(list,message=''){
+  el('entry').hidden = list
+  el('library').hidden = !list
+  el('status').textContent = message
+}
+function draw(){
+  el('choices').replaceChildren(...templates.map(item=>{
+    const button = document.createElement('button')
+    button.className = 'choice'
+    const add = (tag,value)=>{const child=document.createElement(tag);child.textContent=value;button.append(child)}
+    add('strong',item.name)
+    add('span',[item.type,item.category||'需重选分类',item.account||'需重选账户'].join(' · '))
+    add('b',hidden?'••••':item.amount?'¥'+item.amount:'金额待填写')
+    if(!hidden && item.note) add('span',item.note)
+    if(!hidden && item.tags) add('span',item.tags)
+    if(item.purpose!=='不指定') add('span',item.purpose)
+    button.onclick=()=>{previous=draft();paint(item);showList(false)}
+    return button
+  }))
+}
+for(const id of ['privacy','dark','large']) el(id).onclick=()=>{
+  const on = el(id).getAttribute('aria-pressed')!=='true'
+  el(id).setAttribute('aria-pressed',String(on))
+  if(id==='privacy'){hidden=on; draw()} else document.body.classList.toggle(id,on)
+}
+el('create').onclick=()=>{
+  const item = draft()
+  if(!valid(item,true)){showList(false,'请先核对记账页的填写。');return}
+  const name = prompt('模板名称')?.trim()
+  if(!name)return
+  if(templates.some(t=>t.name===name)||[...name].length>32){el('status').textContent='请换个名称，最多 32 个字。';return}
+  templates.unshift({...item,name});draw();showList(true,'已保存「'+name+'」')
+}
+el('open').onclick=()=>showList(true)
+el('close').onclick=()=>showList(false)
+el('undo').onclick=()=>{const original=previous;previous=null;paint(original);showList(false,'已恢复套用前的填写。')}
+el('cancel').onclick=()=>{previous=null;paint(empty);showList(true,'已取消本次填写。')}
+el('category').onchange=el('account').onchange=validate
+function valid(item,optional=false){
+  if(!validate())return false
+  if(!item.amount&&optional)return true
+  if(!/^\d{1,14}(?:\.\d{1,2})?$/.test(item.amount)){el('warning').textContent='请填写有效金额，最多两位小数。';return false}
+  const [whole,fraction='']=item.amount.split('.')
+  const cents=BigInt(whole)*100n+BigInt(fraction.padEnd(2,'0'))
+  if(cents<=0n||cents>9007199254740991n){el('warning').textContent='金额超出范围。';return false}
+  return true
+}
+for(const id of ['next','save']) el(id).onclick=()=>{
+  const item=draft()
+  if(!valid(item))return
+  previous=null
+  paint(id==='next'?{...item,amount:'',note:'',tags:''}:empty)
+  showList(id==='save','已模拟确认一笔，实际账本未变。')
+}
+paint(empty);draw()
+</script>
+</html>

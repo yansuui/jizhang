@@ -30,6 +30,7 @@ export * from './csv.js';
 export * from './palette.js';
 export * from './seed-data.js';
 export * from './account-balance.js';
+export * from './credit-card.js';
 export * from './net-asset-history.js';
 export * from './manual-goal-progress.js';
 export * from './platform-bills.js';

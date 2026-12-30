@@ -20,6 +20,7 @@ struct LedgerKeypadTransactionEditor: View {
     let onRemoveSelectedRefundId: (String) -> Void
     let onTogglePin: (String) -> Void
     let onOpenRefundPicker: () -> Void
+    let onOpenTemplates: () -> Void
     let onOpenTags: () -> Void
     let onOpenDateTime: () -> Void
     let onToggleStyle: () -> Void
@@ -79,6 +80,10 @@ struct LedgerKeypadTransactionEditor: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    LedgerDraftActions(api: api, store: store) {
+                        noteFocused = false
+                        onOpenTemplates()
+                    }
                     if store.editorMode == .refund {
                         LedgerRefundInlineSection(
                             metadata: store.metadata,
@@ -527,7 +532,7 @@ struct LedgerKeypadTransactionEditor: View {
                 if store.saving {
                     ProgressView().tint(palette.pillActiveForeground)
                 } else {
-                    Text(needsEval ? "=" : (editing ? "保存修改" : "保存"))
+                    Text(needsEval ? "=" : (store.localSaveTitle ?? (editing ? "保存修改" : "保存")))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(palette.pillActiveForeground)
                         .lineLimit(1)
@@ -548,7 +553,7 @@ struct LedgerKeypadTransactionEditor: View {
         } label: {
             HStack(spacing: 6) {
                 if store.saving { ProgressView().tint(palette.pillActiveForeground) }
-                Text(editing ? "保存修改" : "保存")
+                Text(store.localSaveTitle ?? (editing ? "保存修改" : "保存"))
                     .font(.subheadline.weight(.bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)

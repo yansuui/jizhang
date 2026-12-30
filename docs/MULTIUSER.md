@@ -1,4 +1,6 @@
-# Invite-only accounts and recovery
+# Jizhang 个人记账软件 · 账号、邀请与恢复
+
+Jizhang 是个人记账软件。邀请码用于让不同使用者分别建立自己的账本，每个账号独立保存个人收入、日常收支、照片与 AI 配置。使用方法见 [USAGE.md](../USAGE.md)，当前部署流程见 [DEPLOY.md](../DEPLOY.md)。
 
 The server uses central `DATA_DIR/auth.db` and one ledger per account. The original
 configured account becomes an administrator and retains `DATA_DIR/jizhang.db`,

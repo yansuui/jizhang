@@ -49,6 +49,30 @@ final class LedgerAccountEditingTests: XCTestCase {
         XCTAssertThrowsError(try draft.body(editing: nil))
     }
 
+    func testAccountPreferencesOnlySendExplicitChangesAndCanBeReset() throws {
+        var original = wallet
+        original.color = 0
+        var draft = LedgerAccountDraft(account: original)
+        XCTAssertEqual(try draft.body(editing: original), .object(["expectedUpdatedAt": .integer(42)]))
+        draft.isDefaultPayment = true
+        draft.includeInAssets = false
+        draft.icon = "creditcard"
+        draft.colorHex = "336699"
+        let changes: [String: JSONValue] = ["isDefaultPayment": .bool(true), "includeInAssets": .bool(false),
+                                            "icon": .string("creditcard"), "color": .integer(0x336699)]
+        for (key, value) in changes {
+            XCTAssertEqual(try draft.body(editing: original)[key], value)
+            XCTAssertEqual(try draft.body(editing: nil)[key], value)
+        }
+        original.isDefaultPayment = true
+        original.includeInAssets = false
+        original.icon = draft.icon
+        original.color = 0x336699
+        XCTAssertEqual(try LedgerAccountDraft(account: wallet).body(editing: original),
+                       .object(["expectedUpdatedAt": .integer(42), "isDefaultPayment": .bool(false),
+                                "includeInAssets": .bool(true), "icon": .string(""), "color": .integer(0)]))
+    }
+
     func testSuspensionIncludesHistoryAndRefusesStaleOrBuiltinAccounts() throws {
         let usage = LedgerAccountUsage(transactions: 11, salaries: 3, transfers: 4, adjustments: 2, recurringRules: 2, pending: 5, updatedAt: 42)
         let message = try usage.confirmation(for: wallet)

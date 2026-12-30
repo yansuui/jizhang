@@ -21,6 +21,7 @@ struct LedgerCardFormTransactionEditor: View {
     let onRemoveSelectedRefundId: (String) -> Void
     let onTogglePin: (String) -> Void
     let onOpenRefundPicker: () -> Void
+    let onOpenTemplates: () -> Void
     let onOpenTags: () -> Void
     let onOpenDateTime: () -> Void
     let onToggleStyle: () -> Void
@@ -57,6 +58,10 @@ struct LedgerCardFormTransactionEditor: View {
                         scrollable: false
                     )
                     amountHeroCard(palette: palette)
+                    LedgerDraftActions(api: api, store: store) {
+                        focusedField = nil
+                        onOpenTemplates()
+                    }
                     if store.editorMode == .refund {
                         LedgerRefundInlineSection(
                             metadata: store.metadata,
@@ -149,7 +154,7 @@ struct LedgerCardFormTransactionEditor: View {
             } label: {
                 HStack(spacing: 8) {
                     if store.saving { ProgressView().tint(palette.busyIndicatorTint) }
-                    Text(editing ? "保存修改" : "保存账单")
+                    Text(store.localSaveTitle ?? (editing ? "保存修改" : "保存账单"))
                         .font(.headline.weight(.bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)

@@ -13,6 +13,8 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  * sibling of the guard silently leaves them unprotected).
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { requireUserId } from '../plugins/auth.js';
+import { MasterDataService } from '../services/master-data-service.js';
 import { dailyLedgerSummary, listLedgerEntries } from '../services/ledger-entries.js';
 import type { Db } from '../db/index.js';
 import {
@@ -135,7 +137,38 @@ export async function registerTransactionRoutes(
     options,
     );
 
-    return { service, options };
+    return { service, options, catalog: new MasterDataService(options.db, options) };
+  });
+
+  // A distinct route keeps a downgraded server from accepting a queued create
+  // without checking the account, category and receipt contract.
+  app.get('/api/v1/offline/bill-options', async (request, reply) => {
+    const { catalog, options: tenant } = getServices(request);
+    const userId = requireUserId(request);
+    const options = tenant.db.transaction(() => ({
+      operationVersion: 1,
+      transferOperationVersion: 1,
+      editOperationVersion: 1,
+      userId,
+      categories: catalog.listCategories(),
+      accounts: catalog.listAccounts().map(({ id, name, type, isBuiltin, updatedAt }) =>
+        ({ id, name, type, isBuiltin, updatedAt })),
+    }))();
+    return reply.header('Cache-Control', 'no-store').send(options);
+  });
+
+  app.post('/api/v1/offline/transactions', async (request, reply) => {
+    const { service } = getServices(request);
+    const result = service.createOffline((request.body ?? {}) as Record<string, unknown>, requireUserId(request));
+    return reply.status(201).send(result);
+  });
+
+  app.patch('/api/v1/offline/transactions/:id', async (request, reply) => {
+    const { service } = getServices(request);
+    const result = service.updateOffline(
+      requireId(request), (request.body ?? {}) as Record<string, unknown>, requireUserId(request),
+    );
+    return reply.send(result);
   });
 
   app.get('/api/v1/ledger-entries', async (request, reply) => {
@@ -172,6 +205,11 @@ export async function registerTransactionRoutes(
     '/api/v1/transactions/:id',
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { service } = getServices(request);
+      if ((request.query as Record<string, unknown>).offlineEdit === '1') {
+        return reply.header('Cache-Control', 'no-store').send(
+          service.getForOfflineEdit(requireId(request), requireUserId(request)),
+        );
+      }
       const found = service.getById(requireId(request));
       if (found === undefined) throw new NotFoundError();
       return reply.send(found);

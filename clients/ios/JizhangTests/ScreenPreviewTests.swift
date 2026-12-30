@@ -7,6 +7,60 @@ import XCTest
 /// They support visual review; they do not claim live-provider or physical-device acceptance.
 final class ScreenPreviewTests: XCTestCase {
     @MainActor
+    func testOfflineBillsAt375PointsWithPrivacyAndLargeText() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let credentials = CoreMemoryCredentialStore()
+        let address = try ServerAddress.parse("https://example.com")
+        try credentials.save(SessionCookie(value: "fixture-token", domain: "example.com", path: "/",
+            secure: true, hostOnly: true, expiresAt: Date().addingTimeInterval(3600)), server: address.absoluteString)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: address, credentialStore: credentials, configuration: config)
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer {
+            privacy.isBalanceHidden = previous
+            api.invalidate()
+            CoreMockURLProtocol.setHandler(nil)
+        }
+        addTeardownBlock {
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.removeItem(at: directory)
+            }
+        }
+        CoreMockURLProtocol.setHandler { _ in
+            XCTFail("浏览草稿不应发起网络请求")
+            throw URLError(.badURL)
+        }
+        api.activateOfflineBills(userID: "fixture", directory: directory)
+        let bills = try XCTUnwrap(api.offlineBills)
+        let options = LedgerOfflineOptions(userId: "fixture", operationVersion: 1,
+            categories: [LedgerCategory(id: "food", name: "餐饮", type: 0, parentId: nil,
+                icon: "food", color: 0, isBuiltin: true, updatedAt: 1)],
+            accounts: [.init(id: "cash", name: "日常消费账户", type: 0, isBuiltin: true, updatedAt: 2)])
+        var draft = LedgerTransactionDraft()
+        draft.categoryId = "food"
+        draft.accountId = "cash"
+        draft.amount = "13.34"
+        draft.note = "早餐"
+        draft.date = Date(timeIntervalSince1970: 1797307200.123)
+        _ = try bills.store(draft, replacing: nil, options: options, confirmed: true, api: api)
+        draft.note = "午餐"
+        draft.amount = "35"
+        _ = try bills.store(draft, replacing: nil, options: options, confirmed: false, api: api)
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            try await captureJizhangPreview(hidden ? "offline-bills-hidden-large-dark" : "offline-bills",
+                                            appearance: hidden ? .dark : .light) {
+                LedgerOfflineBillsView(api: api, bills: bills)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(bills.items.map(\.status), [.draft, .queued])
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor
     func testFourPurposeOverviewAndGuideAtCompactWidth() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CoreMockURLProtocol.self]
@@ -767,6 +821,140 @@ final class ScreenPreviewTests: XCTestCase {
             AssistantDraftRevisionView(assistant: assistant, conversationID: "chat", card: pending)
                 .environment(\.dynamicTypeSize, .xxxLarge)
         }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension LedgerCreditCardTests {
+    @MainActor func testCreditCardAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let transfers = try XCTUnwrap(api.offlineBills?.transfers)
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: "Credit card statement")
+            CoreMockURLProtocol.setHandler {
+                XCTAssertEqual($0.httpMethod, "GET")
+                XCTAssertEqual($0.url?.path, "/api/v1/accounts/credit-cards")
+                XCTAssertEqual($0.url?.query, "accountId=card")
+                ready.fulfill()
+                return try Self.respond($0, Self.page())
+            }
+            try await captureJizhangPreview(hidden ? "credit-card-private-large-dark" : "credit-card-375",
+                                            ready: ready, appearance: hidden ? .dark : .light, captureBottom: hidden) {
+                LedgerCreditCardView(api: api, accountID: "card")
+                    .environmentObject(transfers)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+        XCTAssertNil(transfers.pending)
+    }
+}
+
+extension LedgerOfflineEditTests {
+    @MainActor func testOfflineEditsAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        Self.online()
+        let bills = try XCTUnwrap(api.offlineBills)
+        let options = try await bills.options(api: api).values
+        let original = try Self.bill()
+        for index in 1...4 {
+            let detail = Self.detail.replacingOccurrences(of: #""bill""#, with: "\"other-\(index)\"")
+                .replacingOccurrences(of: "原备注", with: "示例收支 \(index)")
+            try bills.cacheViewedBill(Self.bill(detail), api: api)
+        }
+        var draft = LedgerTransactionDraft(transaction: original)
+        draft.amount = "16.03"
+        draft.note = "早餐和饮料"
+        _ = try bills.store(draft, replacing: nil, options: options, confirmed: true, api: api, original: original)
+        CoreMockURLProtocol.setHandler { _ in
+            XCTFail("浏览离线修改不应发请求")
+            throw URLError(.badURL)
+        }
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            try await captureJizhangPreview(hidden ? "offline-edits-hidden-large-dark" : "offline-edits",
+                                            appearance: hidden ? .dark : .light, captureBottom: true) {
+                LedgerOfflineBillsView(api: api, bills: bills)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(bills.items.first?.original?.id, original.id)
+        XCTAssertEqual(bills.items.first?.status, .queued)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension LedgerOfflineTransferTests {
+    @MainActor func testOfflineTransfersAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        let transfers = try XCTUnwrap(api.offlineBills?.transfers)
+        let options = try JSONDecoder().decode(LedgerOfflineOptions.self, from: Data(Self.accounts.utf8))
+        CoreMockURLProtocol.setHandler { _ in
+            XCTFail("浏览本机转账不应发请求")
+            throw URLError(.badURL)
+        }
+        var draft = LedgerTransferDraft()
+        draft.fromAccountId = "cash"
+        draft.toAccountId = "bank"
+        draft.date = Date(timeIntervalSince1970: 1_797_307_200.123)
+        draft.amount = "15"
+        draft.note = "备用金"
+        try transfers.store(draft, replacing: nil, options: options, confirmed: false, api: api)
+        draft.amount = "10"
+        draft.note = "账户调整"
+        try transfers.store(draft, replacing: nil, options: options, confirmed: true, api: api)
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            try await captureJizhangPreview(hidden ? "offline-transfers-hidden-large-dark" : "offline-transfers",
+                                            appearance: hidden ? .dark : .light) {
+                LedgerOfflineTransfersView(api: api, mutation: transfers)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(transfers.entries.map(\.status), [.draft])
+        XCTAssertEqual(transfers.pending?.queued, true)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension LedgerBillTemplateTests {
+    @MainActor func testTemplatesAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        let store = await editor(api)
+        let bills = try XCTUnwrap(api.offlineBills)
+        CoreMockURLProtocol.setHandler { _ in
+            XCTFail("浏览模板不应发请求")
+            throw URLError(.badURL)
+        }
+        try store.saveTemplate(named: "工作日早餐", api: api)
+        store.selectMode(.income)
+        store.draft.amount = ""
+        store.draft.tags = "闲置"
+        store.draft.note = "转卖闲置物品"
+        try store.saveTemplate(named: "闲置物品转让", api: api)
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            try await captureJizhangPreview(hidden ? "bill-templates-hidden-large-dark" : "bill-templates",
+                                            wrapsInNavigationStack: false, appearance: hidden ? .dark : .light) {
+                LedgerBillTemplatesView(api: api, bills: bills, store: store)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(bills.templates.count, 2)
+        XCTAssertTrue(bills.items.isEmpty)
         XCTAssertEqual(api.ledgerRevision, 0)
     }
 }

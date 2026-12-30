@@ -13,6 +13,7 @@
 import type { Db } from '../db/index.js';
 import { randomUUID } from 'node:crypto';
 import {
+  ConflictError,
   NotFoundError,
   ValidationError,
   assertAccountUsable,
@@ -20,10 +21,16 @@ import {
 } from './transaction-service.js';
 import { requireLedgerDate, requirePositiveSafeIntegerCents } from './ledger-input-validation.js';
 import { requireFinancialOperationId, runFinancialOperation } from './financial-operation-store.js';
+import { FinancialRevisionConflictError } from './financial-errors.js';
 import { resolveFinancialActorId } from './financial-purpose-store.js';
 
 export const DEFAULT_TRANSFER_PAGE_SIZE = 50;
 export const MAX_TRANSFER_PAGE_SIZE = 500;
+
+const offlineFields = new Set([
+  'fromAccountId', 'toAccountId', 'amountCents', 'date', 'note', 'operationId', 'expectedUserId',
+  'expectedFromAccountUpdatedAt', 'expectedToAccountUpdatedAt',
+]);
 
 interface TransferRow {
   readonly id: string;
@@ -177,6 +184,35 @@ export class TransferService {
       }, () => ({ statusCode: 201, response: this.createOnce(input) })).response;
     }
     return this.createOnce(input);
+  }
+
+  createOffline(input: Record<string, unknown>): TransferDto {
+    const operationId = requireFinancialOperationId(input.operationId);
+    const actorId = this.resolveActorId();
+    if (input.expectedUserId !== actorId) throw new ConflictError('Offline account mismatch.');
+    return runFinancialOperation(this.db, {
+      operationId, actorId, method: 'POST', resource: '/api/v1/offline/transfers',
+      canonicalPayload: input, now: this.now(),
+    }, () => {
+      // Only a new operation depends on current account data. Replaying a
+      // receipt must still work after renaming, disabling or deleting either side.
+      const from = requireNonEmptyString(input.fromAccountId, 'fromAccountId');
+      const to = requireNonEmptyString(input.toAccountId, 'toAccountId');
+      if (Object.keys(input).some(key => !offlineFields.has(key)) ||
+          from !== input.fromAccountId || to !== input.toAccountId ||
+          typeof input.note !== 'string' || !Number.isSafeInteger(input.date) ||
+          !Number.isSafeInteger(input.expectedFromAccountUpdatedAt) ||
+          !Number.isSafeInteger(input.expectedToAccountUpdatedAt)) {
+        throw new ValidationError('Expected a transfer and both account versions.');
+      }
+      if (from === to) throw new ValidationError('A transfer needs two different accounts.');
+      const version = this.db.prepare('SELECT updated_at FROM accounts WHERE id=? AND deleted=0 AND disabled=0').pluck();
+      if (version.get(from) !== input.expectedFromAccountUpdatedAt ||
+          version.get(to) !== input.expectedToAccountUpdatedAt) {
+        throw new FinancialRevisionConflictError('Refresh both accounts before confirming the transfer.');
+      }
+      return { statusCode: 201, response: this.createOnce(input) };
+    }).response;
   }
 
   private createOnce(input: {

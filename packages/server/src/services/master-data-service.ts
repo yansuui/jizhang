@@ -285,7 +285,7 @@ export class MasterDataService {
 
     if (updates.length === 0) return this.getCategoryOrThrow(id);
 
-    updates.push('updated_at = ?');
+    updates.push('updated_at = MAX(updated_at + 1, ?)');
     params.push(this.now());
     params.push(id);
     this.db.prepare(`UPDATE categories SET ${updates.join(', ')} WHERE id = ?`).run(...params);
@@ -313,7 +313,7 @@ export class MasterDataService {
         .prepare('UPDATE categories SET parent_id = NULL, deleted = 1, updated_at = ? WHERE id = ?')
         .run(at, id);
       this.db
-        .prepare('UPDATE categories SET parent_id = NULL, updated_at = ? WHERE parent_id = ?')
+        .prepare('UPDATE categories SET parent_id = NULL, updated_at = MAX(updated_at + 1, ?) WHERE parent_id = ?')
         .run(at, id);
       // A rule is a definition of future bills, so deleting the category should stop it
       // too; already-confirmed and ignored occurrences are history and stay visible.
@@ -614,8 +614,7 @@ export class MasterDataService {
     if (neighbour === undefined) return;
 
     const nowMs = this.now();
-    const timestamp = table === 'accounts' ? 'MAX(updated_at + 1, ?)' : '?';
-    const update = this.db.prepare(`UPDATE ${table} SET sort_order = ?, updated_at = ${timestamp} WHERE id = ?`);
+    const update = this.db.prepare(`UPDATE ${table} SET sort_order = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ?`);
     const run = this.db.transaction((): void => {
       update.run(neighbour.sort_order, nowMs, current.id);
       update.run(current.sort_order, nowMs, neighbour.id);

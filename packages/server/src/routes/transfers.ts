@@ -5,6 +5,7 @@ import type { TenantContextManager } from '../tenancy/context.js';
  *   GET    /api/v1/transfers              list (`?accountId=&limit=&offset=`)
  *   GET    /api/v1/transfers/capabilities transfer receipt support for this account
  *   POST   /api/v1/transfers              create
+ *   POST   /api/v1/offline/transfers      confirmed create with account versions
  *   GET    /api/v1/transfers/:id          read
  *   PATCH  /api/v1/transfers/:id          edit
  *   DELETE /api/v1/transfers/:id          soft delete
@@ -93,6 +94,12 @@ export async function registerTransferRoutes(
     const transfers = service(request);
     const query = parseListQuery((request.query ?? {}) as Record<string, unknown>);
     return reply.send(transfers.list(query));
+  });
+
+  // Never let a downgraded server silently ignore the two version checks.
+  app.post('/api/v1/offline/transfers', async (request, reply) => {
+    const created = service(request).createOffline((request.body ?? {}) as Record<string, unknown>);
+    return reply.status(201).send(created);
   });
 
   app.post('/api/v1/transfers', async (request: FastifyRequest, reply: FastifyReply) => {

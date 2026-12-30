@@ -310,6 +310,113 @@ describe('转账校验', () => {
   });
 });
 
+describe('离线转账', () => {
+  const url = '/api/v1/offline/transfers';
+  const optionsURL = '/api/v1/offline/bill-options';
+  const post = (body: Record<string, unknown>) => send('POST', url, body);
+  const options = () => getJson<{
+    userId: string;
+    transferOperationVersion?: number;
+    accounts: { id: string; updatedAt: number }[];
+  }>(optionsURL);
+
+  async function prepare() {
+    const fromAccountId = await createAccount('转出账户', 10_000);
+    const toAccountId = await createAccount('转入账户', 0);
+    const choices = await options();
+    const version = (id: string) => choices.accounts.find(row => row.id === id)?.updatedAt;
+    return { operationId: randomUUID(), expectedUserId: choices.userId, fromAccountId, toAccountId,
+      expectedFromAccountUpdatedAt: version(fromAccountId), expectedToAccountUpdatedAt: version(toAccountId),
+      amountCents: 1_000, date: NOW - 123, note: '备用金' };
+  }
+
+  function counts() {
+    return ['transfers', 'financial_operations'].map(table =>
+      db.prepare('SELECT COUNT(*) FROM ' + table).pluck().get());
+  }
+
+  it('requires login and CSRF and advertises offline transfer support without balances', async () => {
+    const payload = await prepare();
+    expect((await app.inject({ method: 'POST', url, headers: CSRF, payload })).statusCode).toBe(401);
+    const headers = Object.fromEntries(Object.entries(authed()).filter(([name]) => name !== 'x-requested-with'));
+    expect((await app.inject({ method: 'POST', url, headers, payload })).statusCode).toBe(403);
+    const choices = await options();
+    expect(choices.transferOperationVersion).toBe(1);
+    for (const account of choices.accounts) {
+      expect(account).not.toHaveProperty('initialBalanceCents');
+      expect(account).not.toHaveProperty('balanceCents');
+    }
+    expect(counts()).toEqual([0, 0]);
+  });
+
+  it('recovers the original receipt before rechecking accounts and moves balances exactly once', async () => {
+    const input = await prepare();
+    const before = await accountingSnapshot();
+    const [created, replay] = await Promise.all([post(input), post(input)]);
+    expect(created.statusCode).toBe(201);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(created.json());
+    expect(await getJson('/api/v1/financial-planning/operations/' + input.operationId)).toMatchObject({
+      operationId: input.operationId, resource: url, method: 'POST', statusCode: 201, response: created.json(),
+    });
+    expect((await balanceOf(input.fromAccountId)).balanceCents).toBe(9_000);
+    expect((await balanceOf(input.toAccountId)).balanceCents).toBe(1_000);
+    expect((await balances()).totalBalanceCents).toBe(10_000);
+    expect(await accountingSnapshot()).toEqual(before);
+    for (const change of [{ amountCents: 1 }, { expectedFromAccountUpdatedAt: -1 }, { expectedToAccountUpdatedAt: -1 }]) {
+      const mismatch = await post({ ...input, ...change });
+      expect(mismatch.statusCode).toBe(409);
+      expect(mismatch.json().error.code).toBe('FINANCIAL_OPERATION_MISMATCH');
+    }
+    expect((await createTransfer(input)).statusCode).toBe(409);
+    db.prepare('UPDATE accounts SET disabled=1 WHERE id=?').run(input.toAccountId);
+    expect((await post(input)).json()).toEqual(created.json());
+    expect(counts()).toEqual([1, 1]);
+  });
+
+  it.each(['fromAccountId', 'toAccountId'] as const)('protects the selected %s from stale versions and removal', async key => {
+    const input = await prepare();
+    const id = input[key];
+    const rename = await send('PATCH', '/api/v1/accounts/' + id, { name: '更新后的名称' });
+    expect(rename.statusCode).toBe(200);
+    const conflict = await post(input);
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error.code).toBe('FINANCIAL_REVISION_CONFLICT');
+    const field = key === 'fromAccountId' ? 'expectedFromAccountUpdatedAt' : 'expectedToAccountUpdatedAt';
+    const refreshed = { ...input, [field]: rename.json().updatedAt };
+    db.prepare('UPDATE accounts SET disabled=1 WHERE id=?').run(id);
+    expect((await post(refreshed)).statusCode).toBe(409);
+    db.prepare('UPDATE accounts SET disabled=0, deleted=1 WHERE id=?').run(id);
+    expect((await post(refreshed)).statusCode).toBe(409);
+    expect(counts()).toEqual([0, 0]);
+  });
+
+  it('rejects incomplete, ambiguous and unsafe requests without consuming the operation ID', async () => {
+    const input = await prepare();
+    for (const change of [{ note: null }, { extra: 1 }, { operationId: undefined }, { expectedToAccountUpdatedAt: null },
+      { expectedFromAccountUpdatedAt: undefined }, { fromAccountId: input.toAccountId }, { toAccountId: '' },
+      { amountCents: 0 }, { amountCents: 0.5 }, { amountCents: Number.MAX_SAFE_INTEGER + 1 }, { date: NOW - 0.5 }]) {
+      expect((await post({ ...input, ...change })).statusCode).toBe(400);
+    }
+    expect((await post({ ...input, expectedUserId: 'example-placeholder' })).statusCode).toBe(409);
+    expect(counts()).toEqual([0, 0]);
+    expect((await post(input)).statusCode).toBe(201);
+    expect((await post({ ...input, operationId: randomUUID() })).statusCode).toBe(201);
+    expect(counts()).toEqual([2, 2]);
+  });
+
+  it('rolls back both legs if receipt persistence fails', async () => {
+    const input = await prepare();
+    db.exec("CREATE TEMP TRIGGER refuse_receipt BEFORE INSERT ON financial_operations BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+    expect((await post(input)).statusCode).toBe(500);
+    expect(counts()).toEqual([0, 0]);
+    expect((await balanceOf(input.fromAccountId)).balanceCents).toBe(10_000);
+    expect((await balanceOf(input.toAccountId)).balanceCents).toBe(0);
+    db.exec('DROP TRIGGER refuse_receipt');
+    expect((await post(input)).statusCode).toBe(201);
+  });
+});
+
 describe('转账操作回执', () => {
   let bank: string;
 

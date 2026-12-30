@@ -87,10 +87,16 @@ struct LedgerAccountDraft {
         if account?.name != name { fields["name"] = .string(name) }
         if account?.type != type { fields["type"] = .integer(Int64(type)) }
         if account?.initialBalanceCents != cents { fields["initialBalanceCents"] = .integer(cents) }
-        if account?.icon != trimmedIcon { fields["icon"] = .string(trimmedIcon) }
-        if account?.color != color { if let color { fields["color"] = .integer(color) } else { fields["color"] = .integer(0) } }
-        if account?.isDefaultPayment != isDefaultPayment { fields["isDefaultPayment"] = .bool(isDefaultPayment) }
-        if account?.includeInAssets != includeInAssets { fields["includeInAssets"] = .bool(includeInAssets) }
+        // Compare against the defaults shown in this form, including on older
+        // servers that omitted the optional preferences. Avoid no-op version bumps.
+        if (account?.icon ?? "") != trimmedIcon { fields["icon"] = .string(trimmedIcon) }
+        if let color {
+            if account?.color != color { fields["color"] = .integer(color) }
+        } else if (account?.color ?? 0) != 0 {
+            fields["color"] = .integer(0)
+        }
+        if (account?.isDefaultPayment ?? false) != isDefaultPayment { fields["isDefaultPayment"] = .bool(isDefaultPayment) }
+        if (account?.includeInAssets ?? true) != includeInAssets { fields["includeInAssets"] = .bool(includeInAssets) }
         if let version = account?.updatedAt { fields["expectedUpdatedAt"] = .integer(version) }
         return .object(fields)
     }

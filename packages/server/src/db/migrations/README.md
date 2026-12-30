@@ -1,44 +1,33 @@
-# Migrations
+# Jizhang 个人记账软件 · 账本迁移约定
 
-Migrations run automatically on server start, before the app accepts traffic.
+迁移用于保留个人收入记录、日常收支记录、账户与历史分配数据。账本在初始化或打开时运行尚未应用的迁移，完成后才提供对应账本操作；多账号部署中的独立账本可能在账号首次访问时升级。身份库另有自己的版本管理。
 
-## Rules
+当前账本迁移列表以 [`../migrate.ts`](../migrate.ts) 的 `MIGRATIONS` 为准，已登记到 **031**。项目现状见 [PROJECT.md](../../../../../PROJECT.md)，升级与完整恢复见 [DEPLOY.md](../../../../../DEPLOY.md)。
 
-1. **Additive only.** Never edit or delete a migration that has shipped. Add a new
-   numbered file instead. Rolling the code back must leave the database readable,
-   which means new columns need `DEFAULT` values (every row already in the table
-   gets one) and dropped columns are not actually dropped.
-2. **One file per migration**, named `NNN-short-description.ts`, exporting a single
-   string constant. Order comes from the `MIGRATIONS` array in `migrate.ts`, not
-   from the filename, so a new entry must also be appended there.
-3. **TypeScript, not `.sql`.** `tsc` does not copy non-TS assets into `dist`, so a
-   `.sql` file would exist in development and be silently missing from the built
-   image. Keeping migrations as string constants makes that class of bug impossible.
-4. **`CREATE TABLE` / `CREATE INDEX` only, unless you have a reason.** SQLite cannot
-   add a constraint to an existing table; anything beyond `ADD COLUMN` needs the
-   documented 12-step table rebuild.
-5. **Retiring a feature is a migration, not a delete.** Migration 022 retires allocation
-   templates by folding their names into `tags` and leaving every `budget_templates` /
-   `budget_allocations` row intact: shipped clients still call the deprecated route, and
-   historical salary allocations must stay readable. When a surface is removed, add an
-   additive migration that preserves the data and records an audit mapping, and mark the
-   route deprecated instead of returning 4xx to clients that are already installed.
-   See `docs/migrations/022-template-to-tag.md`.
-6. **Never put seed data here.** Preset categories, the default account and the
-   default template live in `packages/shared/src/seed-data.ts` and are applied by
-   `seed.ts`, which is idempotent and safe to run on every boot.
+## 编写规则
 
-Migration 031 keeps account reconciliation corrections in their own table. The
-correction row stores the pre-adjustment book balance, counted balance, signed
-difference, reason and reversal timestamp. It is consumed by the derived balance
-reader and never becomes a transaction, salary or transfer.
+1. **保留已发布迁移。** 不编辑、删除、重排或重编号已发布条目，新增编号并追加到 `MIGRATIONS`。优先采用追加表、索引和带默认值的列，保留旧记录。代码回退仍需单独验证版本兼容性。
+2. **每项一个 TypeScript 文件。** 文件名为 `NNN-short-description.ts`，导出 SQL 字符串常量；需要数据回填时，在迁移定义中提供受事务保护的 `run`。执行顺序取自数组，不由文件名推断。
+3. **运行时 SQL 随 TypeScript 编译。** `tsc` 不复制独立 SQL 资源，自动迁移不能依赖仅在源码目录存在的文件。`docs/migrations/` 中的维修脚本是另行维护的操作资料。
+4. **结构变更保持可追溯。** SQLite 不能直接给现有表增加所有类型的约束；需要重建表时，明确复制、索引、外键与兼容检查，不能以清空个人账本代替迁移。
+5. **退役功能保留历史。** 迁移 022 将旧模板名称折叠为标签，并保留模板、分配快照和已有标签。旧模板接口仍可读取，写操作明确返回 410。是否保留读写能力以实际路由契约为准，不能仅隐藏客户端入口而删除历史数据。
+6. **初始预设与迁移分开。** 分类、默认账户等预设由 `packages/shared/src/seed-data.ts` 与服务端 `seed.ts` 幂等初始化。已有用户数据只能按明确的迁移规则修改。
 
-## Execution semantics
+迁移 022 的维修范围、名称处理与回滚限制见 [模板转标签说明](../../../../../docs/migrations/022-template-to-tag.md)。
 
-- Each migration runs inside its own transaction; a failure rolls back and the
-  version is **not** recorded, so the next start retries it.
-- Before any migration is applied, the database file is copied to
-  `DATA_DIR/backups/jizhang-<timestamp>.db`. A migration that corrupts data is then
-  recoverable without a separate backup job.
-- Applied versions are recorded in `schema_migrations`. Re-running the server is a
-  no-op (parent task `implement.md` risk check R2).
+## 近期迁移
+
+| 编号 | 用途与数据边界 |
+|---|---|
+| 029 | 账户停用状态，保留历史引用与余额 |
+| 030 | 保存共享退款原组大小，避免丢失关联后错误判断单笔份额 |
+| 031 | 默认支付账户、图标、颜色、资产总览范围，以及独立的可撤销对账调整表 |
+
+031 的调整记录包含调整前账面余额、实有余额、差额、原因和撤销时间，由派生余额读取；不会生成收入、支出、工资来源记录或转账。预算、净资产趋势和离线普通收支目前复用现有结构，不能仅因新增功能名就添加重复迁移。
+
+## 执行与验证
+
+- 每项 SQL 与回填在同一事务中执行，失败回滚且不记录版本，下次打开时可重试。
+- 对已有迁移版本的账本应用新迁移前，使用 `VACUUM INTO` 生成包含 WAL 已提交内容的一致性快照，保存在对应账本数据目录的 `backups/jizhang-<timestamp>.db`。全新账本不生成无意义的迁移前备份。
+- 成功版本记录在 `schema_migrations`，已应用版本不会重复运行；测试应覆盖旧库升级和再次打开。
+- 单账本迁移备份不包含中央身份库，不能代替多账号服务的完整恢复包。发布前按部署文档验证 `backup-all`、`verify-all`、`restore-all` 和账号绑定。

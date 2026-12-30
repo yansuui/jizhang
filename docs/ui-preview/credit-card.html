@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>信用卡账单 · 交互示意</title>
+<style>
+*{box-sizing:border-box}body{--bg:#eff1ed;--panel:white;--ink:#182219;--sub:#516055;--line:#dfe6dc;--accent:#d6fb79;--warn:#943808;--tint:#ffebd8;--paid:#256147;margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif}
+body.dark{color-scheme:dark;--bg:#111412;--panel:#222923;--ink:#f5f9f0;--line:#374238;--sub:#c4cfc3;--tint:#56301e;--warn:#ffcc9f;--paid:#aff4bd}
+body.large{font-size:21px}main{max-width:420px;margin:0 auto;padding:18px 14px 40px;overflow-wrap:anywhere}
+nav,header,.row,.pair,footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px}nav{justify-content:center}
+button,select{appearance:none;background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:14px;min-height:44px;padding:9px 12px;font:inherit;font-weight:600;cursor:pointer}button:focus-visible,select:focus-visible{outline:3px solid var(--paid)}
+nav button,footer button{font-size:.82em;border-radius:24px}button[aria-pressed=true]{color:var(--bg);background:var(--ink)}
+header,.row{justify-content:space-between}header{margin:22px 4px 12px}
+h1,h2,p{margin:0}h1{font-size:1.4em;letter-spacing:-.03em}h2{font-size:1.02em}
+section{background:var(--panel);border-radius:23px;margin-bottom:12px;padding:18px;box-shadow:0 5px 20px #0e2a1006}
+p,small,.sub{font-size:.84em;color:var(--sub)}.sub{font-weight:600}strong,output,b{font-variant-numeric:tabular-nums}
+#status{font-size:.8em;border-radius:18px;background:var(--tint);padding:5px 10px;color:var(--warn);font-weight:650}
+#status.settled{color:var(--paid);background:var(--bg)}#due{display:block;font-size:2.45em;letter-spacing:-.04em;font-weight:700}
+.pair{padding:14px 0;gap:15px;border-top:1px solid var(--line);margin-top:12px}.pair div{flex:1 1 115px}
+.pair b{display:block;font-size:1.08em}.action{width:100%;background:var(--accent);border:none;color:#182219}button:disabled{background:var(--bg);color:var(--sub);cursor:default}
+#statement .row{padding-top:10px}#statement .row:last-child{border-top:1px solid var(--line);margin-top:12px}
+#statement b{color:var(--paid)}#settings{margin:12px 0 0}label{display:block;margin-top:12px}select{font-size:.9em}footer{margin-top:15px;justify-content:center}
+</style>
+<main>
+  <nav aria-label="预览选项">
+    <button id="privacy" aria-pressed="false">隐藏金额</button>
+    <button id="theme" aria-pressed="false">深色</button>
+    <button id="size" aria-pressed="false">大字号</button>
+  </nav>
+  <header><h1>信用卡账单</h1><span class="sub" id="today"></span></header>
+  <section aria-live="polite">
+    <div class="row"><h2>日常信用卡</h2><span id="status"></span></div>
+    <p style="margin-top:16px">已出账待还</p>
+    <output id="due"></output>
+    <p id="hint"></p>
+    <div class="pair">
+      <div><small>未出账</small><b id="unbilled"></b></div>
+      <div><small>账面余额</small><b id="balance"></b></div>
+    </div>
+    <button id="pay" class="action">模拟记录剩余还款</button>
+  </section>
+  <section id="statement">
+    <h2>9 月 25 日出账</h2>
+    <p>还款日 2026-10-10</p>
+    <div class="row">出账金额<strong id="billed"></strong></div>
+    <div class="row">转账已还<b id="paid"></b></div>
+    <div class="row">退款抵扣<b id="refund"></b></div>
+    <div class="row">本期待还<strong id="remaining"></strong></div>
+  </section>
+  <section>
+    <h2>账期和提醒</h2>
+    <p>每月 25 日出账，次月 10 日还款</p>
+    <label class="row">还款提醒
+      <select id="lead"><option value="3">提前 3 天</option><option value="0">当天</option><option value="-1">关闭</option></select>
+    </label>
+    <p id="settings"></p>
+  </section>
+  <p>固定示例数据 · 北京时间。转账还款不重复计支出。预览不会写入账本或向银行发起扣款。</p>
+  <footer><button id="advance">模拟逾期</button><button id="reset">重置示例</button></footer>
+</main>
+<script>
+const el = id => document.getElementById(id)
+let hidden = false, paid = false, late = false
+function render() {
+  const amounts = {due:paid?0:30, unbilled:20, balance:paid?-20:-50, billed:100, paid:paid?70:40, refund:30, remaining:paid?0:30}
+  for (const [id,value] of Object.entries(amounts)) el(id).textContent = hidden?'••••':(value<0?'−':'')+'¥'+Math.abs(value).toFixed(2)
+  el('today').textContent = late?'2026-10-11':'2026-10-08'
+  el('status').textContent = paid?'已结清':late?'已逾期 1 天':'距还款日 2 天'
+  el('status').classList.toggle('settled',paid)
+  el('hint').textContent = paid?'本期已结清，未出账金额将在下期核对。':'最早还款日 10 月 10 日'
+  el('pay').disabled = paid
+  el('pay').textContent = paid?'已模拟还款':'模拟记录剩余还款'
+  el('advance').textContent = late?'回到账期内':'模拟逾期'
+  const lead = Number(el('lead').value)
+  el('settings').textContent = lead<0?'已关闭账户页提醒':paid?'已结清，本期提醒已移除':late||lead>=2?'账户页提醒 · '+el('status').textContent:'到期前暂不提醒'
+}
+for (const [id,css] of [['theme','dark'],['size','large']]) el(id).onclick = () => el(id).setAttribute('aria-pressed',document.body.classList.toggle(css))
+el('privacy').onclick = () => { hidden=!hidden; el('privacy').setAttribute('aria-pressed',hidden); el('privacy').textContent=hidden?'显示金额':'隐藏金额';render() }
+el('pay').onclick = () => { paid=true;render() }
+el('advance').onclick = () => { late=!late;render() }
+el('reset').onclick = () => { paid=false;late=false;el('lead').value='3';render() }
+el('lead').onchange=render
+render()
+</script>
+</html>

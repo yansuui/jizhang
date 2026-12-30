@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>离线记账 · 界面预览</title>
+<style>
+:root { color-scheme:light; --bg:#eff2ed; --card:#fff; --ink:#182416; --accent:#286600; --muted:#556150; --rule:#e4e8de; --danger:#a52d25; font:16px/1.45 system-ui,sans-serif }
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);overflow-wrap:anywhere}
+body.dark {color-scheme:dark;--bg:#151814;--ink:#fafbf8;--card:#232822;--muted:#c2c8bd;--accent:#b0ec65;--rule:#424940;--danger:#ff9c95}
+body.large {font-size:1.35rem}
+main {max-width:415px;margin:auto;padding:16px 18px 44px}
+nav {display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin:12px auto}
+button {border:0;color:var(--accent);background:none;font:inherit;font-weight:600;padding:6px 0;cursor:pointer;min-height:44px;text-align:left}
+nav button {font-size:.88em;padding:6px 12px;background:var(--card);border-radius:32px}
+button:disabled {color:var(--muted);cursor:default}
+header,h1 {text-align:center}
+header,p,small,h2 {font-size:.86em;color:var(--muted)}
+h1 {font-size:1.1em;margin:10px 0 20px}
+h2 {margin:25px 10px 8px;font-weight:500}
+section {border-radius:18px;background:var(--card);overflow:hidden}
+article {padding:16px}
+article+article {border-top:1px solid var(--rule)}
+strong,small,b {display:block}
+strong {margin:3px 0}
+b {font-variant-numeric:tabular-nums;font-weight:500}
+p {margin:8px 10px}
+.sync {width:100%;text-align:center;padding:10px}
+#status {padding:10px 12px 0}
+#status:empty {display:none}
+.actions {display:flex;gap:0 18px;flex-wrap:wrap}
+#editState {color:var(--accent);font-weight:600}
+#editHint {margin:10px 0 6px}
+#simulate {background:var(--bg);border:2px solid var(--card);border-radius:0 0 18px 18px}
+#cancel {color:var(--danger)}
+</style>
+<nav aria-label="预览控制">
+  <button id="network">模拟联网</button><button id="privacy">隐藏金额</button>
+  <button id="theme">深色</button><button id="size">大字号</button><button id="reset">重置</button>
+</nav>
+<main>
+  <header>交互示意 · 固定示例数据</header>
+  <h1>离线记账</h1>
+  <section><p id="status" role="status"></p><button class="sync" id="sync">同步并核对结果</button></section>
+  <p>草稿仅在本机保存。已确认的普通收支会在应用联网后同步，结果未明时只查回执。余额和统计以服务端为准。</p>
+  <h2>最近查看 · 可离线修改</h2>
+  <section>
+    <article>
+      <small id="editState" role="status"></small>
+      <strong>支出 · 餐饮 · 日常消费账户</strong>
+      <b id="editAmount"></b>
+      <small>12月15日 08:20</small>
+      <p id="editHint"></p>
+      <div class="actions">
+        <button id="editAction"></button>
+        <button id="draft">存草稿</button>
+        <button id="cancel">取消同步并移除</button>
+      </div>
+    </article>
+    <article id="simulate">
+      <small>演示其他设备先修改或丢失成功响应</small>
+      <div class="actions">
+        <button id="change">模拟原单变化</button>
+        <button id="lose">模拟响应丢失</button>
+      </div>
+    </article>
+  </section>
+  <h2>待处理</h2>
+  <section id="pending"></section>
+  <h2>最近已同步 · 最多 20 笔</h2>
+  <section id="posted"></section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const examples = [
+  ['草稿','支出 · 餐饮 · 日常消费账户','35.00','午餐','12:10'],
+  ['待同步','支出 · 餐饮 · 日常消费账户','13.34','早餐','08:30'],
+  ['结果未明','收入 · 其他收入 · 现金','20.00','示例收入','08:00'],
+  ['同步失败','支出 · 出行 · 旧账户','2.00','公交','07:50'],
+  ['已入账','支出 · 餐饮 · 现金','5.50','饮料','07:40']
+];
+let online=false, hidden=false, rows=[];
+const edits = {
+  recent: ['本机副本','修改原账单','联网查看过的普通收支可以在这里继续修改。'],
+  editing: ['修改原账单','确认同步','确认后将更新原金额。存草稿不会改账。'],
+  draft: ['修改原账单 · 草稿','继续编辑','草稿仅保存在本机，联网后也不会自动提交。'],
+  queued: ['修改原账单 · 待同步','模拟联网同步','尚未发送，可以取消同步。'],
+  failed: ['修改原账单 · 同步失败','对照最新原单','其他设备先修改了原单。本机修改已保留，未覆盖服务端记录。'],
+  review: ['对照服务器最新原单','确认修改','请核对服务器金额和本次修改。确认后更新原单。'],
+  uncertain: ['修改原账单 · 结果未明','核对回执','已保留原提交，本次只查询回执。'],
+  posted: ['已修改原账单','重新演示','原单已更新，仍为一笔支出。']
+};
+let edit='recent',remote='13.50';
+function renderEdit(){
+  const [state,action,hint]=edits[edit];
+  byId('editState').textContent=state;
+  byId('editAction').textContent=edit==='editing'&&online?'确认修改':action;
+  byId('editHint').textContent=hint;
+  const text = edit==='posted' ? '¥16.03 · 早餐和饮料' :
+    edit==='recent' ? '¥13.50 · 早餐' :
+    (['failed','review'].includes(edit)?'服务器 ':'原金额 ')+'¥'+remote+' → ¥16.03 · 早餐和饮料';
+  byId('editAmount').textContent=hidden?'••••':text;
+  byId('cancel').hidden=edit!=='queued';
+  byId('draft').hidden=edit!=='editing';
+  byId('simulate').hidden=edit!=='queued';
+}
+byId('editAction').onclick=()=>{
+  if(edit==='queued'){online=true;sync();return;}
+  if(edit==='posted'){remote='13.50';online=false;}
+  edit=({recent:'editing',editing:online?'posted':'queued',draft:'editing',failed:'review',
+         review:'posted',uncertain:'posted',posted:'recent'})[edit];
+  render();
+};
+byId('draft').onclick=()=>{edit='draft';render();};
+byId('cancel').onclick=()=>{edit='recent';render();};
+byId('change').onclick=()=>{remote='15.00';edit='failed';online=true;render();};
+byId('lose').onclick=()=>{edit='uncertain';online=true;render();};
+function render(){
+  renderEdit();
+  byId('network').textContent=online?'模拟断网':'模拟联网';
+  byId('privacy').textContent=hidden?'显示金额':'隐藏金额';
+  byId('pending').replaceChildren();
+  byId('posted').replaceChildren();
+  for (const [state,label,amount,note,clock] of rows) {
+    const card=document.createElement('article');
+    for(const [tag,text] of [['small',state],['strong',label],['b',hidden?'••••':'¥'+amount+' · '+note],['small','12月15日 '+clock]]) {
+      const field=document.createElement(tag); field.textContent=text; card.append(field);
+    }
+    if(state==='同步失败'){
+      const message=document.createElement('small');
+      message.textContent='账户或分类已变化，请重新核对后确认。';card.append(message);
+    }
+    if(state==='结果未明'){
+      const action=document.createElement('button');
+      action.textContent='核对并用原编号重试';
+      action.onclick=sync;
+      card.append(action);
+    }
+    byId(state==='已入账'?'posted':'pending').append(card);
+  }
+}
+function sync(){
+  if(online){
+    if(['queued','uncertain'].includes(edit)) edit='posted';
+    for(const item of rows) if(['待同步','结果未明'].includes(item[0])) item[0]='已入账';
+    byId('status').textContent='示例已联网，待同步账单已提交，结果未明的账单已找到原回执。';
+  }else byId('status').textContent='当前离线，已确认的账单会在联网后同步。';
+  render();
+}
+byId('network').onclick=()=>{ online=!online;sync(); };
+byId('sync').onclick=sync;
+byId('privacy').onclick=()=>{hidden=!hidden;render();};
+byId('theme').onclick=()=>{byId('theme').textContent=document.body.classList.toggle('dark')?'浅色':'深色';};
+byId('size').onclick=()=>{byId('size').textContent=document.body.classList.toggle('large')?'标准字号':'大字号';};
+byId('reset').onclick=()=>{edit='recent';remote='13.50';online=false;hidden=false;rows=examples.map(item=>item.slice());sync();};
+byId('reset').click();
+</script>
+</html>

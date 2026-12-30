@@ -1,54 +1,65 @@
-# jizhang
+# Jizhang · 个人记账软件
 
-Invite-only accounting with private per-user ledgers, a native SwiftUI iOS client, a Fastify API and SQLite. The backend serves the API; retired Web, Android and HarmonyOS clients have been removed from this repository.
+Jizhang 是一款自托管的**个人记账软件**，用于记录个人收入与日常开销、核对账户余额、安排预算和储蓄。通过 iPhone 上的 SwiftUI 客户端连接自己的账本服务；服务支持邀请码注册，每个账号拥有独立账本、照片、AI 对话和 AI 配置。
 
-See [PROJECT.md](./PROJECT.md) for the current project overview and [DEPLOY.md](./DEPLOY.md) for delivery, existing-data migration and rollback.
+当前维护 **iOS 17+ 客户端、WidgetKit 桌面小组件和 Fastify API 服务**。服务端使用 SQLite，仅提供 API。Web、Android 和鸿蒙客户端已退役并从仓库移除。
 
-## Features and contracts
+## 文档入口
 
-The [iOS client](./clients/ios/README.md) is the native SwiftUI iPhone application (iOS 17+, with iOS 26 native Liquid Glass and 6 curated themes) plus WidgetKit home-screen widgets. Its GitHub macOS 26 workflow runs XCTest and builds an unsigned IPA for local Sideloadly signing.
+| 文档 | 内容 |
+|---|---|
+| [使用说明](./USAGE.md) | 日常收支记录、个人收入记录、退款、转账、预算和数据备份 |
+| [项目现状](./PROJECT.md) | 当前架构、功能边界、计算规则、待验收项和变更记录 |
+| [iOS 客户端](./clients/ios/README.md) | 原生功能、构建、IPA 下载、安装与小组件签名 |
+| [部署说明](./DEPLOY.md) | 新建服务、保留数据升级、完整备份恢复和回退 |
+| [账号与恢复](./docs/MULTIUSER.md) | 邀请注册、账号隔离、密码维护与多账本恢复 |
 
-- Transactions, refunds, accounts, tags, transfers and recycle bin.
-- Salary grants, continuous four-purpose fund balances and goal progress.
-- Recurring rules, explicit generation, confirmation and ignore.
-- Statistics, CSV, WeChat/Alipay file import, multi-image Vision OCR bill import, and consistent SQLite backups.
-- AI conversations and confirmation before writes; encrypted provider credentials.
-- Personal items, photographs, sticker showcase and optional private cutout inference.
-- Native navigation, system/light/dark appearance and 6 curated color themes.
-- Invitation registration, original-account administration, and private ledger/AI configuration per user. See [multi-user migration and recovery](./docs/MULTIUSER.md).
+## 主要功能
 
-Money is integer cents; timestamps are epoch milliseconds. Server/shared owns all fund and aggregation rules; the iOS client displays authoritative server responses. `TZ=Asia/Shanghai` governs the server calendar. Transfers move money between accounts without counting as transaction income or expense. Refunds are income transactions and do not reduce ordinary gross spending. See [USAGE.md](./USAGE.md) for user-facing accounting notes.
+- **日常收支记录**：速记键盘与卡片表单、[常用模板](./USAGE.md#常用模板)、分类与标签、搜索和日期筛选、关联退款、账户间转账、回收站，以及合并查看不同来源的记录。
+- **个人收入记录**：区分工资收入、其他收入与退款；支持收入按比例分配和历史误记更正，同一笔收入只计一次。
+- **账户与余额**：创建、编辑、排序、停用账户，设置默认支付账户、图标与颜色，核对实际余额并保留可撤销的差额记录。
+- **[信用卡账单](./USAGE.md#信用卡账单与还款)**　按卡设置账单日、还款日和账户页提醒，查看已出账、未出账、已还与待还。还款走转账，退款按实际收款账户抵扣。
+- **预算与计划**：自然月总预算和分类限额、四用途资金、目标进度、周期账单规则与逐笔确认。
+- **统计与回顾**：分类、流向、收支日历、月度及年度报表、净消费与收入构成、按现有账目回溯的净资产趋势。
+- **离线记账**　联网获取选项后，可新增普通收支和转账，也可[离线修改最近查看的普通账单](./USAGE.md#离线修改普通账单)。仅同步已确认的操作，遇到版本冲突会保留修改供核对。
+- **导入与备份**：账单及转账 CSV、微信和支付宝文件审核导入、多图本地 Vision OCR 识账、个人账本快照及部署者使用的完整恢复包。
+- **可选 AI 助手**：对话查询、图片识账、旧账整理建议与每日复盘；所有记账修改均先预览、后确认。服务商密钥在服务端加密保存。
+- **个人物品与外观**：物品照片、贴纸陈列柜、日均成本、可选私有抠图服务，六套主题、深浅色、金额隐私和桌面小组件。
 
-## Repository
+上述为当前仓库实现范围。信用卡账单、离线记账、预算、净资产趋势等近期改动仍有 Xcode 或真机验收项；已实现、已验证与已部署的状态分别记录在 [PROJECT.md](./PROJECT.md)，不能仅凭功能清单推断安装版本已包含这些改动。
 
-| Path                           | Responsibility                                              |
-| ------------------------------ | ----------------------------------------------------------- |
-| `clients/ios/`                 | SwiftUI iPhone app, WidgetKit extension, XCTest and IPA CI  |
-| `clients/README.md`            | Native client entry point                                   |
-| `packages/server/`             | Fastify API, SQLite, auth and maintenance CLI               |
-| `packages/shared/`             | Pure accounting/date/portability contracts                  |
-| `packages/cutout/`             | Optional private inference worker                           |
-| `Dockerfile`                   | Server/shared build, Node 22 non-root runtime               |
-| `docker-compose.yml`           | Loopback API, persistent data, opt-in cutout profile        |
-| `docker-compose.migration.yml` | Exact existing external data volume                         |
-| `docker-compose.bind.yml`      | Existing bind-mount alternative                             |
-| `docker-compose.caddy.yml`     | Alternative bridge-network Caddy connection                 |
-| `deploy/`                      | Caddy examples and read-only backup comparison              |
+金额全程以整数分保存，时间戳使用毫秒。余额、收支合计和分配结果由服务端计算，日历以 `Asia/Shanghai` 为准。转账不计入收入或支出；退款按到账期计入收入，保留原始支出金额。工资是个人收入的一种来源，相关接口命名沿用现有实现。
 
-## API development
+## 仓库结构
 
-Node.js >= 22.12 and pnpm 10.12.2 are required. From the root:
+| 路径 | 职责 |
+|---|---|
+| `clients/ios/` | SwiftUI iPhone 应用、WidgetKit 扩展、XCTest 和 IPA 构建脚本 |
+| `packages/server/` | Fastify API、SQLite、认证和维护 CLI |
+| `packages/shared/` | 收支、日期、余额及账单解析的共享规则 |
+| `packages/cutout/` | 可选的个人物品照片抠图服务 |
+| `docs/ui-preview/` | 界面示意图和交互原型，使用示例数据 |
+| `deploy/` | Caddy 示例、部署与历史维护工具 |
+| `Dockerfile`、`docker-compose*.yml` | API 镜像、新建部署及现有卷或目录的升级配置 |
+
+## 本地开发
+
+需要 Node.js **22.12+** 和 pnpm **10.12.2**。在仓库根目录安装依赖，并为开发配置独立的数据目录：
 
 ```bash
 pnpm install --frozen-lockfile
 cp .env.example packages/server/.env
-# Edit packages/server/.env and use an isolated DATA_DIR for development.
+# 编辑 packages/server/.env，确认 DATA_DIR 指向独立的开发数据目录。
+pnpm build
+# 在交互式终端初始化账号；执行时不要启动服务或其他写入进程。
+pnpm --filter @jizhang/server cli set-password
 pnpm dev
 ```
 
-The root development command builds shared first and then watches both shared and server sources, so changes to shared accounting logic are rebuilt. Ensure the local `.env` points to a disposable development data directory when testing mutations.
+`pnpm dev` 会先构建 shared，再同时监听 shared 和 server。健康检查为 `http://localhost:8081/api/v1/health`。复制 `.env` 不会创建可登录账号；后续离线改密也必须使用与服务相同的环境和数据目录。
 
-Health is `http://127.0.0.1:8081/api/v1/health`. Copying `.env` does not create a database login: build the server, then run `node dist/cli.js set-password` from `packages/server` in an interactive terminal so the CLI and server use the same local `.env` and data directory. Existing upgrades preserve login. Gitignored `.env` is read locally outside production; Compose uses its own root configuration and injects container settings.
+常用验证命令：
 
 ```bash
 pnpm --filter @jizhang/shared build
@@ -57,24 +68,25 @@ pnpm --filter @jizhang/server lint
 pnpm --filter @jizhang/server typecheck
 pnpm --filter @jizhang/server test
 pnpm --filter @jizhang/server build
+python clients/ios/scripts/verify_palette.py
 ```
 
-iOS builds in GitHub Actions (`macos-26` + Xcode 26) or Xcode on a Mac. See [iOS build and installation](./clients/ios/README.md) for the exact workflow, artifact verification and local Sideloadly steps. Apple credentials stay on the signing computer. A successful IPA build is distinct from installation and device acceptance.
+iOS 原生构建需要 Mac 和 Xcode 26，也可使用 GitHub Actions 的 `macos-26` 工作流。默认只构建和打包；手动运行时勾选「运行测试和模拟器截图」才会运行 XCTest。完整命令与安装步骤见 [iOS 说明](./clients/ios/README.md)。
 
-## Docker
+## 自托管部署
 
-For a **new local/disposable instance**, initialize `.env` then:
+仅对**全新实例**，在根目录准备 `.env` 后执行：
 
 ```bash
+cp .env.example .env
+# 编辑 .env，设置账号及所需的可选配置。
 docker compose config --quiet
 docker compose build jizhang
 docker compose run --rm jizhang node packages/server/dist/cli.js set-password
 docker compose up -d --force-recreate jizhang
-curl -fsS http://127.0.0.1:8081/api/v1/health
+curl -fsS http://localhost:8081/api/v1/health
 ```
 
-For the **existing server**, follow [DEPLOY.md](./DEPLOY.md): inspect the original mount, preserve credentials/AI encryption key, verify restored backups, and include the migration/bind overlay on every command. API publishes only `127.0.0.1:8081`; existing Caddy retains 80/443. The supplied inventory shows the `caddy` container uses **host networking**, so it uses loopback and needs no Caddy shared-network overlay. Validate/reload with `docker exec caddy` after confirming its config path. The alternative bridge-network Caddy example uses a shared network and `jizhang-api:8081`. No new proxy/TLS container is created.
+现有实例升级请按 [DEPLOY.md](./DEPLOY.md) 保留原数据挂载、配置与 AI 加密密钥，并验证完整备份。API 只发布 `127.0.0.1:8081`，由已有反向代理提供 HTTPS。
 
-Cutout is opt-in: set its URL and use `--profile cutout` on an adequately sized server. It retains a private network, no published ports and resource limits. Ordinary item/photo operations work without inference.
-
-SQLite and historical backups live in `/data`; photos are SQLite BLOBs. Never copy a live database alone: CLI backup produces a WAL-consistent snapshot. Restore requires every writer stopped. Retain protected off-server backups and old image/configuration for schema-compatible rollback.
+物品抠图按需启用；未配置时仍可管理物品和照片。个人账本快照不包含账号身份库，完整恢复需要 `auth.db` 和所有账号账本组成的恢复包，具体流程见 [账号与恢复](./docs/MULTIUSER.md)。

@@ -260,6 +260,7 @@ import Combine
 
 @MainActor struct LedgerTransfersView: View {
     let api: APIClient
+    @ObservedObject private var privacy = HomePrivacyStore.shared
     @EnvironmentObject private var mutation: LedgerTransferMutation
     @State private var creating = false
     @State private var checking = false
@@ -275,7 +276,7 @@ import Combine
                 LedgerTransferDetailView(api: api, initial: transfer, metadata: metadata, mutation: mutation)
             } label: {
                 LedgerCatalogRow(title: metadata.accountName(transfer.fromAccountId) + " → " + metadata.accountName(transfer.toAccountId),
-                                 subtitle: LedgerFormat.date(transfer.date), symbol: "arrow.left.arrow.right", detail: LedgerFormat.money(transfer.amountCents))
+                                 subtitle: LedgerFormat.date(transfer.date), symbol: "arrow.left.arrow.right", detail: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(transfer.amountCents))
             }
         }
         .tint(palette.readableTint(palette.accent, minimumContrast: 4.5))
@@ -300,10 +301,15 @@ import Combine
                                 }
                                 Button("取消", role: .cancel) {}
                             } message: {
-                                Text("清除后无法再用原编号核对。此操作不会撤销或重新提交转账。")
+                                Text("这会清除本机转账草稿和待核对记录，无法再用原编号核对。此操作不会撤销或重新提交转账。")
                             }
                     }
                 }.frame(maxWidth: .infinity).padding().background(.regularMaterial)
+            } else if api.offlineBills?.transfers === mutation,
+                      mutation.pending == nil || mutation.pending?.offline != nil {
+                LedgerOfflineTransfersLink(api: api, mutation: mutation)
+                    .padding(.horizontal)
+                    .background(.regularMaterial)
             } else if mutation.pending != nil {
                 Button { checking = true } label: {
                     Label("有一笔转账待核对", systemImage: "clock.arrow.circlepath")
@@ -338,6 +344,7 @@ import Combine
 
 @MainActor struct LedgerTransferDetailView: View {
     let api: APIClient
+    @ObservedObject private var privacy = HomePrivacyStore.shared
     let initial: LedgerTransfer
     let metadata: LedgerMetadata
     @Environment(\.dismiss) private var dismiss
@@ -361,9 +368,9 @@ import Combine
                     Section {
                         LedgerFieldRow(title: "转出账户", value: metadata.accountName(transfer.fromAccountId))
                         LedgerFieldRow(title: "转入账户", value: metadata.accountName(transfer.toAccountId))
-                        LedgerFieldRow(title: "金额", value: LedgerFormat.money(transfer.amountCents))
+                        LedgerFieldRow(title: "金额", value: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(transfer.amountCents))
                         LedgerFieldRow(title: "日期", value: LedgerFormat.date(transfer.date, time: true))
-                        LedgerFieldRow(title: "备注", value: transfer.note.isEmpty ? "无" : transfer.note)
+                        LedgerFieldRow(title: "备注", value: privacy.isBalanceHidden ? "已隐藏" : (transfer.note.isEmpty ? "无" : transfer.note))
                     }
                     .jizhangThemedRow()
                     if let deleteError {
@@ -420,22 +427,42 @@ import Combine
 
 @MainActor struct LedgerTransferRecovery: View {
     let api: APIClient
+    @ObservedObject private var privacy = HomePrivacyStore.shared
     @ObservedObject var mutation: LedgerTransferMutation
     var allowManualCheck = false
     let onResolved: () -> Void
     @State private var confirmingManualCheck = false
+    @State private var cancelling: UUID?
+    @State private var problem: String?
 
     var body: some View {
         if let write = mutation.pending {
-            Section("待核对 · " + write.action.title) {
+            Section((write.queued ? "待同步 · " : "结果未明 · ") + write.action.title) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(write.accountNames).font(.headline)
-                    Text(LedgerFormat.money(write.fields.amountCents)).monospacedDigit()
+                    if privacy.isBalanceHidden {
+                        Text("••••").accessibilityLabel("金额已隐藏")
+                    } else {
+                        Text(LedgerFormat.wrappingMoney(write.fields.amountCents)).monospacedDigit()
+                        if !write.fields.note.isEmpty { Text(write.fields.note).font(.subheadline) }
+                    }
                     Text(LedgerFormat.date(write.fields.date, time: true)).font(.subheadline)
-                    if !write.fields.note.isEmpty { Text(write.fields.note).font(.subheadline) }
                 }.privacySensitive()
                 if mutation.busy {
                     ProgressView("正在确认结果…")
+                } else if write.queued {
+                    Text(problem ?? mutation.notice ?? "尚未发送。前台联网后会自动同步。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("立即同步") { check(retry: false) }
+                    Button("取消同步并移除", role: .destructive) { cancelling = write.id }
+                        .confirmationDialog("取消这笔尚未发送的转账？", isPresented: Binding(
+                            get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }
+                        ), titleVisibility: .visible, presenting: cancelling) { id in
+                            Button("确认取消同步", role: .destructive) {
+                                do { try mutation.removeLocal(id, api: api); onResolved() }
+                                catch { problem = error.localizedDescription }
+                            }
+                        }
                 } else {
                     Text(mutation.notice ?? "上次提交的结果尚未确认。请先核对回执。")
                         .font(.footnote).foregroundStyle(.secondary)

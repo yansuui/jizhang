@@ -46,6 +46,13 @@ final class APIClient: ObservableObject {
     let baseURL: URL
     var onUnauthorized: (() -> Void)?
     var assistantImageUploads: AssistantImageUploadCoordinator?
+    private(set) var offlineBills: LedgerOfflineBills?
+
+    func activateOfflineBills(userID: String?, directory: URL? = nil) {
+        guard offlineBills == nil, hasSession, let userID,
+              !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        offlineBills = LedgerOfflineBills(api: self, userID: userID, directory: directory)
+    }
 
     private let credentialStore: SessionCredentialStore
     private let session: URLSession
@@ -243,6 +250,8 @@ final class APIClient: ObservableObject {
     func invalidate() {
         guard !invalidated else { return }
         invalidated = true
+        offlineBills?.deactivate()
+        offlineBills = nil
         assistantImageUploads?.deactivate(apiIdentity: identity)
         assistantImageUploads = nil
         onUnauthorized = nil

@@ -19,6 +19,8 @@ import UIKit
     @State private var activeSheet: EditorSheet?
     @State private var showingExitConfirmation = false
     @State private var saveActionInFlight = false
+    @State private var continueAfterLocalSave = false
+    @State private var showingLocalResult = false
     @State private var didStartInitialLoad = false
     @State private var resolvedOriginals: [String: LedgerTransaction]
     @State private var pinnedOriginals: [LedgerTransaction] = []
@@ -30,17 +32,18 @@ import UIKit
     /// One sheet binding for the whole editor: stacking a second `.sheet` on the same presenter
     /// is what silently drops a presentation on iOS.
     private enum EditorSheet: String, Identifiable {
-        case tags, refundSources, dateTime, conflict
+        case tags, refundSources, dateTime, conflict, templates
         var id: String { rawValue }
     }
 
     init(api: APIClient, transaction: LedgerTransaction? = nil, refundOf: LedgerTransaction? = nil,
-         initialType: LedgerBillKind = .expense, correctingSalary: LedgerSalaryDetail? = nil, onSaved: @escaping () -> Void) {
+         initialType: LedgerBillKind = .expense, correctingSalary: LedgerSalaryDetail? = nil,
+         localID: UUID? = nil, onSaved: @escaping () -> Void) {
         self.api = api
         self.onSaved = onSaved
-        self.editing = transaction != nil || correctingSalary != nil
+        self.editing = transaction != nil || correctingSalary != nil || localID != nil
         _store = StateObject(wrappedValue: LedgerTransactionEditorStore(transaction: transaction, refundOf: refundOf,
-            initialType: initialType, correctingSalary: correctingSalary))
+            initialType: initialType, correctingSalary: correctingSalary, localID: localID))
         _resolvedOriginals = State(initialValue: refundOf.map { [$0.id: $0] } ?? [:])
     }
 
@@ -50,7 +53,7 @@ import UIKit
     }
 
     private var blocked: Bool {
-        saveActionInFlight || store.loading || store.saving || store.awaitingReconciliation || !store.ready
+        saveActionInFlight || store.localOutcome != nil || store.loading || store.saving || store.awaitingReconciliation || !store.ready
     }
 
     private var quickAmountOptions: [RefundQuickAmountOption] {
@@ -92,6 +95,7 @@ import UIKit
                     onRemoveSelectedRefundId: { store.removeRefundSource(id: $0) },
                     onTogglePin: togglePin,
                     onOpenRefundPicker: { activeSheet = .refundSources },
+                    onOpenTemplates: { activeSheet = .templates },
                     onOpenTags: { activeSheet = .tags },
                     onOpenDateTime: { if !store.isSalaryCorrection { activeSheet = .dateTime } },
                     onToggleStyle: { styleStore.style = .cardForm },
@@ -119,6 +123,7 @@ import UIKit
                     onRemoveSelectedRefundId: { store.removeRefundSource(id: $0) },
                     onTogglePin: togglePin,
                     onOpenRefundPicker: { activeSheet = .refundSources },
+                    onOpenTemplates: { activeSheet = .templates },
                     onOpenTags: { activeSheet = .tags },
                     onOpenDateTime: { if !store.isSalaryCorrection { activeSheet = .dateTime } },
                     onToggleStyle: { styleStore.style = .keypad },
@@ -159,6 +164,18 @@ import UIKit
                  ? "原草稿和提交编号不会丢失。重新打开记账入口后仍需先核对，避免重复记账。"
                  : "金额、备注及关联原支出等未保存内容将丢失。切换记账风格不会丢失这些内容。")
         }
+        .onChange(of: store.localOutcome) { _, status in
+            if status == .draft { continueAfterLocalSave = false }
+            showingLocalResult = status != nil
+        }
+        .alert(store.localOutcome?.title ?? "离线记账", isPresented: $showingLocalResult) {
+            Button(continueAfterLocalSave ? "继续记账" : "知道了") {
+                if continueAfterLocalSave { store.resetForNextEntry() }
+                else { dismiss() }
+            }
+        } message: {
+            Text(localResultMessage)
+        }
         .onDisappear { toastTask?.cancel(); savedToastMessage = nil }
         .task {
             guard !didStartInitialLoad else { return }
@@ -175,6 +192,11 @@ import UIKit
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
+            case .templates:
+                if let bills = api.offlineBills {
+                    LedgerBillTemplatesView(api: api, bills: bills, store: store)
+                        .id(api.identity)
+                }
             case .tags:
                 LedgerEditorTagPickerSheet(api: api, tagsText: $store.draft.tags)
             case .dateTime:
@@ -195,6 +217,17 @@ import UIKit
                     onResolvedTransactions: remember
                 )
             }
+        }
+    }
+
+    private var localResultMessage: String {
+        switch store.localOutcome {
+        case .draft: return "已存到「账单 → 离线记账」，确认前不会同步。"
+        case .queued: return "已在本机保存。联网并打开应用后自动同步，可在「账单 → 离线记账」查看进度。"
+        case .failed:
+            return store.isOfflineEdit ? "修改未生效。请到「账单 → 离线记账」核对最新原单、分类和账户后重新确认。"
+                : "本次未入账。请到「账单 → 离线记账」核对分类和账户，修改后再确认。"
+        default: return "已保留原提交。请到「账单 → 离线记账」核对结果，避免重复记账。"
         }
     }
 
@@ -268,6 +301,7 @@ import UIKit
     private func save(continueRecording: Bool) {
         guard !blocked else { return }
         saveActionInFlight = true
+        continueAfterLocalSave = continueRecording && !editing
         let linkedIdsSnapshot = store.draft.isRefund ? store.draft.refundLinkedTxIds : []
         Task {
             defer { saveActionInFlight = false }
@@ -309,23 +343,6 @@ import UIKit
         dismiss()
     }
 }
-
-/// Preserve manually entered tags while allowing a catalog label to be toggled.
-enum LedgerBillTagSelection {
-    static func names(in text: String) -> [String] {
-        text.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    static func toggling(_ name: String, in text: String) -> String {
-        var values = names(in: text)
-        if values.contains(name) { values.removeAll { $0 == name } }
-        else { values.append(name) }
-        return values.joined(separator: "，")
-    }
-}
-
 
 /// SwiftUI's interactiveDismissDisabled has no attempted-dismiss callback. Observe the native
 /// presentation so swipe-to-dismiss follows the same confirmation path as the close button.

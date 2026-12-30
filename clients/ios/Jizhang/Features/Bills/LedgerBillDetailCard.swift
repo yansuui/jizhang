@@ -355,7 +355,16 @@ import SwiftUI
 
     private func load() async {
         let id = currentID
-        await resource.load { try await api.request("/transactions/" + LedgerURL.segment(id)) }
+        let bills = readOnly ? nil : api.offlineBills
+        let path = "/transactions/" + LedgerURL.segment(id) + (bills == nil ? "" : "?offlineEdit=1")
+        await resource.load {
+            let detail: LedgerTransaction = try await api.request(path)
+            guard detail.id == id else { throw LedgerDataError.invalidResponse }
+            if !Task.isCancelled, currentID == id, let bills {
+                try bills.cacheViewedBill(detail, api: api)
+            }
+            return detail
+        }
     }
 
     private func openLinked(_ id: String) {
@@ -375,6 +384,7 @@ import SwiftUI
                 let _: EmptyResponse = try await api.request("/transactions/" + LedgerURL.segment(id), method: "DELETE")
                 deleting = false
                 pinStore.remove(id, scope: accountScope)
+                api.offlineBills?.forgetDetail(id, api: api)
                 // 先关闭卡片，再广播账本变化：避免卡片在“已删除”的 id 上再读一次而闪现 404。
                 if let onClose { onClose() } else { resource.clear() }
                 api.notifyLedgerChanged()

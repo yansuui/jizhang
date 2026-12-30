@@ -29,6 +29,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from '../db/index.js';
 import { readExpenseRefunds } from './transaction-refunds.js';
+import { salaryCategoryIds } from './salary-classification.js';
 import { normaliseTags, parseTagsJson, serialiseTags } from './tags.js';
 import { TagCatalogService } from './tag-catalog-service.js';
 import {
@@ -71,6 +72,16 @@ export type {
 } from './transaction-types.js';
 
 export const MAX_BATCH_CREATE_ITEMS = 100;
+
+const offlineFields = new Set([
+  'operationId', 'expectedUserId', 'expectedCategoryUpdatedAt', 'expectedAccountUpdatedAt',
+  'type', 'amountCents', 'categoryId', 'accountId', 'date', 'note', 'tags',
+  'isRefund', 'refundLinkedTxIds', 'fundPurpose',
+]);
+
+const offlineEditFields = new Set([
+  ...offlineFields, 'expectedUpdatedAt', 'expectedEditRevision', 'expectedTransactionToken', 'expectedFundPurposeRevision',
+]);
 
 export interface BatchCreateTransactionsInput {
   readonly operationId?: unknown;
@@ -192,7 +203,7 @@ const MIN_DATE_MS = Date.UTC(2000, 0, 1);
 const FUTURE_SLACK_MS = 86_400_000;
 
 function requireIntegerCents(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value)) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
     throw new ValidationError(
       `${field} must be an integer number of cents (got ${JSON.stringify(value)}). ` +
         'Convert yuan to cents with Math.round(value * 100) on the client.',
@@ -650,6 +661,103 @@ export class TransactionService {
     return write();
   }
 
+  /** Replays must succeed even after a referenced account or category changes. */
+  createOffline(input: Record<string, unknown>, actorId: string): TransactionDto {
+    const operationId = requireOperationId(input.operationId);
+    if (input.expectedUserId !== actorId) throw new ConflictError('Offline account mismatch.');
+    const now = this.now();
+    return runFinancialOperation(this.db, {
+      operationId, actorId, method: 'POST', resource: '/api/v1/offline/transactions',
+      canonicalPayload: input, now,
+    }, () => {
+      this.validateOfflineBill(input, false);
+      return { statusCode: 201, response: this.createInternal(input, undefined, now, operationId, actorId) };
+    }).response;
+  }
+
+  private validateOfflineBill(input: Record<string, unknown>, editing: boolean): void {
+    const fields = editing ? offlineEditFields : offlineFields;
+    if (Object.keys(input).some(key => !fields.has(key)) ||
+        input.isRefund !== false || !Array.isArray(input.refundLinkedTxIds) || input.refundLinkedTxIds.length ||
+        !hasFundPurpose(input) || typeof input.note !== 'string' || !Array.isArray(input.tags) ||
+        !Number.isSafeInteger(input.date) || !Number.isSafeInteger(input.expectedAccountUpdatedAt) ||
+        !Number.isSafeInteger(input.expectedCategoryUpdatedAt)) {
+      throw new ValidationError('Expected an ordinary bill and its reference versions.');
+    }
+    const suppliedTags = input.tags;
+    const tags = normaliseTags(suppliedTags);
+    if (tags.length !== suppliedTags.length || tags.some((tag, index) => tag !== suppliedTags[index])) {
+      throw new ValidationError('Invalid offline tags.');
+    }
+    const categoryId = requireNonEmptyString(input.categoryId, 'categoryId');
+    const accountId = requireNonEmptyString(input.accountId, 'accountId');
+    if (categoryId === 'builtin-income-refund' || salaryCategoryIds(this.db).has(categoryId)) {
+      throw new ValidationError('Offline entry supports ordinary bills only.');
+    }
+    const category = this.db.prepare('SELECT updated_at FROM categories WHERE id=? AND deleted=0')
+      .pluck().get(categoryId);
+    const account = this.db.prepare('SELECT updated_at FROM accounts WHERE id=? AND deleted=0 AND disabled=0')
+      .pluck().get(accountId);
+    if (category !== input.expectedCategoryUpdatedAt || account !== input.expectedAccountUpdatedAt) {
+      throw new FinancialRevisionConflictError('Refresh the account and category before confirming.');
+    }
+    if (categoryId !== input.categoryId || accountId !== input.accountId) {
+      throw new ValidationError('Expected exact account and category identifiers.');
+    }
+    if (editing) {
+      // Unlike the online partial PATCH, an offline edit is a complete
+      // confirmation. Recheck even unchanged references (including leaf status).
+      requireIntegerCents(input.amountCents, 'amountCents');
+      this.assertReferencesUsable(requireType(input.type), categoryId, accountId);
+    }
+  }
+
+  // The planning token omits note, tags, deletion history and refund details.
+  // Keep its semantics intact and guard the complete detail snapshot separately.
+  private offlineEditVersion(bill: TransactionDto, userId: string) {
+    const ordinary = !bill.isRefund && bill.categoryId !== 'builtin-income-refund' &&
+      !salaryCategoryIds(this.db).has(bill.categoryId);
+    const allocation = this.db.prepare(
+      "SELECT revision FROM financial_fund_income_allocations WHERE transaction_id=? AND status='active'",
+    ).pluck().get(bill.id);
+    const revision = createHash('sha256').update(JSON.stringify({ bill, allocation })).digest('hex');
+    return {
+      userId, transactionId: bill.id, ordinary, revision,
+      transactionToken: financialTokenFor(bill), fundPurposeRevision: bill.fundPurposeRevision,
+    };
+  }
+
+  getForOfflineEdit(id: string, actorId: string) {
+    return this.db.transaction(() => {
+      const bill = this.getByIdOrThrow(id);
+      return { ...bill, offlineEdit: this.offlineEditVersion(bill, actorId) };
+    })();
+  }
+
+  updateOffline(id: string, input: Record<string, unknown>, actorId: string): TransactionDto {
+    const operationId = requireOperationId(input.operationId);
+    if (input.expectedUserId !== actorId) throw new ConflictError('Offline account mismatch.');
+    const now = this.now();
+    return runFinancialOperation(this.db, {
+      operationId, actorId, method: 'PATCH', resource: `/api/v1/offline/transactions/${id}`,
+      canonicalPayload: input, now,
+    }, () => {
+      if (!Number.isSafeInteger(input.expectedUpdatedAt) || typeof input.expectedEditRevision !== 'string' ||
+          !SHA256_PATTERN.test(input.expectedEditRevision)) {
+        throw new ValidationError('Expected the original bill version.');
+      }
+      const current = this.getById(id);
+      const version = current && this.offlineEditVersion(current, actorId);
+      if (!current || !version?.ordinary || current.updatedAt !== input.expectedUpdatedAt ||
+          version.revision !== input.expectedEditRevision) {
+        throw new FinancialSourceChangedError('The original bill changed or is no longer available.');
+      }
+      this.validateOfflineBill(input, true);
+      // Reuse the online writer's purpose revision, transaction token and audit checks.
+      return { statusCode: 200, response: this.writeUpdate(id, input, now, true, operationId, actorId) };
+    }).response;
+  }
+
   /** Creates 1–100 transactions atomically under one idempotent operationId. */
   createBatch(input: BatchCreateTransactionsInput): BatchCreateTransactionsResult {
     const operationId = requireOperationId(input.operationId);
@@ -1016,7 +1124,7 @@ export class TransactionService {
       .prepare(
         `UPDATE transactions
             SET type = ?, amount_cents = ?, category_id = ?, account_id = ?,
-                date = ?, note = ?, tags_json = ?, is_refund = ?, updated_at = ?
+                date = ?, note = ?, tags_json = ?, is_refund = ?, updated_at = MAX(updated_at + 1, ?)
           WHERE id = ?`,
       )
       .run(
@@ -1125,9 +1233,11 @@ export class TransactionService {
   softDelete(id: string): void {
     this.getByIdOrThrow(id);
     const nowMs = this.now();
+    // The live lookup rejects deleted rows. Keep the deletion timestamp
+    // nondecreasing and advance the version on every actual restore.
     const run = this.db.transaction((): void => {
       this.db
-        .prepare('UPDATE transactions SET deleted = 1, updated_at = ? WHERE id = ?')
+        .prepare('UPDATE transactions SET deleted = 1, updated_at = MAX(updated_at, ?) WHERE id = ?')
         .run(nowMs, id);
       this.db
         .prepare('DELETE FROM refund_links WHERE refund_tx_id = ? OR original_tx_id = ?')
@@ -1161,7 +1271,7 @@ export class TransactionService {
     const nowMs = this.now();
     const run = this.db.transaction((): TransactionDto => {
       this.db
-        .prepare('UPDATE transactions SET deleted = 0, updated_at = ? WHERE id = ?')
+        .prepare('UPDATE transactions SET deleted = 0, updated_at = MAX(updated_at + 1, ?) WHERE id = ?')
         .run(nowMs, id);
       // Restore never revives a previously invalidated split set; the hook is
       // still called for audit symmetry and to catch any active stale set.
@@ -1224,7 +1334,7 @@ export class TransactionService {
       ).map((row) => row.id);
       if (ids.length === 0) return 0;
       const changed = this.db
-        .prepare('UPDATE transactions SET deleted = 0, updated_at = ? WHERE deleted = 1')
+        .prepare('UPDATE transactions SET deleted = 0, updated_at = MAX(updated_at + 1, ?) WHERE deleted = 1')
         .run(nowMs).changes;
       invalidateFinancialRefundSources(this.db, {
         transactionIds: ids,
