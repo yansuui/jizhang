@@ -15,12 +15,38 @@ import {
   parseStatsMonth,
   resolveStatsWindow,
   resolveStatsReportWindows,
+  AnnualReportCoverage,
   type StatsWindow,
   type StatsWindowKind,
 } from '../src/stats-window.js';
 
 const SHANGHAI = 'Asia/Shanghai';
 const NEW_YORK = 'America/New_York';
+
+describe('annual statement coverage', () => {
+  const year = (clock: string) => resolveStatsReportWindows({ kind: 'year', year: '2024' }, Date.parse(clock)).window;
+  it('requires every month in the closed year, and separately every prior month for comparison', () => {
+    const coverage = new AnnualReportCoverage(year('2025-01-01T00:00:00+08:00'));
+    for (let month = 0; month < 12; month++) {
+      coverage.record(Date.UTC(2024, month, 1, -8));
+      coverage.record(Date.UTC(2024, month, 1, -8));
+      if (month !== 11) coverage.record(Date.UTC(2023, month, 15));
+    }
+    expect(coverage.metrics(10000, 12000)).toEqual({ recordedMonths: 12, previousRecordedMonths: 11,
+      futureEntryCount: 0, comparable: false, surplusRate: -0.2 });
+    coverage.record(Date.parse('2024-01-01T00:00:00+08:00') - 1);
+    expect(coverage.metrics(0, 12000)).toMatchObject({ comparable: true, surplusRate: null });
+    expect(coverage.metrics(10000, 10000)).toMatchObject({ comparable: true, surplusRate: 0 });
+  });
+
+  it('suppresses rates even in December until the year closes and flags future-dated cashflow', () => {
+    const coverage = new AnnualReportCoverage(year('2024-12-15T12:00:00+08:00'));
+    for (let month = 0; month < 24; month++) coverage.record(Date.UTC(2023, month, 5));
+    coverage.record(Date.parse('2024-12-31T23:59:59+08:00'));
+    expect(coverage.metrics(12000, 9000)).toEqual({ recordedMonths: 12, previousRecordedMonths: 12,
+      futureEntryCount: 1, comparable: false, surplusRate: null });
+  });
+});
 
 /** 断言调用抛出 shared 的纯错误，并返回它。 */
 function captureError(fn: () => unknown): StatsWindowInputError {

@@ -1,4 +1,3 @@
-import { createRouteServices, type TenantContextManager } from '../tenancy/context.js';
 /**
  * 手动存钱与投资进度 HTTP 路由:`/api/v1/financial-goals/*`(C4 / F08+F09)。
  *
@@ -13,6 +12,8 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
+import { requireUserId } from '../plugins/auth.js';
+import type { TenantContextManager } from '../tenancy/context.js';
 import { FinancialNotFoundError } from '../services/financial-errors.js';
 import { FinancialGoalsService } from '../services/financial-goals-service.js';
 
@@ -20,7 +21,7 @@ export interface FinancialGoalsRoutesOptions {
   readonly tenants?: TenantContextManager | undefined;
   readonly db: Db;
   readonly now?: (() => number) | undefined;
-  /** 测试注入的操作者;缺省取单用户表里的唯一用户。 */
+  /** 测试注入的操作者;缺省取当前登录用户。 */
   readonly actorId?: string | undefined;
 }
 
@@ -40,46 +41,45 @@ export async function registerFinancialGoalsRoutes(
   app: FastifyInstance,
   options: FinancialGoalsRoutesOptions,
 ): Promise<void> {
-  const getServices = createRouteServices(app, options, (options, _lifecycle) => {
-    const service = new FinancialGoalsService(options.db, {
-      now: options.now,
-      actorId: options.actorId,
-    });
-
-    // ── 进度视图 ────────────────────────────────────────────────────────────────
-
-    return { service, options };
-  });
+  const serviceFor = (request: FastifyRequest) => new FinancialGoalsService(
+    options.tenants?.forRequest(request).db ?? options.db,
+    { now: options.now, actorId: options.actorId ?? requireUserId(request) },
+  );
 
   app.get('/api/v1/financial-goals', async (request, reply: FastifyReply) => {
-      const { service } = getServices(request);
-    return reply.send(service.view(queryObject(request)));
+    const view = serviceFor(request).view(queryObject(request));
+    return reply.header('Cache-Control', 'no-store').send({
+      ...view, userId: requireUserId(request), savingsVersion: 1,
+    });
+  });
+
+  app.put('/api/v1/financial-goals/target', async (request, reply: FastifyReply) => {
+    const result = serviceFor(request).putTarget(request.body);
+    return reply.status(result.statusCode).send(result.body);
   });
 
   // ── 起始值(显式确认/更正) ──────────────────────────────────────────────────
   app.put('/api/v1/financial-goals/opening', async (request, reply: FastifyReply) => {
-      const { service } = getServices(request);
-    const result = service.putOpening(request.body);
+    const result = serviceFor(request).putOpening(request.body);
     return reply.status(result.statusCode).send(result.body);
   });
 
   // ── 记录列表(有界游标) ─────────────────────────────────────────────────────
   app.get('/api/v1/financial-goals/entries', async (request, reply: FastifyReply) => {
-      const { service } = getServices(request);
-    return reply.send(service.listEntries(queryObject(request)));
+    return reply.header('Cache-Control', 'no-store').send({
+      ...serviceFor(request).listEntries(queryObject(request)), userId: requireUserId(request),
+    });
   });
 
   app.post('/api/v1/financial-goals/entries', async (request, reply: FastifyReply) => {
-      const { service } = getServices(request);
-    const result = service.createEntry(request.body);
+    const result = serviceFor(request).createEntry(request.body);
     return reply.status(result.statusCode).send(result.body);
   });
 
   app.patch(
     '/api/v1/financial-goals/entries/:entryId',
     async (request, reply: FastifyReply) => {
-      const { service } = getServices(request);
-      const result = service.patchEntry(requireParam(request, 'entryId'), request.body);
+      const result = serviceFor(request).patchEntry(requireParam(request, 'entryId'), request.body);
       return reply.status(result.statusCode).send(result.body);
     },
   );
@@ -87,8 +87,7 @@ export async function registerFinancialGoalsRoutes(
   app.delete(
     '/api/v1/financial-goals/entries/:entryId',
     async (request, reply: FastifyReply) => {
-      const { service } = getServices(request);
-      const result = service.deleteEntry(requireParam(request, 'entryId'), request.body);
+      const result = serviceFor(request).deleteEntry(requireParam(request, 'entryId'), request.body);
       return reply.status(result.statusCode).send(result.body);
     },
   );
@@ -97,12 +96,11 @@ export async function registerFinancialGoalsRoutes(
   app.get(
     '/api/v1/financial-goals/operations/:operationId',
     async (request, reply: FastifyReply) => {
-      const { service } = getServices(request);
-      const found = service.operation(requireParam(request, 'operationId'));
+      const found = serviceFor(request).operation(requireParam(request, 'operationId'));
       if (found === undefined) {
         throw new FinancialNotFoundError('This operation is not known on this server.');
       }
-      return reply.send(found);
+      return reply.header('Cache-Control', 'no-store').send(found);
     },
   );
 }

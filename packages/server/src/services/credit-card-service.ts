@@ -1,7 +1,8 @@
 import {
-  ACCOUNT_TYPE_CREDIT_CARD, computeCreditCard, isCreditCardSettings, ledgerFlowCents, transferFlowCents,
+  ACCOUNT_TYPE_CREDIT_CARD, computeCreditCard, installmentFlows, isCreditCardSettings, ledgerFlowCents, transferFlowCents,
   type CreditCardFlow, type CreditCardSettings,
 } from '@jizhang/shared';
+import { readLoanMovements } from './loan-movements.js';
 import type { Db } from '../db/index.js';
 import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row-mapping.js';
 import { ConflictError, NotFoundError, ValidationError } from './transaction-errors.js';
@@ -30,15 +31,23 @@ function preferences(row: CardRow) {
 /** Read original facts once per table, including both sides of card-to-card transfers.
  * Refund links and allocations are intentionally absent. Only the receiving account is credited.
  */
-function readFlows(db: Db, ids: string[]) {
+function readFlows(db: Db, cards: Map<string, CreditCardSettings>, now: number) {
+  const ids = [...cards.keys()];
   const groups = new Map(ids.map(id => [id, [] as CreditCardFlow[]]));
   if (ids.length === 0) return groups;
   const scope = JSON.stringify(ids);
   const transactions = db.prepare(`
-    SELECT id, type, amount_cents, category_id, account_id, date, is_refund
-    FROM transactions WHERE deleted = 0 AND account_id IN (SELECT value FROM json_each(?))
-  `).iterate(scope) as Iterable<LedgerTransactionRow & { account_id: string }>;
+    SELECT t.id, t.type, t.amount_cents, t.category_id, t.account_id, t.date, t.is_refund, p.periods, p.fee_cents
+    FROM transactions t LEFT JOIN installment_plans p ON p.purchase_id=t.id
+    WHERE t.deleted = 0 AND t.account_id IN (SELECT value FROM json_each(?))
+  `).iterate(scope) as Iterable<LedgerTransactionRow & { account_id: string; periods: number | null; fee_cents: number }>;
   for (const row of transactions) {
+    if (row.periods !== null) {
+      groups.get(row.account_id)!.push(...installmentFlows({
+        date: row.date, principalCents: row.amount_cents, periods: row.periods, feeCents: row.fee_cents,
+      }, cards.get(row.account_id)!, now));
+      continue;
+    }
     const txn = { ...mapLedgerTransactionRow(row), accountId: row.account_id };
     groups.get(row.account_id)!.push({
       date: txn.date, flowCents: ledgerFlowCents(txn), kind: txn.isRefund ? 'refund' : 'other',
@@ -52,6 +61,11 @@ function readFlows(db: Db, ids: string[]) {
   for (const row of transfers) {
     for (const id of [row.fromAccountId, row.toAccountId]) {
       groups.get(id)?.push({ date: row.date, flowCents: transferFlowCents(row, id), kind: 'transfer' });
+    }
+  }
+  for (const row of readLoanMovements(db).movements) {
+    for (const id of [row.fromAccountId, row.toAccountId]) {
+      groups.get(id)?.push({ date: row.date, flowCents: transferFlowCents(row, id), kind: 'other' });
     }
   }
   // Reversed adjustments disappear from the current ledger, just as in /accounts/balances.
@@ -86,9 +100,12 @@ export class CreditCardService {
   }
 
   private snapshot(rows: CardRow[], now: number) {
-    const flows = readFlows(this.db, rows.filter(row => row.value_json !== null).map(row => row.id));
-    const items = rows.map(row => {
-      const { revision, settings } = preferences(row);
+    const configured = rows.map(row => ({ ...row, ...preferences(row) }));
+    const cards = new Map<string, CreditCardSettings>();
+    for (const row of configured) if (row.settings) cards.set(row.id, row.settings);
+    const flows = readFlows(this.db, cards, now);
+    const items = configured.map(row => {
+      const { revision, settings } = row;
       const disabled = row.disabled === 1;
       try {
         const summary = settings && computeCreditCard(settings, row.initial_balance_cents, flows.get(row.id)!, now);

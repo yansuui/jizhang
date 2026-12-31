@@ -76,6 +76,18 @@ struct ProfileAvatar: View {
                             }
                             .accessibilityIdentifier("profile.items")
                             Divider().padding(.leading, 66)
+                            NavigationLink { LedgerLoansView(api: api).id(api.identity) } label: {
+                                row("借入借出", "arrow.left.arrow.right.circle.fill", palette.chartPalette[3],
+                                    detail: "查看应收应付，登记本金和利息")
+                            }
+                            .accessibilityIdentifier("profile.loans")
+                            Divider().padding(.leading, 66)
+                            NavigationLink { LedgerInstallmentsView(api: api).id(api.identity) } label: {
+                                row("分期付款", "calendar.badge.clock", palette.chartPalette[2],
+                                    detail: "查看分期表，核对还款和费用")
+                            }
+                            .accessibilityIdentifier("profile.installments")
+                            Divider().padding(.leading, 66)
                             NavigationLink { LedgerRecurringView(api: api).id(api.identity) } label: {
                                 row("周期账单", "repeat", palette.chartPalette[1],
                                     detail: "管理规则，逐笔确认后入账")
@@ -345,6 +357,7 @@ struct ProfileAvatar: View {
 }
 
 @MainActor struct LedgerAccountsView: View {
+    @ObservedObject private var privacy = HomePrivacyStore.shared
     let api: APIClient
     @StateObject private var resource = LedgerResource<LedgerBalances>()
     @StateObject private var creditCards = LedgerResource<LedgerCreditCards>()
@@ -386,6 +399,15 @@ struct ProfileAvatar: View {
                             }
                         }
 
+                        if let receivable = value.receivableCents, let payable = value.payableCents {
+                            NavigationLink { LedgerLoansView(api: api).id(api.identity) } label: {
+                                LedgerCard {
+                                    LedgerSectionHeading(title: "总余额已计入借入借出")
+                                    LedgerFieldRow(title: "待收本金", value: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(receivable))
+                                    LedgerFieldRow(title: "待还本金", value: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(payable))
+                                }
+                            }.buttonStyle(.plain)
+                        }
                         if let cards = creditCards.value, creditCards.error == nil, !sorting {
                             LedgerCardReminders(cards: cards) { selectedCardID = $0 }
                         }
@@ -561,6 +583,9 @@ struct ProfileAvatar: View {
                         LedgerFieldRow(title: "账单支出", value: LedgerFormat.money(account.expenseCents))
                         LedgerFieldRow(title: "转入", value: LedgerFormat.money(account.transferInCents))
                         LedgerFieldRow(title: "转出", value: LedgerFormat.money(account.transferOutCents))
+                        if let principal = account.loanPrincipalCents {
+                            LedgerFieldRow(title: "借款本金净流入", value: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(principal))
+                        }
                         if let adjustment = account.adjustmentCents, adjustment != 0 {
                             LedgerFieldRow(title: "对账调整", value: LedgerFormat.money(adjustment))
                         }

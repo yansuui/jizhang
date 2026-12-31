@@ -101,6 +101,36 @@ afterEach(async () => {
 });
 
 describe('financial operation recovery ownership', () => {
+  it('binds the savings setup and progress receipts to the current user of a legacy ledger', async () => {
+    const headers = authed(await login());
+    const base = '/api/v1/financial-goals';
+    const view = await app.inject({ method: 'GET', url: base, headers });
+    const expectedUserId = view.json().userId;
+    expect(expectedUserId).toBeTruthy();
+    expect(expectedUserId).not.toBe(STALE_ID);
+    const setup = randomUUID();
+    const deposit = randomUUID();
+    const target = await app.inject({
+      method: 'PUT', url: base + '/target', headers,
+      payload: { operationId: setup, expectedUserId, expectedRevision: 0, openingAt: 1000,
+        openingCents: 0, targetCents: 5000, dueDay: '2027-01-01', reminderDays: null },
+    });
+    expect(target.statusCode).toBe(200);
+    const added = await app.inject({
+      method: 'POST', url: base + '/entries', headers,
+      payload: { operationId: deposit, expectedUserId, expectedRevision: 1,
+        goal: 'reserve', kind: 'deposit', date: 2000, amountCents: 5000 },
+    });
+    expect(added.statusCode).toBe(201);
+    for (const id of [setup, deposit]) {
+      expect(db.prepare('SELECT actor_id FROM manual_goal_operations WHERE operation_id = ?').get(id))
+        .toEqual({ actor_id: expectedUserId });
+      const receipt = await app.inject({ method: 'GET', url: base + '/operations/' + id, headers });
+      expect(receipt.statusCode).toBe(200);
+      expect(receipt.json().operationId).toBe(id);
+    }
+  });
+
   it('binds a transfer receipt to the signed-in actor even in a legacy ledger with stale users', async () => {
     const headers = authed(await login());
     const account = await app.inject({

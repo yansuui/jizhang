@@ -8,6 +8,15 @@ enum LedgerBillDates {
         return calendar
     }
 
+    static func validDay(_ text: String) -> Bool {
+        let pieces = text.split(separator: "-").compactMap { Int($0) }
+        guard text.utf8.count == 10, pieces.count == 3, (2000...9999).contains(pieces[0]),
+              (1...12).contains(pieces[1]), (1...31).contains(pieces[2]) else { return false }
+        let parts = DateComponents(year: pieces[0], month: pieces[1], day: pieces[2])
+        guard let date = LedgerBillDates.calendar.date(from: parts) else { return false }
+        return LedgerFormat.dayKey(LedgerBillDates.milliseconds(date)) == text
+    }
+
     static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
 
     /// A note/category edit must not round-trip an untouched transaction timestamp through a

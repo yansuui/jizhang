@@ -114,6 +114,9 @@ import SwiftUI
                         NavigationLink("前往转账核对待办") { LedgerTransfersView(api: api) }
                     }
                 }
+                NavigationLink("分期付款") {
+                    LedgerInstallmentsView(api: api, accountID: card.id).id(api.identity)
+                }
                 NavigationLink("核对本卡收支和转账") {
                     LedgerEntriesView(api: api, bills: LedgerBillQuery(accountId: card.id)).id(api.identity)
                 }

@@ -442,6 +442,13 @@ export class MasterDataService {
     return this.getAccountOrThrow(id);
   }
 
+  private checkInstallments(id: string) {
+    if (this.db.prepare(`SELECT 1 FROM installment_plans p JOIN transactions t ON t.id=p.purchase_id
+      WHERE t.account_id=? LIMIT 1`).get(id)) {
+      throw new ConflictError('这张信用卡有关联分期，请先取消分期再更换类型或删除。');
+    }
+  }
+
   updateAccount(
     id: string,
     input: {
@@ -468,7 +475,9 @@ export class MasterDataService {
     }
     if (input.type !== undefined) {
       updates.push('type = ?');
-      params.push(this.requireAccountType(input.type));
+      const type = this.requireAccountType(input.type);
+      if (type !== current.type) this.checkInstallments(id);
+      params.push(type);
     }
     if (input.initialBalanceCents !== undefined) {
       updates.push('initial_balance_cents = ?');
@@ -517,6 +526,7 @@ export class MasterDataService {
 
   deleteAccount(id: string): void {
     const account = this.getAccountOrThrow(id);
+    this.checkInstallments(id);
     if (account.isBuiltin) {
       throw new ValidationError('The default account cannot be deleted.');
     }

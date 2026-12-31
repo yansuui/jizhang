@@ -439,6 +439,45 @@ export interface StatsReportWindow extends Omit<StatsWindow, 'kind'> {
 const LEDGER_ZONE = 'Asia/Shanghai';
 const CIVIL_DAY_MS = 86_400_000;
 
+/**
+ * A zero-filled chart isn't evidence that a ledger covered a whole year. Count distinct
+ * months with live cashflow in the exact account scope. Even 12 active months describe
+ * the available records only, never proof of an unbroken history.
+ */
+export class AnnualReportCoverage {
+  private readonly active = new Set<number>();
+  private readonly previous = new Set<number>();
+  private readonly year: number;
+  private futureEntryCount = 0;
+
+  constructor(private readonly window: StatsReportWindow) {
+    if (window.kind !== 'year') fail('INVALID_WINDOW_KIND', 'Annual coverage requires a calendar year.');
+    this.year = zonedCivilAt(window.from, LEDGER_ZONE).year;
+  }
+
+  record(instant: number): void {
+    // Shanghai is UTC+8 throughout the supported period (including the 1999 comparison).
+    const date = new Date(instant + 8 * 3_600_000);
+    if (date.getUTCFullYear() === this.year) {
+      this.active.add(date.getUTCMonth());
+      if (instant > this.window.calculatedAt) this.futureEntryCount++;
+    } else if (date.getUTCFullYear() === this.year - 1) {
+      this.previous.add(date.getUTCMonth());
+    }
+  }
+
+  metrics(incomeCents: number, expenseCents: number) {
+    const covered = this.window.calculatedAt >= this.window.to && this.active.size === 12;
+    return {
+      recordedMonths: this.active.size,
+      previousRecordedMonths: this.previous.size,
+      futureEntryCount: this.futureEntryCount,
+      comparable: covered && this.previous.size === 12,
+      surplusRate: covered && incomeCents > 0 ? (incomeCents - expenseCents) / incomeCents : null,
+    };
+  }
+}
+
 // Use UTC only for Gregorian date arithmetic. Resolve real instants in the ledger zone.
 function parseReportDay(raw: string): number {
   if (typeof raw === 'string' && /^[2-9]\d{3}-\d{2}-\d{2}$/.test(raw)) {

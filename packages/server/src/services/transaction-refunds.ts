@@ -5,6 +5,7 @@ import type { RefundDetail, RefundSummary } from './transaction-types.js';
 
 interface Receipt {
   original_id: string;
+  same_account: number;
   original_amount: number;
   id: string;
   amount_cents: number;
@@ -18,6 +19,8 @@ interface Receipt {
 
 interface ExpenseRefunds {
   summary: RefundSummary;
+  sameAccountCents: number;
+  excludedRefund: boolean;
   details: RefundDetail[];
 }
 
@@ -35,6 +38,7 @@ export function readExpenseRefunds(
   db: Db,
   originalIds: string[],
   includeDetails = false,
+  asOf = Infinity,
 ): Map<string, ExpenseRefunds> {
   const result = new Map<string, ExpenseRefunds>();
   if (originalIds.length === 0) return result;
@@ -56,7 +60,7 @@ export function readExpenseRefunds(
       SELECT refund_tx_id, MAX(original_count) AS original_count, COUNT(DISTINCT original_tx_id) AS source_count
         FROM sources GROUP BY refund_tx_id
     )
-    SELECT p.original_tx_id AS original_id, o.amount_cents AS original_amount,
+    SELECT t.account_id = o.account_id AS same_account, p.original_tx_id AS original_id, o.amount_cents AS original_amount,
            t.id, t.amount_cents, t.date, ${includeDetails ? 't.note' : "''"} AS note, t.updated_at,
            s.original_count, s.source_count,
            EXISTS (SELECT 1 FROM financial_refund_split_sets WHERE refund_tx_id = t.id) AS has_history
@@ -110,7 +114,13 @@ export function readExpenseRefunds(
         originalCount, attribution, attributedCents,
       });
     }
-    result.set(row.original_id, { summary, details });
+    const eligible = row.same_account === 1 && row.date <= asOf &&
+      (attribution === 'direct' || attribution === 'split');
+    result.set(row.original_id, {
+      summary, details,
+      sameAccountCents: sumCents(previous?.sameAccountCents ?? 0, eligible ? attributedCents ?? 0 : 0),
+      excludedRefund: !eligible || previous?.excludedRefund === true,
+    });
   }
   return result;
 }

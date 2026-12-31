@@ -379,14 +379,18 @@ import Combine
                         }.jizhangThemedRow()
                     }
                     Section {
-                        Button(role: .destructive) { confirmingDelete = true } label: {
-                            HStack {
-                                Spacer()
-                                if mutation.busy { ProgressView() } else { Text("删除这笔转账") }
-                                Spacer()
-                            }
-                        }.disabled(mutation.locked).buttonStyle(.borderless).frame(minHeight: 44)
-                            .foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
+                        if transfer.installmentLinked == true {
+                            Text("这笔转账已用于分期还款。请先取消关联的分期计划，再修改或删除。").font(.footnote)
+                        } else {
+                            Button(role: .destructive) { confirmingDelete = true } label: {
+                                HStack {
+                                    Spacer()
+                                    if mutation.busy { ProgressView() } else { Text("删除这笔转账") }
+                                    Spacer()
+                                }
+                            }.disabled(mutation.locked).buttonStyle(.borderless).frame(minHeight: 44)
+                                .foregroundStyle(palette.readableTint(palette.expenseTint, minimumContrast: 4.5))
+                        }
                     }.jizhangThemedRow()
                 }
             }
@@ -395,7 +399,7 @@ import Combine
             .navigationTitle("转账详情").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("编辑") { editing = transfer }.disabled(mutation.locked)
+                    Button("编辑") { editing = transfer }.disabled(mutation.locked || transfer.installmentLinked == true)
                 }
             }
             .confirmationDialog("删除这笔转账？", isPresented: $confirmingDelete, titleVisibility: .visible) {

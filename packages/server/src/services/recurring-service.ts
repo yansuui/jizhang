@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import {
   isRecurringFrequency,
   nextDueAfter,
+  recurringWindow,
   dateOnly,
   type RecurringFrequency,
 } from '@jizhang/shared';
@@ -275,7 +276,7 @@ export class RecurringService {
     }
 
     if (updates.length > 0) {
-      push('updated_at', this.now());
+      push('updated_at', Math.max(current.updatedAt + 1, this.now()));
       this.db
         .prepare(`UPDATE recurring_rules SET ${updates.join(', ')} WHERE id = ?`)
         .run(...params, id);
@@ -305,7 +306,7 @@ export class RecurringService {
     if (enabled) assertAccountUsable(this.db, rule.accountId);
     this.db
       .prepare('UPDATE recurring_rules SET enabled = ?, updated_at = ? WHERE id = ?')
-      .run(enabled ? 1 : 0, this.now(), id);
+      .run(enabled ? 1 : 0, Math.max(rule.updatedAt + 1, this.now()), id);
     if (enabled) this.resetCursor(id);
     return this.getRule(id);
   }
@@ -335,12 +336,40 @@ export class RecurringService {
   /** Points the cursor at the next due date strictly after today. */
   private resetCursor(id: string): void {
     const rule = this.getRule(id);
-    const next = nextDueAfter(rule.frequency, rule.anchorDate, this.now());
+    const next = this.nextOpenDate(rule, nextDueAfter(rule.frequency, rule.anchorDate, this.now()));
     this.db
       .prepare(
         'UPDATE recurring_rules SET next_due_date = ?, has_older_due = 0, updated_at = ? WHERE id = ?',
       )
-      .run(next, this.now(), id);
+      .run(next, Math.max(rule.updatedAt + 1, this.now()), id);
+  }
+
+  // A user can skip a future charge before generation. Resuming or moving
+  // the anchor must not put the cursor back on an already skipped date.
+  nextOpenDate(rule: RecurringRuleDto, date: number): number {
+    const exists = this.db.prepare(
+      'SELECT 1 FROM recurring_occurrences WHERE rule_id=? AND planned_date=? AND deleted=0',
+    );
+    while (exists.get(rule.id, date)) date = nextDueAfter(rule.frequency, rule.anchorDate, date);
+    return date;
+  }
+
+  skipNext(id: string, expectedDate: number): void {
+    this.db.transaction(() => {
+      const rule = this.getRule(id);
+      const at = this.now();
+      if (!rule.enabled || rule.type !== 0 || rule.nextDueDate !== expectedDate ||
+          expectedDate < dateOnly(at) || this.nextOpenDate(rule, expectedDate) !== expectedDate) {
+        throw new ConflictError('请先生成到期项目或刷新后重新核对。');
+      }
+      assertAccountUsable(this.db, rule.accountId);
+      this.db.prepare(`INSERT INTO recurring_occurrences
+        (id, rule_id, planned_date, status, type, amount_cents, category_id, account_id, note, updated_at)
+        VALUES (?, ?, ?, 'ignored', 0, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), id, expectedDate, rule.amountCents, rule.categoryId, rule.accountId, rule.name, at);
+      this.db.prepare('UPDATE recurring_rules SET next_due_date=?, updated_at=? WHERE id=?')
+        .run(this.nextOpenDate(rule, expectedDate), Math.max(rule.updatedAt + 1, at), id);
+    }).immediate();
   }
 
   // ── generation ─────────────────────────────────────────────────────────────
@@ -352,45 +381,23 @@ export class RecurringService {
    * check means calling this twice creates nothing the second time. That matters because
    * the frontend calls it on every app open.
    */
-  generateDue(): GenerateResult {
-    const today = dateOnly(this.now());
+  generateDue(expensesOnly = false): GenerateResult {
+    const at = this.now();
+    const today = dateOnly(at);
     const rules = this.db
       .prepare(
         // Suspension preserves the cursor, individual rule switches and pending occurrences.
-        `SELECT * FROM recurring_rules WHERE deleted = 0 AND enabled = 1 AND next_due_date <= ?
+        `SELECT * FROM recurring_rules WHERE deleted = 0 AND enabled = 1 AND next_due_date <= ? AND (? = 0 OR type = 0)
            AND account_id IN (SELECT id FROM accounts WHERE deleted = 0 AND disabled = 0)`,
       )
-      .all(today) as RuleRow[];
+      .all(today, expensesOnly ? 1 : 0) as RuleRow[];
 
     let created = 0;
     let truncated = 0;
-    const at = this.now();
 
     for (const row of rules) {
       const rule = toRuleDto(row);
-      // Enumerate due dates up to and including today. The cap is applied to the WINDOW
-      // as we walk: keeping only the most recent periods is the requirement, and
-      // collecting everything first and slicing from the front is the exact bug this
-      // replaced — it discarded the newest dates and kept the oldest.
-      //
-      // The window is half-open `[from, to)`, so `to` is the start of tomorrow.
-      const selected: number[] = [];
-      let overflow = false;
-      const tomorrow = today + 86_400_000;
-      let cursor = rule.nextDueDate;
-      while (cursor < tomorrow) {
-        selected.push(cursor);
-        if (selected.length > MAX_LOOKBACK_PERIODS) {
-          // One past the cap is enough to know there is older history.
-          overflow = true;
-          selected.shift();
-        }
-        cursor = nextDueAfter(rule.frequency, rule.anchorDate, cursor);
-      }
-
-      // Where the cursor lands next: strictly after today, regardless of how much was
-      // skipped, so a rule can never be stuck replaying its backlog.
-      const nextCursor = nextDueAfter(rule.frequency, rule.anchorDate, today);
+      const { selected, overflow, nextCursor } = recurringWindow(rule, today, MAX_LOOKBACK_PERIODS);
       if (overflow) truncated += 1;
 
       this.db.transaction(() => {
@@ -427,7 +434,7 @@ export class RecurringService {
           .prepare(
             'UPDATE recurring_rules SET next_due_date = ?, has_older_due = ?, updated_at = ? WHERE id = ?',
           )
-          .run(nextCursor, overflow ? 1 : 0, at, rule.id);
+          .run(this.nextOpenDate(rule, nextCursor), overflow ? 1 : 0, Math.max(rule.updatedAt + 1, at), rule.id);
       })();
     }
 
@@ -435,6 +442,18 @@ export class RecurringService {
   }
 
   // ── occurrences ────────────────────────────────────────────────────────────
+
+  private getOccurrence(id: string): OccurrenceRow {
+    const row = this.db
+      .prepare('SELECT * FROM recurring_occurrences WHERE id = ? AND deleted = 0')
+      .get(id) as OccurrenceRow | undefined;
+    if (row === undefined) throw new NotFoundError('Occurrence not found.');
+    return row;
+  }
+
+  occurrence(id: string): RecurringOccurrenceDto {
+    return toOccurrenceDto(this.getOccurrence(id));
+  }
 
   /** Everything not yet decided, oldest first — the user's work queue. */
   listPending(): RecurringOccurrenceDto[] {
@@ -466,10 +485,7 @@ export class RecurringService {
    */
   confirmOccurrence(id: string): { transaction: TransactionDto; created: boolean } {
     return this.db.transaction(() => {
-      const row = this.db
-        .prepare('SELECT * FROM recurring_occurrences WHERE id = ? AND deleted = 0')
-        .get(id) as OccurrenceRow | undefined;
-      if (row === undefined) throw new NotFoundError('Occurrence not found.');
+      const row = this.getOccurrence(id);
 
       if (row.status === 'confirmed') {
         // Already done. Return the bill it produced rather than creating a second one.
@@ -518,10 +534,7 @@ export class RecurringService {
    */
   ignoreOccurrence(id: string): RecurringOccurrenceDto {
     return this.db.transaction(() => {
-      const row = this.db
-        .prepare('SELECT * FROM recurring_occurrences WHERE id = ? AND deleted = 0')
-        .get(id) as OccurrenceRow | undefined;
-      if (row === undefined) throw new NotFoundError('Occurrence not found.');
+      const row = this.getOccurrence(id);
 
       if (row.status === 'confirmed') {
         throw new ConflictError('This occurrence was already confirmed as a bill.');

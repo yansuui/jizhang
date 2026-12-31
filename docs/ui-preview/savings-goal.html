@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>计划 · 存钱目标交互示意</title>
+<style>
+:root{color-scheme:light;--canvas:#f3f5f0;--card:#fff;--ink:#17221b;--muted:#55635b;--line:#dde4de;--green:#185f41;--mint:#e1f4e8;--lime:#cef574;--red:#ae342c}
+:root.dark{color-scheme:dark;--canvas:#101612;--card:#1e2821;--ink:#f2f7f2;--muted:#bdc9bf;--line:#354539;--green:#a3ebbb;--mint:#223e31;--red:#ffada7}
+:root.large{font-size:21px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--ink);font:1rem/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:454px;margin:auto;padding:16px}
+header,.row,.tools,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header,.row{justify-content:space-between}
+button,input{font:inherit;color:inherit;min-height:44px;border-radius:14px;background:transparent;border:none}
+button{cursor:pointer;padding:7px 11px;font-weight:600}
+button:active{opacity:.65}
+.tools{justify-content:center;gap:4px;font-size:.8rem}
+.tools button{padding:5px 7px}
+header{margin:12px 2px}
+header button{font-size:.88rem;color:var(--green);padding-inline:0}
+h1,h2,p{margin:0}
+h1{font-size:1.5rem;letter-spacing:-.04em}
+h2{font-size:1rem}
+section,dialog{background:var(--card);border:1px solid var(--line);border-radius:23px;margin-bottom:12px;padding:18px;box-shadow:0 6px 16px #11221105}
+section>*+*,dialog>*+*{margin-top:12px}
+small,.sub{font-size:.83rem;color:var(--muted)}
+#saved{font-size:2.15rem;letter-spacing:-.035em;line-height:1.3}
+#percent,.link{color:var(--green);font-weight:650}
+progress{display:block;width:100%;height:10px;border-radius:10px;overflow:hidden;appearance:none;border:0;background:var(--line)}
+progress::-webkit-progress-bar{background:var(--line)}
+progress::-webkit-progress-value{background:#64ae6d;border-radius:10px}
+progress::-moz-progress-bar{background:#64ae6d}
+[hidden]{display:none!important}
+#reminder{background:var(--mint);color:var(--green);border-radius:14px;padding:11px 12px;font-size:.9rem}
+.actions button{flex:1;background:var(--mint);color:var(--green)}
+.actions .primary{background:var(--lime);color:#183521}
+button.line{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;border-radius:0;border-top:1px solid var(--line);text-align:left;padding:12px 0 0;font-size:.94rem}
+.line span{margin-left:auto}
+.line small{font-weight:400;flex-basis:100%}
+#opening{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+footer{padding:4px 6px;font-size:.8rem;color:var(--muted)}
+dialog{position:fixed;width:min(400px,92vw);margin:auto;color:inherit}
+dialog::backdrop{background:#09140e70;backdrop-filter:blur(3px)}
+input{display:block;background:var(--canvas);padding:10px 12px;width:100%;min-width:0}
+#feedback{color:var(--red);font-size:.88rem}
+</style>
+<main>
+  <div class="tools" aria-label="预览选项">
+    <button id="theme">深色</button><button id="size">大字号</button>
+    <button id="privacy">隐藏金额</button><button id="reset">重置</button>
+  </div>
+  <header><h1>存钱目标</h1><button id="toggle">关闭提醒</button></header>
+  <section aria-live="polite">
+    <div class="row"><h2>已存 · 手动确认</h2><span id="percent"></span></div>
+    <strong id="saved"></strong>
+    <progress id="bar" max="100000" aria-label="目标进度"></progress>
+    <div class="row"><span id="goal"></span><strong id="gap"></strong></div>
+    <p class="sub">目标日 2026-11-01</p>
+    <p id="reminder"></p>
+    <div class="actions"><button id="add" class="primary">＋ 存入</button><button id="take">− 取出</button></div>
+  </section>
+  <section>
+    <h2>进度记录</h2>
+    <p id="opening"></p>
+    <div id="entries"></div>
+    <p class="sub">点击记录可更正金额。手动进度不影响账户余额、日常收支或四用途资金。</p>
+  </section>
+  <footer>计划页交互示意 · 示例日期为 2026-10-29，按北京时间提前 3 天提醒。所有操作只在当前预览中生效。</footer>
+</main>
+<dialog id="editor" aria-labelledby="title">
+  <h2 id="title"></h2>
+  <label for="amount">金额（元）</label>
+  <input id="amount" inputmode="decimal" autocomplete="off">
+  <p id="feedback" role="alert"></p>
+  <div class="actions"><button id="back">取消</button><button class="primary" id="submit">确认保存</button></div>
+</dialog>
+<script>
+const el = id => document.getElementById(id)
+const text = (id,value) => { el(id).textContent = value }
+let rows, enabled, hidden, edit
+const money = cents => hidden ? '••••' : '¥'+Math.floor(cents/100).toLocaleString('en-US')+'.'+String(cents%100).padStart(2,'0')
+const target = 100000
+function reset(){
+  enabled = true
+  hidden = false
+  rows = [
+    {label:'期初',date:'10-01',sign:1,amount:20000},
+    {label:'存入',date:'10-12',sign:1,amount:60000},
+    {label:'取出',date:'10-26',sign:-1,amount:10000}
+  ]
+  render()
+}
+function render(){
+  const saved = rows.reduce((n,r) => n+r.sign*r.amount,0)
+  text('privacy',hidden?'显示金额':'隐藏金额')
+  text('toggle',enabled?'关闭提醒':'开启提醒')
+  text('saved',money(saved))
+  text('goal','目标 '+money(target))
+  text('gap','还差 '+money(Math.max(0,target-saved)))
+  text('percent',hidden?'':Math.floor(Math.min(target,saved)*10000/target)/100+'%')
+  el('bar').hidden=hidden
+  el('bar').value=hidden?0:Math.min(target,saved)
+  el('reminder').hidden = !enabled
+  text('reminder',!enabled?'':hidden?'有一条存钱提醒':saved>=target?'已达到存钱目标':'距离目标日还有 3 天')
+  text('opening','期初 '+money(rows[0].amount))
+  const opening = document.createElement('button')
+  opening.className='link'
+  opening.textContent='更正期初'
+  opening.onclick=()=>show(0,rows[0])
+  el('opening').append(opening)
+  el('entries').replaceChildren()
+  for(let i=rows.length-1;i>0;i--){
+    const r=rows[i], button=document.createElement('button')
+    button.className='line'
+    button.id='entry'+i
+    button.textContent=r.label
+    const value=document.createElement('span'), detail=document.createElement('small')
+    value.textContent=money(r.amount)
+    detail.textContent=r.date+' · 更正金额'
+    button.append(value,detail)
+    button.onclick=()=>show(i,r)
+    el('entries').append(button)
+  }
+}
+function show(index,row){
+  edit = {index,row}
+  text('title',(index===rows.length?'记录':'更正')+row.label)
+  text('feedback','')
+  el('amount').value = hidden?'':(row.amount/100).toFixed(2)
+  el('editor').showModal()
+}
+el('add').onclick=()=>show(rows.length,{label:'存入',date:'10-29',amount:30000,sign:1})
+el('take').onclick=()=>show(rows.length,{label:'取出',date:'10-29',amount:10000,sign:-1})
+el('back').onclick=()=>el('editor').close()
+el('submit').onclick=()=>{
+  const match=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(el('amount').value.trim())
+  const cents=match && Number(match[1])*100+Number((match[2]||'').padEnd(2,'0'))
+  if(!match || (cents===0 && edit.index!==0))return text('feedback','请填写有效金额，最多两位小数。')
+  const next=rows.slice()
+  next[edit.index]={...edit.row,amount:cents}
+  let balance=0
+  for(const r of next){
+    balance+=r.amount*r.sign
+    if(balance<0)return text('feedback','取出超过当时已存金额，未保存。')
+  }
+  rows=next
+  el('editor').close()
+  render()
+}
+el('toggle').onclick=()=>{ enabled=!enabled;render() }
+el('privacy').onclick=()=>{ hidden=!hidden;render() }
+el('theme').onclick=()=>text('theme',document.documentElement.classList.toggle('dark')?'浅色':'深色')
+el('size').onclick=()=>text('size',document.documentElement.classList.toggle('large')?'常规字号':'大字号')
+el('reset').onclick=reset
+reset()
+</script>
+</html>

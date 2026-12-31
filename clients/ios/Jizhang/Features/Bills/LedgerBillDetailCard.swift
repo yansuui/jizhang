@@ -277,6 +277,14 @@ import SwiftUI
 
     private func actionArea(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
         VStack(spacing: 6) {
+            if value.installmentId != nil {
+                Text("已关联分期付款。请先在分期页取消计划，再修改或删除账单。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if value.loanId != nil {
+                Text("利息已关联「借入借出」中的归还记录，不能单独修改或删除。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             JizhangGlassGroup(spacing: 8) {
                 LedgerBillActionLayout(forceVertical: dynamicTypeSize.isAccessibilitySize) {
                     actionButtons(value, palette: palette)
@@ -301,11 +309,13 @@ import SwiftUI
     }
 
     @ViewBuilder private func actionButtons(_ value: LedgerTransaction, palette: AppThemePalette) -> some View {
-        JizhangGlassActionButton(title: "编辑", role: .neutral) {
-            editSelection = LedgerBillCardEdit(transaction: value, refund: false)
+        if value.loanId == nil && value.installmentId == nil {
+            JizhangGlassActionButton(title: "编辑", role: .neutral) {
+                editSelection = LedgerBillCardEdit(transaction: value, refund: false)
+            }
+            .accessibilityHint("打开账单编辑表单")
+            .accessibilityIdentifier("bill-detail-edit")
         }
-        .accessibilityHint("打开账单编辑表单")
-        .accessibilityIdentifier("bill-detail-edit")
         if value.type == .expense && !value.isRefund {
             JizhangGlassActionButton(title: "记录退款", role: .accent) {
                 editSelection = LedgerBillCardEdit(transaction: value, refund: true)
@@ -320,11 +330,13 @@ import SwiftUI
             .accessibilityIdentifier("bill-detail-allocate")
             .accessibilityHint("按当前四用途比例把这一笔收入拆成四份，不会记成工资")
         }
-        JizhangGlassActionButton(title: deleting ? "删除中…" : "删除", role: .destructive) {
-            confirmingDelete = true
+        if value.loanId == nil && value.installmentId == nil {
+            JizhangGlassActionButton(title: deleting ? "删除中…" : "删除", role: .destructive) {
+                confirmingDelete = true
+            }
+            .disabled(deleting)
+            .accessibilityHint("删除前会再次确认")
         }
-        .disabled(deleting)
-        .accessibilityHint("删除前会再次确认")
     }
 
     // MARK: - 状态视图

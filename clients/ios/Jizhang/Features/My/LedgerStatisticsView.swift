@@ -4,9 +4,10 @@ import Charts
 @MainActor struct LedgerStatisticsView: View {
     let api: APIClient
     var initialMode: LedgerStatisticsMode = .categories
+    var initialFilter = LedgerStatisticsFilter()
 
     var body: some View {
-        StatisticsContent(api: api, initialMode: initialMode).id(api.identity)
+        StatisticsContent(api: api, initialMode: initialMode, initialFilter: initialFilter).id(api.identity)
     }
 }
 
@@ -23,7 +24,8 @@ private struct StatisticsReadKey: Equatable {
 
 @MainActor private struct StatisticsContent: View {
     @ObservedObject var api: APIClient
-    @State private var filter = LedgerStatisticsFilter()
+    @ObservedObject private var privacy = HomePrivacyStore.shared
+    @State private var filter: LedgerStatisticsFilter
     @State private var previewMonth: String?
     @State private var direction = LedgerBillKind.expense
     @State private var mode: LedgerStatisticsMode
@@ -39,9 +41,10 @@ private struct StatisticsReadKey: Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(api: APIClient, initialMode: LedgerStatisticsMode) {
+    init(api: APIClient, initialMode: LedgerStatisticsMode, initialFilter: LedgerStatisticsFilter) {
         self.api = api
         _mode = State(initialValue: initialMode)
+        _filter = State(initialValue: initialFilter)
     }
 
     private var displayed: LedgerStatisticsReport? {
@@ -61,11 +64,7 @@ private struct StatisticsReadKey: Equatable {
                         .id("statistics-top")
                     VStack(alignment: .leading, spacing: 12) {
                         LedgerStatisticsFilters(filter: $filter, accounts: accounts.value ?? [], clock: clock)
-                        NavigationLink { LedgerNetAssetHistoryView(api: api, initialAccountID: filter.accountID) } label: {
-                            Label("净资产历史趋势", systemImage: "chart.xyaxis.line")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        }
+                        reportLinks
                         if let error = accounts.error {
                             LedgerErrorView(message: "账户列表读取失败。" + error, showingPrevious: accounts.value != nil) {
                                 Task { await loadAccounts() }
@@ -74,11 +73,23 @@ private struct StatisticsReadKey: Equatable {
                         if let error = reports.error {
                             LedgerErrorView(message: error, showingPrevious: displayed != nil) { Task { await loadReport() } }
                         }
-                        if let report = displayed {
+                        if filter.period.kind == "year" && privacy.isBalanceHidden {
+                            LedgerCard {
+                                Label("年度金额、占比和图表已隐藏", systemImage: "eye.slash")
+                                Text("点右上角的眼睛可恢复显示。此设置与首页同步。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } else if let report = displayed {
                             if reports.loading { ProgressView("正在刷新…").font(.caption) }
+                            if report.window.kind == "year" {
+                                AnnualReportOverview(api: api, report: report)
+                                if report.annual?.comparable == true { comparisonCard(report) }
+                            }
                             visualization(report, palette: palette)
-                            summaryCard(report, palette: palette)
-                            comparisonCard(report)
+                            if report.window.kind != "year" {
+                                summaryCard(report, palette: palette)
+                                comparisonCard(report)
+                            }
                             trendCard(report.trend, palette: palette) { month in
                                 guard let month, report.trend.items.contains(where: { $0.month == month }) else { return }
                                 filter.selectMonth(month, in: report.trend.items)
@@ -106,8 +117,18 @@ private struct StatisticsReadKey: Equatable {
                     .background(.ultraThinMaterial)
             }
             .onChange(of: mode) { _, _ in proxy.scrollTo("statistics-top", anchor: .top) }
-            .navigationTitle("收支统计")
+            .navigationTitle(filter.period.kind == "year" ? "年度收支报告" : "收支统计")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if filter.period.kind == "year" {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { privacy.toggleBalanceHidden() } label: {
+                            Image(systemName: privacy.isBalanceHidden ? "eye.slash" : "eye")
+                        }
+                        .accessibilityLabel(privacy.isBalanceHidden ? "显示金额" : "隐藏金额")
+                    }
+                }
+            }
         }
         .task(id: StatisticsReadKey(filter: filter, revision: api.ledgerRevision)) { await loadReport() }
         .task(id: api.ledgerRevision) { await loadAccounts() }
@@ -120,6 +141,26 @@ private struct StatisticsReadKey: Equatable {
             flowCategories = false
             calendarCursor = nil
             selectedDay = nil
+        }
+    }
+
+    @ViewBuilder private var reportLinks: some View {
+        if filter.period.kind != "year" {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                Button {
+                    if case .month(let key?) = filter.period { filter.period = .year(Int(key.prefix(4))) }
+                    else { filter.period = .year(nil) }
+                } label: {
+                    Label("年度收支报告", systemImage: "calendar.badge.clock").frame(minHeight: 44)
+                }
+                NavigationLink { LedgerNetAssetHistoryView(api: api, initialAccountID: filter.accountID) } label: {
+                    Label("净资产历史趋势", systemImage: "chart.xyaxis.line").frame(minHeight: 44)
+                }
+            }
+            .font(.subheadline.weight(.semibold))
         }
     }
 
@@ -203,6 +244,13 @@ private struct StatisticsReadKey: Equatable {
             comparisonRow("结余", previous: report.previous.surplusCents, change: report.changes.surplus)
             if report.previous.incomeCents == 0 || report.previous.expenseCents == 0 || report.previous.surplusCents <= 0 {
                 Text("上期为零或负数时只显示金额变化。").font(.caption).foregroundStyle(.secondary)
+            }
+            if report.annual?.comparable == true {
+                NavigationLink {
+                    LedgerEntriesView(api: api, query: report.annualLedgerQuery(.cashflow, previous: true)).id(api.identity)
+                } label: {
+                    Label("核对上年收支", systemImage: "list.bullet.rectangle").frame(minHeight: 44)
+                }
             }
         }
     }

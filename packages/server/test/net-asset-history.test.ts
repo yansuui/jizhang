@@ -40,6 +40,12 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 describe('net asset history read model', () => {
+  it.each(['12', '24', '60'])('accepts a %s-month history ending at year end', (months) => {
+    const result = read({ months, endMonth: '2025-12' });
+    expect(result.points).toHaveLength(Number(months));
+    expect(result.points.at(-1)?.month).toBe('2025-12');
+    expect(result.points[0]?.month).toMatch(/-01$/);
+  });
   it('returns Beijing month ends, a partial current month and explicit unknown opening dates without writing', () => {
     db.prepare('UPDATE accounts SET initial_balance_cents = 10_000 WHERE id = ?').run(CASH);
     const before = db.prepare('SELECT total_changes() AS count').get();
@@ -126,7 +132,7 @@ describe('net asset history read model', () => {
     expect(result.points[0]).toMatchObject({ month: '2028-02', at: instant('2028-03-01T00:00:00') - 1, netCents: -123 });
   });
   it.each([
-    { months: '0' }, { months: '61' }, { months: '1.5' }, { months: ['2', '3'] },
+    { months: '0' }, { months: '61' }, { months: '1.5' }, { months: ['2', '3'] }, { months: '1d' },
     { months: '02' }, { endMonth: '2026-13' }, { endMonth: '2026-11' },
     { months: '2', endMonth: '2000-01' }, { other: '1' }, { accountId: '' }, { accountId: ' missing ' },
   ])('rejects invalid exact filters %j', (query) => { expect(() => read(query)).toThrow(); });

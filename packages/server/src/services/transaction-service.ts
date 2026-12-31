@@ -96,6 +96,8 @@ export interface BatchCreateTransactionsResult {
 
 /** Row shape of the `transactions` table. */
 interface TransactionRow {
+  readonly loan_id?: string | null;
+  readonly installment_id?: string | null;
   readonly id: string;
   readonly type: number;
   readonly amount_cents: number;
@@ -140,6 +142,8 @@ function toDto(
     ) !== null;
   return {
     id: row.id,
+    ...(row.loan_id ? { loanId: row.loan_id } : {}),
+    ...(row.installment_id ? { installmentId: row.installment_id } : {}),
     type: row.type,
     amountCents: row.amount_cents,
     categoryId: row.category_id,
@@ -165,7 +169,9 @@ function toDto(
 }
 
 // Scalar subqueries keep the ledger scope and row cardinality unchanged.
-const FUND_COLUMNS = `(SELECT purpose FROM financial_fund_purposes WHERE transaction_id=transactions.id) AS fund_purpose,
+const FUND_COLUMNS = `(SELECT loan_id FROM loan_repayments WHERE interest_transaction_id=transactions.id) AS loan_id,
+  (SELECT plan_id FROM installment_bills WHERE bill_id=transactions.id) AS installment_id,
+  (SELECT purpose FROM financial_fund_purposes WHERE transaction_id=transactions.id) AS fund_purpose,
   (SELECT revision FROM financial_fund_purposes WHERE transaction_id=transactions.id) AS fund_purpose_revision,
   (SELECT source FROM financial_fund_purposes WHERE transaction_id=transactions.id) AS fund_purpose_source,
   (SELECT revision FROM financial_fund_income_allocations WHERE transaction_id=transactions.id AND status='active') AS fund_income_allocation_revision,
@@ -715,7 +721,7 @@ export class TransactionService {
   // The planning token omits note, tags, deletion history and refund details.
   // Keep its semantics intact and guard the complete detail snapshot separately.
   private offlineEditVersion(bill: TransactionDto, userId: string) {
-    const ordinary = !bill.isRefund && bill.categoryId !== 'builtin-income-refund' &&
+    const ordinary = !bill.loanId && !bill.installmentId && !bill.isRefund && bill.categoryId !== 'builtin-income-refund' &&
       !salaryCategoryIds(this.db).has(bill.categoryId);
     const allocation = this.db.prepare(
       "SELECT revision FROM financial_fund_income_allocations WHERE transaction_id=? AND status='active'",
@@ -1002,6 +1008,8 @@ export class TransactionService {
   ): { current: TransactionDto; next: PreparedTransactionInput } {
     const current = this.getByIdOrThrow(id);
 
+    if (current.loanId) throw new ConflictError('借款利息已关联归还记录，不能单独修改。');
+    if (current.installmentId) throw new ConflictError('请先取消关联分期，再修改账单。');
     const nextType = input.type === undefined ? current.type : requireType(input.type);
     const nextAmount =
       input.amountCents === undefined
@@ -1231,7 +1239,9 @@ export class TransactionService {
    * refund that is in the trash should not still point at a live expense.
    */
   softDelete(id: string): void {
-    this.getByIdOrThrow(id);
+    const source = this.getByIdOrThrow(id);
+    if (source.installmentId) throw new ConflictError('请先取消关联分期，再删除账单。');
+    if (source.loanId) throw new ConflictError('借款利息已关联归还记录，不能单独删除。');
     const nowMs = this.now();
     // The live lookup rejects deleted rows. Keep the deletion timestamp
     // nondecreasing and advance the version on every actual restore.

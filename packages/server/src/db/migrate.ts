@@ -45,6 +45,8 @@ import { MIGRATION_028_REFUND_AUTO_ALLOCATION, backfillRefundAllocations } from 
 import { MIGRATION_029_ACCOUNT_STATUS } from './migrations/029-account-status.js';
 import { MIGRATION_030_REFUND_LINK_COUNT } from './migrations/030-refund-link-count.js';
 import { MIGRATION_031_ACCOUNT_RECONCILIATION } from './migrations/031-account-reconciliation.js';
+import { MIGRATION_032_LOANS } from './migrations/032-loans.js';
+import { MIGRATION_033_INSTALLMENTS } from './migrations/033-installments.js';
 
 export interface Migration {
   readonly version: number;
@@ -95,6 +97,8 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 29, name: 'account-status', sql: MIGRATION_029_ACCOUNT_STATUS },
   { version: 30, name: 'refund-link-count', sql: MIGRATION_030_REFUND_LINK_COUNT },
   { version: 31, name: 'account-reconciliation', sql: MIGRATION_031_ACCOUNT_RECONCILIATION },
+  { version: 32, name: 'loans', sql: MIGRATION_032_LOANS },
+  { version: 33, name: 'installments', sql: MIGRATION_033_INSTALLMENTS },
 ];
 
 interface AppliedRow {

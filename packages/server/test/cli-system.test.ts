@@ -9,6 +9,7 @@ import { createSystemBackup, restoreSystemBackup, verifySystemBackup } from '../
 import { runDatabaseCommand } from '../src/cli-db.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { closeDatabase, initializeDatabase, openDatabase } from '../src/db/index.js';
+import { IDENTITY_SCHEMA_VERSION } from '../src/identity/schema.js';
 import { openIdentityStore } from '../src/identity/store.js';
 import {
   acquireStorageLock,
@@ -171,7 +172,9 @@ describe('coordinated multi-user recovery', () => {
       const db = new Database(path.join(bundle, 'auth.db'));
       try {
         if (failure === 'newer-schema')
-          db.exec('INSERT INTO identity_migrations(version, applied_at) VALUES (2, 1)');
+          db.prepare('INSERT INTO identity_migrations(version, applied_at) VALUES (?, 1)').run(
+            IDENTITY_SCHEMA_VERSION + 1,
+          );
         if (failure === 'missing-table') db.exec('DROP TABLE ledger_provisions');
         if (failure === 'missing-owner-marker')
           db.exec("DELETE FROM identity_metadata WHERE key = 'original_owner_id'");

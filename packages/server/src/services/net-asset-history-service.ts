@@ -1,4 +1,5 @@
 import { computeNetAssetHistory, netAssetCents, parseStatsMonth, StatsWindowInputError, type NetAssetHistoryInput, type NetAssetSnapshot } from '@jizhang/shared';
+import { readLoanMovements } from './loan-movements.js';
 import type { Db } from '../db/index.js';
 import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row-mapping.js';
 import { NotFoundError, ValidationError } from './transaction-errors.js';
@@ -22,7 +23,7 @@ export class NetAssetHistoryService {
       }
     }
     const rawMonths = query['months'] ?? '6';
-    if (typeof rawMonths !== 'string' || !/^[1-9]d?$/.test(rawMonths) || Number(rawMonths) > 60) {
+    if (typeof rawMonths !== 'string' || !/^[1-9][0-9]?$/.test(rawMonths) || Number(rawMonths) > 60) {
       throw new ValidationError('months 必须为 1 至 60。');
     }
     const months = Number(rawMonths);
@@ -43,6 +44,10 @@ export class NetAssetHistoryService {
         const available = this.db.prepare(
           'SELECT id, name, disabled, include_in_assets, initial_balance_cents FROM accounts WHERE deleted = 0 ORDER BY sort_order, name, id',
         ).all() as AccountRow[];
+        const { movements, positions } = readLoanMovements(this.db);
+        for (const position of positions) {
+          available.push({ ...position, disabled: 0, include_in_assets: 1, initial_balance_cents: 0 });
+        }
         if (accountId !== undefined && !available.some((row) => row.id === accountId)) throw new NotFoundError('Account not found.');
         const accounts = available.filter((row) => accountId === undefined ? row.include_in_assets === 1 : row.id === accountId);
         const ids = new Set(accounts.map((row) => row.id));
@@ -59,7 +64,8 @@ export class NetAssetHistoryService {
           accounts: accounts.map((row) => ({ id: row.id, initialBalanceCents: row.initial_balance_cents })),
           transactions: transactions.filter((row) => ids.has(row.account_id)).map((row) => ({ ...mapLedgerTransactionRow(row), accountId: row.account_id })),
           salaries: salaries.filter((row) => ids.has(row.account_id)).map((row) => ({ accountId: row.account_id, amountCents: row.amount_cents, date: row.date })),
-          transfers: transfers.filter((row) => ids.has(row.from_account_id) || ids.has(row.to_account_id)).map((row) => ({ fromAccountId: row.from_account_id, toAccountId: row.to_account_id, amountCents: row.amount_cents, date: row.date })),
+          transfers: transfers.filter((row) => ids.has(row.from_account_id) || ids.has(row.to_account_id)).map((row) => ({ fromAccountId: row.from_account_id, toAccountId: row.to_account_id, amountCents: row.amount_cents, date: row.date }))
+            .concat(movements.filter(row => ids.has(row.fromAccountId) || ids.has(row.toAccountId))),
           adjustments: adjustments.filter((row) => ids.has(row.account_id)).map((row) => ({ accountId: row.account_id, amountCents: row.adjustment_cents, date: row.recorded_at, reversedAt: row.reversed_at })),
         };
         const instants = [boundaries[0]! - 1, ...boundaries.slice(1).map((end) => Math.min(end - 1, now)), now, ALL_DATES];

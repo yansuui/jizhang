@@ -4,8 +4,9 @@ import Charts
 @MainActor struct LedgerNetAssetHistoryView: View {
     @ObservedObject var api: APIClient
     var initialAccountID: String?
+    var initialFilter: LedgerNetAssetHistoryFilter?
     var body: some View {
-        NetAssetHistoryContent(api: api, initialAccountID: initialAccountID).id(api.identity)
+        NetAssetHistoryContent(api: api, initialFilter: initialFilter ?? .init(accountID: initialAccountID)).id(api.identity)
     }
 }
 
@@ -26,9 +27,9 @@ private struct NetAssetHistoryReadKey: Equatable {
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
 
-    init(api: APIClient, initialAccountID: String?) {
+    init(api: APIClient, initialFilter: LedgerNetAssetHistoryFilter) {
         self.api = api
-        _filter = State(initialValue: LedgerNetAssetHistoryFilter(accountID: initialAccountID))
+        _filter = State(initialValue: initialFilter)
     }
     private var displayed: LedgerNetAssetHistory? { resource.value.flatMap { $0.filter == filter ? $0.value : nil } }
     private var serverMonth: String {
@@ -40,7 +41,7 @@ private struct NetAssetHistoryReadKey: Equatable {
         List {
             Section {
                 Picker("查看范围", selection: $filter.months) {
-                    ForEach([3, 6, 12, 24, 60], id: \.self) { Text("近 \($0) 个月").tag($0) }
+                    ForEach(Set([3, 6, 12, 24, 60, filter.months]).sorted(), id: \.self) { Text("近 \($0) 个月").tag($0) }
                 }
                 HStack {
                     Button { shift(-1) } label: { Label("前移", systemImage: "chevron.left") }

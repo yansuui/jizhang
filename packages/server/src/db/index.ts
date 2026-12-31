@@ -73,6 +73,9 @@ export function initializeDatabase(
   db: Db,
   dataDir: string | null,
 ): InitializeResult {
+  // Reject a misplaced shared file before private migrations, seeding or routes run.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('space_meta', 'identity_migrations')").get())
+    throw new Error('The selected database is not a personal ledger.');
   const migrations = runMigrations(db, dataDir);
   const seed = seedDatabase(db);
   return { migrations, seed };

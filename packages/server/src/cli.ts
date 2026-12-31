@@ -27,8 +27,8 @@ const USAGE = `Usage: node dist/cli.js <command> [args]
 Commands:
   set-password                  Offline account bootstrap/password rotation (interactive).
   backup-all <dir>               Offline verified snapshot of identity and every ledger.
-  verify-all <bundle-dir>        Verify hashes, schemas and every account binding.
-  restore-all <bundle> <dir>     Restore into a new/empty directory; revoke sessions.
+  verify-all <bundle-dir>        Verify hashes, schemas, account and space bindings.
+  restore-all <bundle> <dir>     Restore into a new/empty directory and revoke sessions and shared access.
   backup <dir> [retain-days]     Legacy single-user database backup only.
   verify <file.db>               Verify one SQLite file (not full-system recovery).
   restore <file.db>              Legacy single-user restore only; stop writers first.

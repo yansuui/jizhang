@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>消费异常提醒 · 记账交互预览</title>
+<style>
+:root {
+  color-scheme:light;
+  --bg:#f2f5ef; --card:#fff; --ink:#172e25; --text:#4f655b; --accent:#166246;
+  --line:#dce6dd; --wash:#e5efe5; --mark:#e2f4e8; --hero:#173e32; --lime:#dbf9a6;
+  --shadow:0 4px 20px #123a2208; --outline:#1f8659;
+}
+:root.dark {
+  color-scheme:dark;
+  --bg:#101914; --card:#1d2a23; --ink:#edf7ef; --text:#b7cbbe; --accent:#a6e6b3;
+  --line:#364b3c; --wash:#263a2d; --mark:#2b4537; --hero:#244535; --lime:#dcffa4;
+  --shadow:none; --outline:#a3f6be;
+}
+:root.large {font-size:21px}
+* {box-sizing:border-box}
+body {margin:0; color:var(--ink); background:var(--bg); font:1rem/1.52 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+main {max-width:470px; margin:auto; padding:8px clamp(12px,4vw,18px) 32px}
+h1,h2,h3,p,dl,dd {margin:0}
+h1 {font-size:1.11rem; line-height:1.3; letter-spacing:-.025em}
+h2 {font-size:1.17rem}
+h3 {font-size:1rem}
+p,small,footer,dt {display:block; color:var(--text); font-size:.84rem}
+b,strong {font-weight:680}
+button,input {font:inherit; min-height:44px; min-width:0; max-width:100%; color:var(--ink)}
+button,label {display:flex; align-items:center; gap:6px; cursor:pointer; font-size:.94rem; font-weight:600}
+button {background:none; color:var(--accent); border:0; padding:0; justify-content:center; line-height:1.42}
+button:hover:not(:disabled) {text-decoration:underline; text-underline-offset:4px}
+button:disabled {cursor:default; opacity:.5}
+:focus-visible {outline:3px solid var(--outline); outline-offset:2px}
+svg {display:block; height:1.28em; width:1.28em; flex:none; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+.mark {flex:none; display:grid; place-items:center; width:34px; height:34px; color:var(--accent); background:var(--mark); border-radius:12px}
+.tools,.row,header,.actions,.heading,.month,.summary,.hint,.entry,.brand {display:flex; align-items:center; justify-content:space-between; gap:10px}
+.row,.actions,.heading {flex-wrap:wrap}
+.tools {gap:3px; margin-bottom:6px; border-bottom:1px solid var(--line)}
+.tools button {font-size:.82rem; font-weight:540; padding:0 4px; min-width:44px}
+.tools button[aria-pressed=true] {color:var(--ink); font-weight:700}
+.tools svg {width:17px; height:17px}
+.brand,.scenarios {display:none}
+header,.dialogTitle {display:grid; grid-template-columns:minmax(50px,1fr) auto minmax(50px,1fr); gap:4px; align-items:center; text-align:center; margin-bottom:12px}
+header button:first-child,.dialogTitle button:first-child {justify-self:start; gap:1px}
+header button:last-child,.dialogTitle button:last-child {justify-self:end; min-width:44px}
+header button {font-size:.9rem}
+header button:last-child svg {font-size:1.16rem}
+section,dialog,.entry {padding:16px; border-radius:21px; background:var(--card); box-shadow:var(--shadow)}
+section,.entry {margin-bottom:14px}
+.month {padding-bottom:10px; border-bottom:1px solid #ffffff30}
+.month button {height:44px; width:44px; border-radius:50%; background:#ffffff12; color:white}
+.overview {background:var(--hero); color:white; padding:12px 16px 16px}
+.overview h2 {font-size:1.02rem}
+.summary {justify-content:flex-start; gap:12px; margin-top:14px}
+.summary b {color:var(--lime); font-size:1.23rem; line-height:1.4}
+.summary p {color:#e1ede5; font-size:.81rem; margin-top:2px}
+.summary .mark {color:var(--lime); background:#ffffff14; width:42px; height:42px; border-radius:50%; font-size:1.22rem}
+.heading {gap:6px; margin-bottom:8px}
+.heading h3,.entry span,.row span {display:flex; align-items:center; gap:9px}
+.heading strong {font-size:1.16rem; letter-spacing:-.018em}
+.review>small {margin-bottom:5px}
+.info {min-height:2em; padding-bottom:12px; line-height:1.63}
+.source {width:100%; text-align:left; justify-content:flex-start; padding:10px 0; gap:6px; border-top:1px solid var(--line); color:var(--ink); font-weight:540; font-size:.91rem}
+.source span {display:block; min-width:0}
+.source small {font-size:.78rem; margin-top:2px; font-weight:400}
+.source b {font-weight:600; margin-left:auto}
+.source svg,.entry>svg {color:var(--text); width:17px; height:17px}
+.review {padding-bottom:6px}
+.review .ignore {margin-left:auto; font-size:.84rem; font-weight:520}
+.review .bottom {border-top:1px solid var(--line)}
+.hint {justify-content:flex-start; align-items:flex-start; background:var(--wash); padding:12px; border-radius:15px; margin-bottom:14px}
+.hint svg {color:var(--accent); margin-top:1px}
+.entry {width:100%; text-align:left; color:var(--ink); font-size:1rem; min-height:98px}
+.entry small {font-weight:440; margin-top:5px}
+.blank {text-align:center; padding:28px 16px}
+.blank .mark {margin:0 auto 10px; width:48px; height:48px; border-radius:50%; font-size:1.3rem}
+.blank p,.explain p+p {margin-top:7px}
+.blank button {margin:8px auto 0}
+.explain {margin:16px 4px}
+footer {text-align:center; padding:8px 4px; font-size:.78rem}
+dialog {margin:auto; color:var(--ink); width:min(430px,calc(100% - 24px)); max-height:88vh; max-height:88dvh; border:1px solid var(--line); padding:0; overflow:auto}
+dialog::backdrop {background:#0a1a146e; backdrop-filter:blur(4px)}
+body:has(dialog[open]) {overflow:hidden}
+.dialogBody {padding:0 16px 16px}
+.dialogTitle {position:sticky; top:0; z-index:1; border-bottom:1px solid var(--line); background:var(--card); padding:8px 16px; margin-bottom:6px}
+.dialogTitle h2 {font-size:1.05rem}
+.dialogTitle button {font-size:.92rem}
+.confirm {padding:22px 18px 14px}
+.confirm p {margin:8px 0 20px}
+.actions button {flex:1; min-width:5em; border-radius:14px; background:var(--wash)}
+.actions .primary {background:var(--hero); color:var(--lime)}
+.billAmount {display:block; font-size:1.76rem; margin:14px 0; letter-spacing:-.03em}
+dl>div {padding:11px 0; border-top:1px solid var(--line); font-size:.94rem}
+.field {margin-top:12px; padding-top:6px; border-top:1px solid var(--line)}
+label {justify-content:space-between; min-height:44px}
+input[type=checkbox] {margin:0; appearance:none; flex:none; position:relative; width:49px; height:29px; min-height:29px; background:var(--text); border-radius:16px; cursor:pointer}
+input[type=checkbox]:checked {background:#247953}
+.dark input[type=checkbox] {background:#708078}
+.dark input[type=checkbox]:checked {background:#2c9260}
+input[type=checkbox]::after {position:absolute; content:""; top:2px; left:2px; background:#fff; width:25px; height:25px; border-radius:50%}
+input[type=checkbox]:checked::after {left:22px}
+input[type=text] {width:100%; border:1px solid var(--line); border-radius:12px; padding:10px; background:var(--bg); margin:4px 0 7px}
+input[type=text]:invalid {border-color:#c56b3f}
+.field p {font-size:.8rem}
+#estimate {background:var(--wash); border-radius:12px; padding:12px; margin-top:16px}
+.large .source {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px}
+.large .source b {margin-left:0; grid-area:2/1}
+.large .source svg {grid-column:2; grid-row:1/3}
+.large .heading {align-items:flex-start; flex-direction:column}
+.large .tools {flex-wrap:wrap}
+.large .tools button {font-size:.76rem}
+.large h1 {font-size:1rem}
+@media (max-width:390px) {
+  .tools svg,.large .summary .mark {display:none}
+  .large header button:first-child {font-size:.8rem}
+  section,.entry {padding-left:14px; padding-right:14px}
+  .large .dialogTitle {padding:8px 12px}
+}
+@media (min-width:850px) {
+  main {max-width:860px; padding:40px 30px; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,440px); align-items:start; gap:64px}
+  aside {position:sticky; top:56px}
+  .brand {display:flex; justify-content:flex-start; margin-bottom:22px; font-size:1.03rem; color:var(--accent)}
+  .brand .mark {background:var(--hero); color:var(--lime); width:40px; height:40px}
+  .tools {display:grid; grid-template-columns:1fr 1fr; gap:9px; border:0}
+  .tools button {padding:0 6px; background:var(--card); border-radius:15px; font-size:.84rem}
+  .tools button[aria-pressed=true] {background:var(--hero); color:var(--lime)}
+  .scenarios {display:block; margin-top:28px}
+  .scenarios button {width:100%; justify-content:space-between; padding:0 12px; margin:5px 0; border-radius:14px; font-weight:500}
+  .scenarios [aria-current=true] {background:var(--wash); font-weight:680}
+  .scenarios p {padding:8px 4px}
+}
+</style>
+</head>
+<body>
+<main>
+  <aside>
+    <div class="brand"><span class="mark" data-icon="book"></span><b>记账 · 交互预览</b></div>
+    <nav class="tools" aria-label="预览选项">
+      <button id="privacy" aria-pressed="false"></button>
+      <button id="dark" aria-pressed="false"></button>
+      <button id="large" aria-pressed="false"></button>
+      <button id="reset"></button>
+    </nav>
+    <nav class="scenarios" aria-label="示例月份">
+      <h2>试试不同月份</h2>
+      <p>按默认设置核对以下场景。</p>
+      <button data-month="12">12 月<span>四类提醒</span></button>
+      <button data-month="11">11 月<span>跨月重复</span></button>
+      <button data-month="10">10 月<span>样本不足</span></button>
+      <button data-month="7">7 月<span>空白账本</span></button>
+      <p>数据仅供演示。设置和忽略只在本次预览中生效。</p>
+    </nav>
+  </aside>
+  <div>
+    <div id="screen"></div>
+    <footer>固定样例 · 仅在此页生效，不会改动账本</footer>
+  </div>
+</main>
+<dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+<script>
+'use strict'
+const paths = {
+  left:'M15 5l-7 7 7 7', right:'M9 5l7 7-7 7',
+  book:'M19 3H7a3 3 0 0 0-3 3v13a3 3 0 0 1 3-3h12V3m0 13v5H7a3 3 0 0 1-3-2M9 8h6m-6 4h4',
+  eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  hidden:'M3 3l18 18M6 6Q4 7 2 12s4 7 10 7q3 0 5-2M10 5q7-1 12 7l-2 3',
+  moon:'M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11z', type:'M2 18l4-10 4 10m-6-4h5m1 4 6-15 6 15m-10-5h8',
+  reset:'M3 4v6h6M3 10a9 9 0 1 1 1 7',
+  sliders:'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h3m4 0h11M7 6a2 2 0 1 1 4 0 2 2 0 1 1-4 0M14 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0M6 18a2 2 0 1 1 4 0 2 2 0 1 1-4 0',
+  bell:'M12 4a7 7 0 0 0-7 7v3l-2 4h18l-2-4v-3q0-1-.2-2M10 21q2 2 4 0M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  large:'M2 5h20v14H2zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 12h.1M18 12h.1',
+  duplicate:'M9 3h10q2 0 2 2v10H9zM5 8H3v13h13v-2',
+  spike:'M3 3v18h18M7 15l5-5 3 3 6-7m-5 0h5v5',
+  budget:'M4 18a10 10 0 1 1 16 0M12 5v2m-7 3 2 1m10-1 2-1m-7 6 4-7M14 15a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  ignore:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12h8',
+  ok:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+  lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3'
+}
+const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"/></svg>`
+const mark = name => `<span class="mark">${icon(name)}</span>`
+const get = id => document.getElementById(id)
+const app = get('screen'), sheet = get('sheet')
+document.querySelector('[data-icon="book"]').innerHTML = icon('book')
+const money = cents => '¥' + (BigInt(cents) / 100n).toLocaleString('en-US') + '.' + String(cents % 100).padStart(2,'0')
+const names = {large:'大额支出', duplicate:'疑似重复', spike:'分类突增', budget:'预算风险'}
+const defaults = {enabled:true,large:100000,duplicate:5,spike:200,budget:80}
+let settings = {...defaults}, month = 12, hidden = false, plan = false
+const ignored = new Set()
+
+// The fixture contains only posted expenses. Dates and labels use Beijing local time.
+const expenses = []
+function expense(date, time, cents, category, account, note) {
+  const stamp = Date.parse(`2026-${date}T${time}:00+08:00`)
+  expenses.push({id:expenses.length, month:Number(date.slice(0,2)), date:date.replace('-','/'), time,
+    cents, category, account, note, stamp})
+}
+for (const [key, amounts] of [['09',[13000,15000,16000]],['10',[20000,13000,10000]],
+                                ['11',[14000,18000,13000]],['12',[28000,35000,27000]]]) {
+  amounts.forEach((cents,i) => expense(key+'-'+['05','12','20'][i], '17:28', cents, '超市', '储蓄卡', '每周采购'))
+}
+expense('08-02','09:18',3000,'咖啡','储蓄卡','早餐咖啡')
+expense('10-03','14:05',59000,'演出','信用卡','音乐会')
+expense('10-26','11:00',78000,'演出','信用卡','舞台剧')
+expense('10-31','23:58',2600,'出行','储蓄卡','出租车')
+expense('11-01','00:01',2600,'出行','储蓄卡','出租车')
+expense('12-03','18:20',59000,'交通','信用卡','高铁票')
+expense('12-07','10:06',67400,'交通','信用卡','返程车票')
+expense('12-27','12:30',6800,'餐饮','储蓄卡','午餐')
+expense('12-27','12:32',6800,'餐饮','储蓄卡','午餐')
+expense('12-29','15:16',120000,'数码','信用卡','降噪耳机')
+const budgets = {8:[['咖啡',0]],12:[[null,400000],['超市',120000]]}
+const total = rows => rows.reduce((sum,x) => sum + x.cents,0)
+function alerts(m, rules=settings) {
+  if (!rules.enabled) return []
+  const current = expenses.filter(x => x.month === m).sort((a,b) => b.stamp-a.stamp)
+  const result = []
+  function append(kind,rows,cents,base,category) {
+    // Keep an ignored item hidden across toggles, but not after a threshold change.
+    const scope = kind === 'large' || kind === 'duplicate' ? rows.map(x => x.id) : [category]
+    const id = [m,kind,rules[kind],...scope].join('/')
+    if (!ignored.has(id)) result.push({id,kind,rows:rows.slice(0,3),cents,base,category})
+  }
+  for (const x of current) {
+    if (rules.large && x.cents >= rules.large) append('large',[x],x.cents,rules.large,x.category)
+    if (rules.duplicate) {
+      const previous = expenses.filter(y => y.stamp < x.stamp && x.category === y.category &&
+        x.cents === y.cents && x.account === y.account).sort((a,b) => b.stamp-a.stamp)[0]
+      if (previous && x.stamp-previous.stamp <= rules.duplicate*60000) {
+        append('duplicate',[x,previous],x.cents,null,x.category)
+      }
+    }
+  }
+  if (rules.spike) for (const category of new Set(current.map(x => x.category))) {
+    const samples = [0,1,2,3].map(n => expenses.filter(x => x.category === category && x.month === m-n).sort((a,b) => b.stamp-a.stamp))
+    if (samples.some(items => items.length < 3)) continue
+    const prior = total(samples.slice(1).flat()), amount = total(samples[0])
+    if (amount*300 >= prior*rules.spike) append('spike',samples[0],amount,Math.floor(prior/3),category)
+  }
+  if (rules.budget) for (const [category,limit] of budgets[m] || []) {
+    const rows = current.filter(x => !category || x.category === category)
+    if (rows.length && total(rows)*100 >= rules.budget*limit) append('budget',rows,total(rows),limit,category)
+  }
+  const order = Object.keys(names)
+  return result.sort((a,b) => b.rows[0].stamp-a.rows[0].stamp || order.indexOf(a.kind)-order.indexOf(b.kind))
+}
+function explain(item) {
+  const {kind,rows,cents,base,category} = item
+  if (kind==='large') return `${category}单笔支出达到 ${money(base)} 的提醒金额。`
+  if (kind==='duplicate') {
+    const difference = (rows[0].stamp-rows[1].stamp)/60000
+    return `同一账户、分类和金额，两笔相隔 ${difference} 分钟。请核对是否重复记账。`
+  }
+  if (kind==='spike') return `${category}支出达到前三个月月均的 ${(100*cents/base).toFixed(1)}%。此前月均 ${money(base)}。`
+  const label = category ? category+'预算' : '月预算'
+  return base === 0 ? label+'为零，本月已有支出。' : `${label} ${money(base)}，已用 ${(100*cents/base).toFixed(1)}%，达到 ${settings.budget}% 的提醒比例。`
+}
+function card(item,index) {
+  const {kind,rows,cents} = item
+  const name = `<h3>${mark(kind)}${names[kind]}</h3>`
+  if (hidden) return `<section class="heading">${name}<span aria-label="金额已隐藏">••••</span></section>`
+  const links = rows.map(x => `<button class="source" data-bill="${x.id}">
+    <span>${x.category} · ${x.account}<small>${x.date} ${x.time}</small></span>
+    <b>${money(x.cents)}</b>${icon('right')}</button>`).join('')
+  return `<section class="review" data-kind="${kind}">
+    <div class="heading">${name}<strong>${kind==='duplicate'?'每笔 ':''}${money(cents)}</strong></div>
+    <p class="info">${explain(item)}</p>
+    ${['spike','budget'].includes(kind)?'<small>最近的相关支出</small>':''}
+    ${links}
+    <div class="bottom"><button class="ignore" data-ignore="${index}">${icon('ignore')}忽略这条提醒</button></div>
+  </section>`
+}
+function renderTools() {
+  const root = document.documentElement
+  function toggle(id,symbol,on,label) {
+    get(id).setAttribute('aria-pressed',String(on))
+    get(id).innerHTML = icon(symbol)+label
+  }
+  const dark = root.classList.contains('dark'), large = root.classList.contains('large')
+  toggle('privacy',hidden?'hidden':'eye',hidden,hidden?'显示金额':'隐藏金额')
+  toggle('dark','moon',dark,dark?'浅色':'深色')
+  toggle('large','type',large,large?'常规字':'大字号')
+  get('reset').innerHTML = icon('reset')+'重置示例'
+  document.querySelectorAll('[data-month]').forEach(btn => {
+    btn.setAttribute('aria-current',String(!plan && month===Number(btn.dataset.month)))
+  })
+}
+function render() {
+  renderTools()
+  if (plan) {
+    const count = alerts(12).length
+    const summary = !settings.enabled ? '提醒已关闭' : count ? `本月有 ${count} 条待核对` : '本月暂无提醒'
+    app.innerHTML = `<header><span></span><h1>四用途资金</h1><span></span></header>
+      <section class="overview">
+        <div class="summary">${mark('budget')}<div><b>月度预算</b>
+        <p>${hidden?'金额已隐藏':'本月已用 '+money(total(expenses.filter(x => x.month===12)))+' · 预算 '+money(400000)}</p></div></div>
+      </section>
+      <button class="entry" id="enter"><span>${mark('bell')}<span style="display:block">消费异常提醒<small>${summary}</small></span></span>${icon('right')}</button>
+      <p>计划页局部预览 · 2026 年 12 月</p>`
+    return
+  }
+  const items = alerts(month), disabled = !settings.enabled || !Object.keys(names).some(k => settings[k])
+  const label = disabled?'提醒已关闭':items.length?items.length+' 条待核对':'暂无提醒'
+  const blank = !items.length ? `<section class="blank">
+    ${mark(disabled?'bell':'ok')}
+    <h3>${disabled?'消费异常提醒已关闭':month===7?'本月没有支出记录':'本月没有待核对的提醒'}</h3>
+    <p>${disabled?'你可以在提醒设置中重新开启。':!hidden && month===10 && settings.spike?'演出类支出只有两笔，未触发分类突增提醒。':'切换月份可以查看其他记录。'}</p>
+    ${hidden?'':'<button data-settings>提醒设置</button>'}</section>`:''
+  app.innerHTML = `<header>
+    <button id="back">${icon('left')}计划</button><h1>消费异常提醒</h1>
+    <button id="settings" data-settings aria-label="提醒设置" ${hidden?'disabled':''}>${icon('sliders')}</button>
+  </header>
+  <section class="overview">
+    <div class="month">
+      <button id="previous" aria-label="上个月" ${month===7?'disabled':''}>${icon('left')}</button>
+      <h2>2026 年 ${month} 月</h2>
+      <button id="next" aria-label="下个月" ${month===12?'disabled':''}>${icon('right')}</button>
+    </div>
+    <div class="summary">${mark('bell')}<div><b>${label}</b><p>提醒仅供核对，不会改动账单。</p></div></div>
+  </section>
+  ${hidden?`<p class="hint">${icon('lock')}金额已隐藏。显示金额后可核对原单、忽略提醒或调整设置。</p>`:''}
+  ${items.map(card).join('') || blank}
+  <div class="explain">
+    <p>按北京时间自然月统计已记的全部支出，含未来日期的账单。退款不冲减支出，转账不计入。</p>
+    <p>当月与前三个月的同类支出每月都至少有三笔时，才检查分类突增。汇总提醒最多列出最近三笔原单。</p>
+  </div>`
+}
+
+function showSheet(content) {
+  sheet.innerHTML = content
+  sheet.showModal()
+  sheet.scrollTop = 0
+}
+function showBill(x) {
+  showSheet(`<div class="dialogTitle"><span></span><h2 id="sheetTitle">原账单</h2><button data-close>完成</button></div>
+    <div class="dialogBody">
+      <strong class="billAmount">−${money(x.cents)}</strong>
+      <dl>${[['分类',x.category],['账户',x.account],['记账时间','2026/'+x.date+' '+x.time],['备注',x.note]]
+        .map(([key,value]) => `<div class="row"><dt>${key}</dt><dd>${value}</dd></div>`).join('')}</dl>
+      <p>北京时间 · 仅供核对</p>
+    </div>`)
+}
+function confirmIgnore(item) {
+  showSheet(`<div class="confirm"><h2 id="sheetTitle">忽略这条提醒？</h2>
+    <p>仅隐藏本次「${names[item.kind]}」提醒。原账单和预算保持不变。</p>
+    <div class="actions"><button data-close autofocus>取消</button><button class="primary" id="confirm">确认忽略</button></div></div>`)
+  get('confirm').onclick = () => {
+    ignored.add(item.id)
+    sheet.close()
+    render()
+    get('settings').focus({preventScroll:true})
+  }
+}
+const details = {
+  large: ['单笔金额（元）','从 0.01 元起，最多两位小数。'],
+  duplicate: ['间隔（分钟）','1 至 60 分钟。同账户、同分类、同金额的相邻两笔，跨月时归入较晚的一月。'],
+  spike: ['达到前三月月均的百分比','101% 至 1000%。当月和前三个月每月都需至少三笔同类支出。'],
+  budget: ['预算使用百分比','1% 至 100%。月预算和分类限额分别检查，明确设为零的预算有支出即提醒。']
+}
+function showSettings() {
+  const toggle = (key,title,checked) => `<label for="use-${key}">${title}<input type="checkbox" role="switch" id="use-${key}" ${checked?'checked':''}></label>`
+  function field(key) {
+    const n = settings[key] ?? defaults[key]
+    const value = key==='large' ? money(n).slice(1).replaceAll(',','') : n
+    return `<div class="field">
+      ${toggle(key,names[key],settings[key]!==null)}
+      <div id="panel-${key}">
+        <small id="label-${key}">${details[key][0]}</small>
+        <input id="value-${key}" type="text" inputmode="${key==='large'?'decimal':'numeric'}" required
+          value="${value}" maxlength="20" aria-labelledby="label-${key}" aria-describedby="hint-${key}">
+        <p id="hint-${key}">${details[key][1]}</p>
+      </div>
+    </div>`
+  }
+  showSheet(`<form id="preferences">
+    <div class="dialogTitle"><button type="button" data-close>取消</button><h2 id="sheetTitle">提醒设置</h2><button id="save">保存</button></div>
+    <div class="dialogBody">
+      ${toggle('enabled','启用消费异常提醒',settings.enabled)}
+      <p>设置适用于所有月份。提醒仅在应用内显示。</p>
+      <div id="rules">${Object.keys(names).map(field).join('')}</div>
+      <p id="estimate" aria-live="polite"></p>
+    </div>
+  </form>`)
+  function update() {
+    const draft = {enabled:get('use-enabled').checked}
+    get('rules').hidden = !draft.enabled
+    for (const key of Object.keys(names)) {
+      const active = get('use-'+key).checked
+      const input = get('value-'+key), value = input.value.trim()
+      get('panel-'+key).hidden = !active
+      input.disabled = !draft.enabled || !active
+      if (input.disabled) {
+        draft[key] = draft.enabled ? null : settings[key]
+        continue
+      }
+      if (key==='large') {
+        const [whole,fraction=''] = value.split('.')
+        draft[key] = /^\d{1,14}(\.\d{1,2})?$/.test(value) ? Number(whole + fraction.padEnd(2,'0')) : NaN
+      } else {
+        draft[key] = /^\d+$/.test(value) ? Number(value) : NaN
+      }
+      const [min,max] = {large:[1,Number.MAX_SAFE_INTEGER],duplicate:[1,60],spike:[101,1000],budget:[1,100]}[key]
+      const valid = Number.isSafeInteger(draft[key]) && draft[key]>=min && draft[key]<=max
+      input.setCustomValidity(valid ? '' : details[key][1])
+    }
+    get('estimate').textContent = !get('preferences').checkValidity() ? '请检查输入范围。'
+      : draft.enabled ? `保存后，${month} 月有 ${alerts(month,draft).length} 条待核对。` : '关闭后保留原有阈值和已忽略的提醒。'
+    return draft
+  }
+  get('preferences').oninput = update
+  get('preferences').onsubmit = event => {
+    event.preventDefault()
+    const draft = update()
+    if (!get('preferences').reportValidity()) return
+    settings = draft
+    sheet.close()
+    render()
+    get('settings').focus()
+  }
+  update()
+}
+function changeMonth(m) {
+  month = m
+  plan = false
+  render()
+  window.scrollTo(0,0)
+}
+sheet.addEventListener('click',event => {
+  if (event.target.closest('[data-close]')) sheet.close()
+})
+sheet.addEventListener('close',() => { if (!sheet.open) sheet.replaceChildren() })
+app.addEventListener('click',event => {
+  const b = event.target.closest('button')
+  if (!b || b.disabled) return
+  if (b.id==='back') {plan=true; render(); get('enter').focus(); return}
+  if (b.id==='enter') return changeMonth(12)
+  if (b.id==='previous' || b.id==='next') {
+    changeMonth(month+(b.id==='previous' ? -1 : 1))
+    const target = get(b.id)
+    if (!target.disabled) target.focus({preventScroll:true})
+    return
+  }
+  if (hidden) return
+  if (b.hasAttribute('data-settings')) showSettings()
+  if (b.hasAttribute('data-bill')) showBill(expenses[Number(b.dataset.bill)])
+  if (b.hasAttribute('data-ignore')) confirmIgnore(alerts(month)[Number(b.dataset.ignore)])
+})
+for (const btn of document.querySelectorAll('[data-month]')) btn.onclick = () => changeMonth(Number(btn.dataset.month))
+for (const id of ['dark','large']) get(id).onclick = () => { document.documentElement.classList.toggle(id); renderTools() }
+get('privacy').onclick = () => {
+  if (sheet.open) sheet.close()
+  sheet.replaceChildren()
+  hidden = !hidden
+  render()
+}
+get('reset').onclick = () => {
+  settings = {...defaults}
+  ignored.clear()
+  changeMonth(12)
+}
+render()
+</script>
+</body>
+</html>

@@ -1,14 +1,17 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseCsvWithHeader } from '@jizhang/shared';
 import { buildApp } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { closeDatabase, initializeDatabase, openDatabase, type Db } from '../src/db/index.js';
 import { openIdentityStore, type IdentityStore } from '../src/identity/store.js';
 import { SESSION_COOKIE, type AuthedRequest } from '../src/plugins/auth.js';
+import { AI_PROVIDER_SETTING_KEY } from '../src/services/ai-types.js';
 import { AuthService } from '../src/services/auth-service.js';
 import { TenantContext, TenantContextManager } from '../src/tenancy/context.js';
 
@@ -134,6 +137,79 @@ describe('private account route ownership', () => {
     expect((await request(member, 'GET', '/api/v1/ledger-entries?kind=salary')).json().total).toBe(1);
   });
 
+  it('isolates fixed expenses, candidates and matching receipts by authenticated user', async () => {
+    const path = '/api/v1/recurring/fixed-expenses';
+    const base = { type: 0, amountCents: 1000, categoryId: 'builtin-expense-other', accountId: 'builtin-default-account' };
+    await request(member, 'POST', '/api/v1/recurring/rules', { ...base, name: '房租', frequency: 'monthly', anchorDate: NOW });
+    await request(member, 'POST', '/api/v1/transactions', { ...base, date: NOW });
+    await request(member, 'POST', path + '/actions', { action: 'generate', expectedUserId: memberId, operationId: randomUUID() });
+    const item = (await request(member, 'GET', path)).json().occurrences[0];
+    const url = path + '/candidates?occurrenceId=' + item.id;
+    const source = (await request(member, 'GET', url)).json().items[0];
+    expect((await request(owner, 'GET', path)).json()).toMatchObject({ userId: ownerId, items: [], occurrences: [] });
+    expect((await request(owner, 'GET', url)).statusCode).toBe(404);
+    const input = { action: 'match', operationId: randomUUID(), expectedUserId: memberId,
+      occurrenceId: item.id, expectedUpdatedAt: item.updatedAt, source };
+    expect((await request(owner, 'POST', path + '/actions', input)).statusCode).toBe(409);
+    expect((await request(member, 'POST', path + '/actions', input)).statusCode).toBe(201);
+    expect((await request(owner, 'GET', '/api/v1/financial-planning/operations/' + input.operationId)).statusCode).toBe(404);
+    expect((await request(member, 'GET', path)).json().actualCents).toBe(1000);
+  });
+
+  it('isolates savings targets, manual progress, settings and receipts', async () => {
+    const path = '/api/v1/financial-goals';
+    const operationId = randomUUID();
+    const payload = { expectedUserId: memberId, operationId, expectedRevision: 0, openingAt: NOW,
+      openingCents: 100, targetCents: 200, dueDay: '2027-01-31', reminderDays: 7 };
+    expect((await request(member, 'PUT', path + '/target', payload)).statusCode).toBe(200);
+    expect((await request(owner, 'PUT', path + '/target', payload)).statusCode).toBe(409);
+    expect((await request(owner, 'GET', path)).json()).toMatchObject({
+      userId: ownerId, savings: null, revision: 0, opening: { reserve: null },
+    });
+    expect((await request(owner, 'GET', path + '/operations/' + operationId)).statusCode).toBe(404);
+    expect((await request(member, 'GET', path + '/operations/' + operationId)).statusCode).toBe(200);
+    expect((await request(member, 'GET', path)).json()).toMatchObject({
+      userId: memberId, savings: { gapCents: 100, reminderDays: 7 }, revision: 1,
+    });
+  });
+
+  it('isolates installment options, plans, actions and operation receipts', async () => {
+    const path = '/api/v1/installments';
+    const card = (await request(member, 'POST', '/api/v1/accounts', { name: '示例卡', type: 2, initialBalanceCents: 0 })).json();
+    const setup = { expectedRevision: 0, expectedUpdatedAt: card.updatedAt, statementDay: 25, dueDay: 10, reminderDays: null };
+    expect((await request(member, 'PUT', '/api/v1/accounts/' + card.id + '/credit-card', setup)).statusCode).toBe(200);
+    const purchase = { accountId: card.id, type: 0, categoryId: 'builtin-expense-other', amountCents: 10001, date: NOW };
+    expect((await request(member, 'POST', '/api/v1/transactions', purchase)).statusCode).toBe(201);
+    const source = (await request(member, 'GET', path + '/options')).json().items[0];
+    const input = { expectedUserId: memberId, source, operationId: randomUUID(), periods: 3, feeCents: 5 };
+    const result = await request(member, 'POST', path, input);
+    expect(result.statusCode).toBe(201);
+    expect((await request(owner, 'GET', path)).json().items).toEqual([]);
+    expect((await request(owner, 'GET', path + '/options')).json().items).toEqual([]);
+    expect((await request(owner, 'GET', '/api/v1/financial-planning/operations/' + input.operationId)).statusCode).toBe(404);
+    const action = { operationId: randomUUID(), expectedUserId: ownerId, expectedRevision: 0, expectedRefundCents: 0, action: 'cancel' };
+    expect((await request(owner, 'POST', path + '/' + result.json().planId + '/actions', action)).statusCode).toBe(404);
+    expect((await request(member, 'GET', path)).json().items).toHaveLength(1);
+  });
+
+  it('isolates loan positions, events and receipts by authenticated user', async () => {
+    const path = '/api/v1/loans';
+    const account = (await request(member, 'GET', path)).json().accounts[0];
+    const body = { accountId: account.id, expectedUserId: memberId, expectedAccountUpdatedAt: account.updatedAt,
+      date: NOW - 100, principalCents: 50000, operationId: randomUUID() };
+    const created = await request(member, 'POST', path, { ...body, direction: 'lend', counterparty: '示例甲' });
+    expect(created.statusCode).toBe(201);
+    const own = (await request(owner, 'GET', path)).json();
+    expect(own).toMatchObject({ items: [], receivableCents: 0, payableCents: 0 });
+    expect((await request(owner, 'GET', '/api/v1/financial-planning/operations/' + body.operationId)).statusCode).toBe(404);
+    const pay = { ...body, operationId: randomUUID(), expectedRevision: 0, interestCents: 0,
+      accountId: own.accounts[0].id, expectedAccountUpdatedAt: own.accounts[0].updatedAt };
+    const target = path + '/' + created.json().loanId + '/repayments';
+    expect((await request(owner, 'POST', target, pay)).statusCode).toBe(409);
+    expect((await request(owner, 'POST', target, { ...pay, expectedUserId: ownerId })).statusCode).toBe(404);
+    expect((await request(member, 'GET', path)).json().receivableCents).toBe(50000);
+  });
+
   it('isolates credit card statements, settings and reminders by ledger', async () => {
     const created = await request(member, 'POST', '/api/v1/accounts', { name: '示例卡', type: 2, initialBalanceCents: -1200 });
     expect(created.statusCode).toBe(201);
@@ -148,6 +224,40 @@ describe('private account route ownership', () => {
     expect((await request(member, 'GET', list)).json().items).toMatchObject([
       { accountId: id, revision: 1, summary: { openingDueCents: 1200 } },
     ]);
+  });
+
+  it('keeps spending alerts, settings, original bills and dismissals in the signed-in ledger', async () => {
+    const path = '/api/v1/spending-alerts';
+    const bill = { date: NOW, type: 0, amountCents: 100_000, categoryId: 'builtin-expense-food', accountId: 'builtin-default-account' };
+    const created = (await request(member, 'POST', '/api/v1/transactions', bill)).json();
+    const userPage = (await request(member, 'GET', path)).json();
+    expect(userPage).toMatchObject({ userId: memberId, total: 1, items: [{ transactions: [{ id: created.id }] }] });
+    expect((await request(owner, 'GET', path)).json()).toMatchObject({ userId: ownerId, total: 0, items: [] });
+    expect((await request(owner, 'GET', '/api/v1/transactions/' + created.id)).statusCode).toBe(404);
+    const body = { expectedUserId: memberId, month: userPage.month, expectedRevision: 0 };
+    const settings = { ...userPage.settings, enabled: false };
+    const alertId = userPage.items[0].id;
+    expect((await request(owner, 'PUT', path + '/settings', { ...body, settings })).statusCode).toBe(409);
+    expect((await request(owner, 'PUT', path + '/ignore', { ...body, alertId })).statusCode).toBe(409);
+    expect((await request(owner, 'PUT', path + '/ignore', { ...body, expectedUserId: ownerId, alertId })).statusCode).toBe(409);
+    expect((await request(member, 'PUT', path + '/ignore', { ...body, alertId })).json()).toMatchObject({ total: 0, revision: 1 });
+    expect((await request(member, 'PUT', path + '/settings', { ...body, expectedRevision: 1, settings })).statusCode).toBe(200);
+    expect((await request(owner, 'POST', '/api/v1/transactions', bill)).statusCode).toBe(201);
+    expect((await request(owner, 'GET', path)).json()).toMatchObject({ total: 1, revision: 0, settings: { enabled: true } });
+    expect((await request(member, 'GET', path)).json()).toMatchObject({ total: 0, revision: 2, settings });
+    expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(-100_000);
+  });
+
+  it('isolates annual coverage and net asset changes even with identical default account IDs', async () => {
+    const url = '/api/v1/stats/report?kind=year&accountId=builtin-default-account';
+    const bill = await request(member, 'POST', '/api/v1/transactions', {
+      type: 0, accountId: 'builtin-default-account', amountCents: 4321, date: NOW, categoryId: 'builtin-expense-food',
+    });
+    expect(bill.statusCode).toBe(201);
+    expect((await request(owner, 'GET', url)).json()).toMatchObject({ summary: { expenseCents: 0 },
+      annual: { recordedMonths: 0, netAssets: { changeCents: 0 } } });
+    expect((await request(member, 'GET', url)).json()).toMatchObject({ summary: { expenseCents: 4321 },
+      annual: { recordedMonths: 1, netAssets: { changeCents: -4321 } } });
   });
 
   it('isolates net asset history and account contribution filters between users', async () => {
@@ -518,6 +628,52 @@ describe('private account route ownership', () => {
       expect(events.body).toContain('owner-only answer');
       expect((await request(member, 'GET', '/api/v1/assistant/conversations')).body).not.toContain('owner-only answer');
     } finally { release(); }
+  });
+
+  it('keeps the inviting admin and registered member separate in CSV exports and SQLite snapshots', async () => {
+    const ledgers = [
+      { cookie: owner, userId: ownerId, note: 'owner-entry', model: 'owner-model' },
+      { cookie: member, userId: memberId, note: 'member-entry', model: 'member-model' },
+    ];
+    // Both ledgers have the same built-in account and independently use the same operation ID.
+    const operationId = randomUUID();
+    for (const { cookie, note, model } of ledgers) {
+      const configured = await request(cookie, 'PUT', '/api/v1/ai/config', { enabled: false, model });
+      expect(configured.statusCode).toBe(200);
+      const created = await request(cookie, 'POST', '/api/v1/transactions', {
+        operationId, note, type: 0, amountCents: 250, date: NOW - 1000,
+        categoryId: 'builtin-expense-food', accountId: 'builtin-default-account', fundPurpose: null,
+      });
+      expect(created.statusCode).toBe(201);
+    }
+
+    for (const { cookie, userId, note, model } of ledgers) {
+      const csv = await request(cookie, 'GET', '/api/v1/export/transactions.csv');
+      expect(csv.statusCode).toBe(200);
+      expect(parseCsvWithHeader(csv.body).records).toMatchObject([{ note }]);
+      expect(csv.body).not.toContain(operationId);
+      for (const ledger of ledgers) expect(csv.body).not.toContain(ledger.model);
+
+      const backup = await request(cookie, 'POST', '/api/v1/backups');
+      expect(backup.statusCode).toBe(201);
+      const { fileName } = backup.json() as { fileName: string };
+      const file = join(identity.getLedger(userId)!.dataDir, 'backups', fileName);
+      const snapshot = new Database(file, { readonly: true, fileMustExist: true });
+      try {
+        expect(snapshot.prepare('SELECT note FROM transactions').all()).toEqual([{ note }]);
+        expect(snapshot.prepare(
+          "SELECT operation_id, actor_id, json_extract(response_json, '$.note') AS note FROM financial_operations",
+        ).all()).toEqual([{ operation_id: operationId, actor_id: userId, note }]);
+        expect(snapshot.prepare(
+          "SELECT json_extract(value_json, '$.model') AS model FROM settings WHERE key = ?",
+        ).all(AI_PROVIDER_SETTING_KEY)).toEqual([{ model }]);
+        expect(snapshot.prepare(
+          "SELECT name FROM sqlite_master WHERE name IN ('invitations', 'ledger_bindings')",
+        ).all()).toEqual([]);
+      } finally {
+        snapshot.close();
+      }
+    }
   });
 
   it('creates personal backups with no other ledger or central credentials', async () => {

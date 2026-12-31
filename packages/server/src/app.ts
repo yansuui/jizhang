@@ -9,12 +9,15 @@ import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest }
 import type { AppConfig } from './config.js';
 import { authModule } from './plugins/auth.js';
 import { registerBudgetRoutes } from './routes/budget.js';
+import { registerSpendingAlertsRoutes } from './routes/spending-alerts.js';
 import { registerMasterDataRoutes } from './routes/master-data.js';
 import { registerStatsRoutes } from './routes/stats.js';
 import { registerTrashRoutes } from './routes/trash.js';
 import { registerRecurringRoutes } from './routes/recurring.js';
 import { registerPortabilityRoutes } from './routes/portability.js';
 import { registerTransactionRoutes } from './routes/transactions.js';
+import { registerLoanRoutes } from './routes/loans.js';
+import { registerInstallmentRoutes } from './routes/installments.js';
 import { registerTransferRoutes } from './routes/transfers.js';
 import { registerAiRoutes } from './routes/ai.js';
 import { registerAssistantRoutes } from './routes/assistant.js';
@@ -164,10 +167,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         (instance) => registerTransactionRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerMasterDataRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerBudgetRoutes(instance, { db, tenants, now: options.now }),
+        (instance) => registerSpendingAlertsRoutes(instance, { db, tenants, now: options.now }),
         // Must be in this array, not a sibling `app.register`: a hook and the routes it should
         // protect have to share an encapsulation context, or the routes escape the guard
         // silently (`plugins/auth.ts`, and `spec/backend/index.md` "the most expensive
         // mistake"). Asserted endpoint-by-endpoint in `e2e-transfers.mjs`.
+        (instance) => registerLoanRoutes(instance, { db, tenants, now: options.now }),
+        (instance) => registerInstallmentRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerTransferRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerStatsRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerTrashRoutes(instance, { db, tenants, now: options.now }),

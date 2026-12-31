@@ -34,6 +34,10 @@ const EXPECTED_TABLES = [
   'budget_allocations',
   'budget_templates',
   'categories',
+  'installment_plans',
+  'installment_payments',
+  'loans',
+  'loan_repayments',
   'salary_records',
   'schema_migrations',
   'sessions',
@@ -73,6 +77,44 @@ function countRows(table: string): number {
 }
 
 describe('migrations', () => {
+  it('033 adds installment tables to an existing ledger and its pre-upgrade backup', () => {
+    runMigrations(db, null, MIGRATIONS.filter(row => row.version < 33));
+    db.exec("INSERT INTO accounts (id,name,type,initial_balance_cents,sort_order,is_builtin,deleted,updated_at) VALUES ('a','备用',1,1234,0,0,0,10)");
+    const upgrade = runMigrations(db, makeTempDir('installment-upgrade-'));
+    expect(upgrade.applied).toContain(33);
+    const restored = new Database(upgrade.backupPath!, { fileMustExist: true });
+    try {
+      expect(runMigrations(restored, null).applied).toContain(33);
+      for (const ledger of [db, restored]) {
+        expect(runMigrations(ledger, null).applied).toEqual([]);
+        expect(ledger.prepare('SELECT initial_balance_cents FROM accounts').pluck().get()).toBe(1234);
+        expect(ledger.prepare('SELECT COUNT(*) FROM installment_plans').pluck().get()).toBe(0);
+        expect(ledger.prepare('SELECT COUNT(*) FROM installment_payments').pluck().get()).toBe(0);
+      }
+    } finally {
+      restored.close();
+    }
+  });
+
+  it('032 adds empty loan tables to an existing ledger and its pre-upgrade backup', () => {
+    runMigrations(db, null, MIGRATIONS.filter(row => row.version < 32));
+    db.exec("INSERT INTO accounts (id,name,type,initial_balance_cents,sort_order,is_builtin,deleted,updated_at) VALUES ('a','备用',1,1234,0,0,0,10)");
+    const upgrade = runMigrations(db, makeTempDir('loan-upgrade-'));
+    expect(upgrade.applied).toContain(32);
+    const restored = new Database(upgrade.backupPath!, { fileMustExist: true });
+    try {
+      expect(runMigrations(restored, null).applied).toContain(32);
+      for (const ledger of [db, restored]) {
+        expect(runMigrations(ledger, null).applied).toEqual([]);
+        expect(ledger.prepare('SELECT initial_balance_cents FROM accounts').pluck().get()).toBe(1234);
+        expect(ledger.prepare('SELECT COUNT(*) FROM loans').pluck().get()).toBe(0);
+        expect(ledger.prepare('SELECT COUNT(*) FROM loan_repayments').pluck().get()).toBe(0);
+      }
+    } finally {
+      restored.close();
+    }
+  });
+
   it('030 preserves original counts across migration, sibling removal, restart and backup restore', () => {
     runMigrations(db, null, MIGRATIONS.filter((entry) => entry.version < 30));
     db.exec(`INSERT INTO refund_links (id,refund_tx_id,original_tx_id,created_at)

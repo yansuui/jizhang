@@ -74,6 +74,11 @@ private struct PlanFundGridLayout: Layout {
 @MainActor struct PlanView: View {
     @ObservedObject var api: APIClient
     @StateObject private var summary = LedgerResource<LedgerFundSummary>()
+    @StateObject private var spendingAlerts = LedgerResource<SpendingAlertsPage>()
+    @StateObject private var fixedExpenses = LedgerResource<FixedExpenseBook>()
+    @StateObject private var savings = LedgerResource<SavingsGoalBook>()
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.jizhangAccountScope) private var accountScope
     @StateObject private var configuration = LedgerResource<LedgerFundConfiguration>()
     @StateObject private var salaryEditor = PlanEditorState()
     @StateObject private var ratioEditor = PlanEditorState()
@@ -102,6 +107,9 @@ private struct PlanFundGridLayout: Layout {
                         .staggeredAppear(index: 0)
 
                     LedgerCard { MonthlyBudgetSummary(api: api) }
+                    LedgerCard { SpendingAlertsSummary(api: api, resource: spendingAlerts) }
+                    LedgerCard { FixedExpenseSummary(api: api, resource: fixedExpenses) }
+                    LedgerCard { SavingsGoalSummary(api: api, resource: savings) }
 
                     if let error = summary.error {
                         LedgerErrorView(message: error, showingPrevious: summary.value != nil) { Task { await loadSummary() } }
@@ -159,7 +167,20 @@ private struct PlanFundGridLayout: Layout {
         }
         .task { await loadSummary() }
         .task { await loadConfiguration() }
-        .refreshable { await loadSummary(); await loadConfiguration() }
+        .task(id: api.ledgerRevision) { await loadSavings() }
+        .task(id: api.ledgerRevision) { await loadFixedExpenses() }
+        .task(id: api.ledgerRevision) { await loadSpendingAlerts() }
+        .refreshable {
+            async let alerts: Void = loadSpendingAlerts()
+            await loadFixedExpenses(); await loadSavings(); await loadSummary(); await loadConfiguration()
+            await alerts
+        }
+        .onChange(of: phase) { _, value in
+            if value == .active {
+                Task { await loadSpendingAlerts() }
+                Task { await loadFixedExpenses(); await loadSavings() }
+            }
+        }
         .onChange(of: api.ledgerRevision) { _, _ in
             Task { await loadSummary(); await loadConfiguration() }
         }
@@ -546,6 +567,30 @@ private struct PlanFundGridLayout: Layout {
         .padding(12)
         .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(Rectangle())
+    }
+
+    private func loadSpendingAlerts() async {
+        await spendingAlerts.load { try await SpendingAlertsPage.fetch(api: api, scope: accountScope) }
+    }
+
+    private func loadFixedExpenses() async {
+        await fixedExpenses.load {
+            do {
+                let book: FixedExpenseBook = try await api.request(FixedExpenseBook.path, expectedStatus: 200)
+                guard book.valid else { throw LedgerDataError.invalidResponse }
+                return book
+            } catch let error as APIError where error.status == 404 {
+                throw APIError(status: 404, code: "UNAVAILABLE", message: "请升级服务端后查看固定支出。")
+            }
+        }
+    }
+
+    private func loadSavings() async {
+        await savings.load {
+            let book: SavingsGoalBook = try await api.request(SavingsGoalBook.path, expectedStatus: 200)
+            guard book.valid else { throw LedgerDataError.invalidResponse }
+            return book
+        }
     }
 
     private func loadSummary() async {

@@ -78,6 +78,12 @@ struct LedgerCardRepayment: Identifiable {
     let updatedAt: Int64
     let owner: UUID
 
+    @MainActor init(api: APIClient, installment: LedgerInstallment) {
+        id = installment.accountId
+        updatedAt = installment.accountUpdatedAt
+        owner = api.identity
+    }
+
     @MainActor init(api: APIClient, card: LedgerCreditCard) {
         id = card.id
         updatedAt = card.updatedAt

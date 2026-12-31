@@ -69,6 +69,21 @@ function onOrAfter(day: number, requested: number): number {
   return candidate < day ? clamped(month + 1) : candidate;
 }
 
+/** Re-evaluate the configured day each month, including after short months. */
+export function cardCycles(settings: CreditCardSettings, start: number, count: number) {
+  if (!isCreditCardSettings(settings) || !Number.isInteger(count) || count < 1 || count > 60) {
+    throw new RangeError('信用卡账期无效。');
+  }
+  let day = dayOf(start);
+  return Array.from({ length: count }, () => {
+    const close = onOrAfter(day, settings.statementDay);
+    day = close + DAY;
+    return {
+      statementDate: label(close), dueDate: label(onOrAfter(day, settings.dueDay)), closeAt: day - OFFSET - 1,
+    };
+  });
+}
+
 /**
  * Reconstruct each new statement amount once. Credits settle undated opening debt, then
  * the oldest outstanding statements, then the open cycle. Excess carries forward. Do

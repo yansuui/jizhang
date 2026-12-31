@@ -62,7 +62,7 @@ private struct RecurringPage {
     var body: some View {
         List {
             Section {
-                Text("规则仅生成待确认项，不影响余额。核对金额、日期和账户，确认后才入账。")
+                Text("规则仅生成待确认项，不影响余额。支出若已导入或手动记录，请到「计划 → 固定支出与订阅」关联已有账单。")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("生成到期待确认项") { Task { await mutate("/recurring/generate") } }
                     .disabled(busy || resource.loading || resource.value == nil)
@@ -108,7 +108,7 @@ private struct RecurringPage {
                 Button("删除规则", role: .destructive) { Task { await mutate("/recurring/rules/" + rule.id, method: "DELETE") } }
             }
         }
-        .confirmationDialog("确认后将按所示金额、日期、分类和账户入账。",
+        .confirmationDialog("确认后将按所示金额、日期、分类和账户新增账单。已入账时请勿重复确认。",
                             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), titleVisibility: .visible) {
             if let item = confirming {
                 Button("确认入账 " + LedgerFormat.money(item.amountCents)) {

@@ -167,6 +167,7 @@ struct LedgerStatisticsReport: Decodable {
     let expenseCategories: [Category]
     let incomeCategories: [Category]
     let trend: LedgerTrend
+    var annual: LedgerAnnualReport?
 
     func validated(for filter: LedgerStatisticsFilter) throws -> Self {
         guard filter.accountID == accountId, filter.period.matches(window),
@@ -197,6 +198,7 @@ struct LedgerStatisticsReport: Decodable {
                 !$0.id.isEmpty && $0.amountCents >= 0 && (0...1).contains($0.ratio)
             }) else { throw LedgerDataError.invalidResponse }
         }
+        try annual?.validate(self)
         return self
     }
 

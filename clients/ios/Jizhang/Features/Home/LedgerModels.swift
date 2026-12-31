@@ -48,12 +48,14 @@ struct LedgerTransaction: Codable, Identifiable {
 
     var fundPurposeRevision: Int64?
     var offlineEdit: LedgerOfflineEdit?
+    var loanId: String? = nil
+    var installmentId: String? = nil
 
     /// Splits can change without touching the expense's own updatedAt. Keep hydrated
     /// details only while the list still describes the same refund amounts and state.
     func refundSource(replacing cached: LedgerTransaction?) -> LedgerTransaction {
         guard refundDetails == nil, let cached, cached.refundDetails != nil, id == cached.id,
-              updatedAt == cached.updatedAt, amountCents == cached.amountCents,
+              installmentId == cached.installmentId, updatedAt == cached.updatedAt, amountCents == cached.amountCents,
               refundSummary == cached.refundSummary else { return self }
         return cached
     }
@@ -158,6 +160,7 @@ struct LedgerAccountBalance: Decodable, Identifiable {
     let expenseCents: Int64
     let salaryCents: Int64
     var adjustmentCents: Int64? = nil
+    var loanPrincipalCents: Int64? = nil
     let transferInCents: Int64
     let transferOutCents: Int64
     // Older servers still provide readable balances, without status management.
@@ -176,6 +179,8 @@ struct LedgerBalances: Decodable {
     let totalBalanceCents: Int64
     let totalAssetsCents: Int64
     let totalLiabilitiesCents: Int64
+    var receivableCents: Int64? = nil
+    var payableCents: Int64? = nil
 }
 
 struct LedgerMetadata {

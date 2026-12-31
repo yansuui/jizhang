@@ -30,6 +30,7 @@ import {
   MANUAL_GOAL_PROGRESS_CONTRACT_VERSION,
   ManualGoalProgressInputError,
   computeReserveProgress,
+  computeSavingsProgress,
   manualGoalBalanceAsOf,
   manualGoalPeriodTotals,
   manualGoalTotals,
@@ -38,6 +39,7 @@ import {
   requireManualGoal,
   requireManualGoalEntryKind,
   requireManualGoalNote,
+  requireSavingsTarget,
   replayManualGoalHistory,
   type ManualGoal,
   type ManualGoalEntryFact,
@@ -69,11 +71,13 @@ import {
   readGoalRevision,
   readOpening,
   readOpenings,
+  readSavingsTarget,
   runManualGoalOperation,
   softDeleteEntry,
   updateEntry,
   updateOpening,
   writeGoalRevision,
+  writeSavingsTarget,
   type ManualGoalEntryCursor,
   type ManualGoalEntryRow,
   type ManualGoalOperationRecord,
@@ -152,6 +156,8 @@ export interface FinancialGoalView {
   /** 全局目标状态修订号;写操作的 `expectedRevision` 就是它。 */
   readonly revision: number;
   readonly state: 'ready' | 'not-configured';
+  /** Only the current view has a personal target. Never project it into historical windows. */
+  readonly savings: ReturnType<typeof computeSavingsProgress> | null;
   readonly opening: {
     readonly reserve: FinancialGoalOpeningView | null;
     readonly investment: FinancialGoalOpeningView | null;
@@ -293,10 +299,14 @@ export class FinancialGoalsService {
 
   view(rawQuery: Record<string, unknown> = {}): FinancialGoalView {
     const calculatedAt = this.now();
-    return this.assembleView(this.parseWindow(rawQuery), calculatedAt);
+    return this.db.transaction(() => this.assembleView(this.parseWindow(rawQuery), calculatedAt))();
   }
 
   listEntries(rawQuery: Record<string, unknown> = {}): FinancialGoalEntryPageView {
+    return this.db.transaction(() => this.entryPage(rawQuery))();
+  }
+
+  private entryPage(rawQuery: Record<string, unknown>): FinancialGoalEntryPageView {
     const goalRaw = rawQuery['goal'];
     const goal =
       goalRaw === undefined || goalRaw === ''
@@ -341,6 +351,45 @@ export class FinancialGoalsService {
   }
 
   // ── 写入 ────────────────────────────────────────────────────────────────────
+
+  putTarget(rawBody: unknown): FinancialGoalWriteResult {
+    const { body, operationId, expectedRevision } = this.parseWriteBody(rawBody);
+    const allowed = ['operationId', 'expectedRevision', 'expectedUserId', 'targetCents',
+      'dueDay', 'reminderDays', 'openingCents', 'openingAt'];
+    if (body['expectedUserId'] === undefined || Object.keys(body).some((key) => !allowed.includes(key))) {
+      throw new FinancialInvalidError('Provide expectedUserId and only savings target fields.');
+    }
+    const target = this.sharedInput(() => requireSavingsTarget(body));
+    const opening = body['openingCents'] === undefined && body['openingAt'] === undefined ? null
+      : this.sharedInput(() => ({
+          openingCents: requireCents(body['openingCents'], 'openingCents'),
+          openingAt: requireEpochMs(body['openingAt'], 'openingAt', 1),
+        }));
+    const actorId = this.actorId();
+    const now = this.now();
+    return this.runWrite(
+      {
+        operationId, actorId, now, method: 'PUT', resource: `${FINANCIAL_GOALS_BASE}/target`,
+        canonicalPayload: { ...target, opening, expectedRevision },
+      },
+      () => {
+        this.assertRevision(expectedRevision);
+        const existing = readOpening(this.db, 'reserve');
+        if (existing === undefined) {
+          if (!opening || opening.openingAt > now) {
+            throw new FinancialInvalidError('Confirm the initial reserve and a non-future opening date.');
+          }
+          this.replay(opening, listLiveEntryRows(this.db, 'reserve').map(entryFactFromRow));
+          insertOpening(this.db, { goal: 'reserve', ...opening, actorId, operationId, now });
+        } else if (opening !== null) {
+          throw new FinancialRevisionConflictError('Correct the existing reserve opening separately.');
+        }
+        writeSavingsTarget(this.db, target, now);
+        writeGoalRevision(this.db, expectedRevision + 1, now);
+        return { statusCode: 200, response: { ...this.assembleView(null, now), entry: null } };
+      },
+    );
+  }
 
   putOpening(rawBody: unknown): FinancialGoalWriteResult {
     const { body, operationId, expectedRevision } = this.parseWriteBody(rawBody);
@@ -615,6 +664,12 @@ export class FinancialGoalsService {
           : this.investmentProgressView(investmentOpening, factsByGoal.investment, asOf),
     };
 
+    const target = window === null ? readSavingsTarget(this.db) : null;
+    const saved = progress.reserve?.balanceCents;
+    const savings = target && saved != null
+      ? this.mapFacts(() => computeSavingsProgress(target, saved, calculatedAt))
+      : null;
+
     let windowView: FinancialGoalWindowView | null = null;
     if (window !== null) {
       const reserve = this.mapFacts(() =>
@@ -662,6 +717,7 @@ export class FinancialGoalsService {
           investmentOpening === undefined ? null : this.openingView(investmentOpening),
       },
       progress,
+      savings,
       window: windowView,
     };
   }
@@ -841,6 +897,9 @@ export class FinancialGoalsService {
     expectedRevision: number;
   } {
     const body = requireObject(rawBody, 'The request body must be an object.');
+    if (body['expectedUserId'] !== undefined && body['expectedUserId'] !== this.actorId()) {
+      throw new FinancialRevisionConflictError('Reload the progress for the current user.');
+    }
     const operationId = requireFinancialOperationId(body['operationId']);
     const expectedRevision = requireSafeInteger(body['expectedRevision'], 'expectedRevision', 0);
     return { body, operationId, expectedRevision };

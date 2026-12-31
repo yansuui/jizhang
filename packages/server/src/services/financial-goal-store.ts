@@ -18,7 +18,7 @@
  * 与财务执行一致:键是 `operationId`,读取/比对都要求 `actorId` 相同;别人的
  * `operationId` 一律当作"不存在"(路由回 404),不泄露它存在过。
  */
-import type { ManualGoal } from '@jizhang/shared';
+import { requireSavingsTarget, type ManualGoal, type SavingsTarget } from '@jizhang/shared';
 import type { Db } from '../db/index.js';
 import {
   FinancialOperationMismatchError,
@@ -92,6 +92,26 @@ export function writeGoalRevision(db: Db, revision: number, now: number): void {
 // ---------------------------------------------------------------------------
 // 起始值
 // ---------------------------------------------------------------------------
+
+const SAVINGS_KEY = 'savings-target';
+
+export function readSavingsTarget(db: Db): SavingsTarget | null {
+  const row = db.prepare('SELECT value_json FROM settings WHERE key = ?').get(SAVINGS_KEY) as
+    { value_json: string } | undefined;
+  if (row === undefined) return null;
+  try {
+    return requireSavingsTarget(JSON.parse(row.value_json) as Record<string, unknown>);
+  } catch {
+    throw new FinancialUnavailableError();
+  }
+}
+
+export function writeSavingsTarget(db: Db, target: SavingsTarget, now: number): void {
+  db.prepare(
+    `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+  ).run(SAVINGS_KEY, JSON.stringify(target), now);
+}
 
 export function readOpenings(db: Db): Map<ManualGoal, ManualGoalOpeningRow> {
   const rows = db.prepare('SELECT * FROM manual_goal_openings').all() as ManualGoalOpeningRow[];

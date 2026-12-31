@@ -1079,6 +1079,93 @@ describe('GET /stats/report', () => {
   const other = 'other+account';
   const midnight = (day: string) => Date.parse(day + 'T00:00:00+08:00');
 
+  it('reconciles a closed annual report with all 12 months, categories, ledger and reconstructed net assets', async () => {
+    for (let month = 0; month < 12; month++) {
+      await recordSalary(500, Date.UTC(2023, month, 12));
+      await recordSalary(1000, Date.UTC(2024, month, 12));
+    }
+    const start = midnight('2024-01-01');
+    const end = midnight('2025-01-01');
+    await addTransaction({ type: 0, categoryId: FOOD, date: start - 1, amountCents: 600 });
+    await addTransaction({ type: 0, categoryId: FOOD, date: start - 2, amountCents: 400 });
+    const ids = (db.prepare('SELECT id FROM transactions').all() as { id: string }[]).map(row => row.id);
+    await addTransaction({ type: 1, categoryId: REFUND, isRefund: true, refundLinkedTxIds: ids, date: start, amountCents: 300 });
+    await addTransaction({ type: 0, categoryId: FOOD, date: midnight('2024-02-29'), amountCents: 2700 });
+    await addTransaction({ type: 1, categoryId: SALARY, date: end - 1, amountCents: 700 });
+    await addTransaction({ type: 0, categoryId: TRANSPORT, date: end - 1, amountCents: 550 });
+    await addTransaction({ type: 0, categoryId: FOOD, date: end, amountCents: 1700 });
+    const result = await get(path + '?kind=year&year=2024');
+    expect(result.annual).toMatchObject({ recordedMonths: 12, previousRecordedMonths: 12, comparable: true,
+      surplusRate: 0.75, futureEntryCount: 0,
+      netAssets: { complete: false, opening: { at: start - 1, netCents: 5000 },
+        closing: { at: end - 1, netCents: 14750 }, changeCents: 9750 } });
+    expect(result.summary).toMatchObject({ incomeCents: 13000, expenseCents: 3250, salaryIncomeCents: 12700,
+      refundIncomeCents: 300, netConsumptionCents: 2950, surplusCents: 9750 });
+    expect(result.changes.surplus).toEqual({ deltaCents: 4750, rate: 0.95 });
+    expect(result.expenseCategories).toMatchObject([{ categoryId: FOOD, amountCents: 2700 }, { categoryId: TRANSPORT, amountCents: 550 }]);
+    expect(result.trend.items).toHaveLength(12);
+    for (const key of ['incomeCents', 'expenseCents', 'refundIncomeCents', 'salaryIncomeCents', 'netConsumptionCents', 'surplusCents']) {
+      const field = key === 'expenseCents' ? 'netExpenseCents' : key;
+      expect(result.trend.items.reduce((sum: number, row: Record<string, number>) => sum + row[field]!, 0)).toBe(result.summary[key]);
+    }
+    const ledger = await get('/api/v1/ledger-entries?kind=cashflow&from=' + start + '&to=' + end);
+    expect(ledger.summary).toMatchObject({ incomeCents: 13000, expenseCents: 3250 });
+    expect((await get('/api/v1/ledger-entries?kind=refund&from=' + start + '&to=' + end)).total).toBe(1);
+  });
+
+  it('does not present missing years, a midyear start or a gap as a comparable year', async () => {
+    const read = () => get(path + '?kind=year&year=2025');
+    expect((await read()).annual).toMatchObject({ recordedMonths: 0, previousRecordedMonths: 0, comparable: false, surplusRate: null });
+    for (let month = 6; month < 12; month++) await recordSalary(100, Date.UTC(2025, month, 2));
+    expect((await read()).annual).toMatchObject({ recordedMonths: 6, comparable: false, surplusRate: null });
+    for (let month = 0; month < 6; month++) await recordSalary(100, Date.UTC(2025, month, 2));
+    expect((await read()).annual).toMatchObject({ recordedMonths: 12, comparable: false, surplusRate: 1 });
+    db.prepare('UPDATE salary_records SET deleted=1 WHERE date=?').run(Date.UTC(2025, 4, 2));
+    expect((await read()).annual).toMatchObject({ recordedMonths: 11, comparable: false, surplusRate: null });
+  });
+
+  it('keeps zero income, a negative surplus, and a nonpositive comparison baseline distinct', async () => {
+    for (let month = 0; month < 12; month++) {
+      for (const year of [2024, 2025]) {
+        await addTransaction({ type: 0, categoryId: FOOD, date: Date.UTC(year, month, 5), amountCents: 100 });
+      }
+    }
+    const url = path + '?kind=year&year=2025';
+    expect((await get(url)).annual).toMatchObject({ recordedMonths: 12, surplusRate: null });
+    await recordSalary(800, midnight('2025-06-01'));
+    const result = await get(url);
+    expect(result.annual).toMatchObject({ comparable: true, surplusRate: -0.5 });
+    expect(result.changes.surplus).toEqual({ deltaCents: 800, rate: null });
+    expect(result.changes.income).toEqual({ deltaCents: 800, rate: null });
+  });
+
+  it('uses the same clock as the report, distinguishes future dates, and leaves nonannual reports alone', async () => {
+    await recordSalary(100, NOW);
+    await recordSalary(450, NOW + 1000);
+    const result = await get(path + '?kind=year');
+    expect(result.summary.incomeCents).toBe(550);
+    expect(result.annual).toMatchObject({ recordedMonths: 1, comparable: false, surplusRate: null, futureEntryCount: 1,
+      netAssets: { opening: { at: midnight('2026-01-01') - 1 }, closing: { at: NOW, netCents: 100 }, changeCents: 100 } });
+    expect((await get(path + '?kind=year&year=2027')).annual).toMatchObject({ netAssets: null, comparable: false, surplusRate: null });
+    expect(await get(path + '?kind=month')).not.toHaveProperty('annual');
+  });
+
+  it('keeps the exact account on annual cashflows and assets, including transfers only in assets', async () => {
+    db.prepare("INSERT INTO accounts (id, name, type, include_in_assets, updated_at) VALUES (?, 'Other', 0, 0, ?)").run(other, NOW);
+    const date = midnight('2025-05-01');
+    db.prepare("INSERT INTO transfers (id, from_account_id, to_account_id, amount_cents, date, updated_at) VALUES ('move', ?, ?, 3000, ?, ?)")
+      .run(ACCOUNT, other, date, NOW);
+    await recordSalary(2000, date);
+    await addTransaction({ type: 0, categoryId: FOOD, date, accountId: other, amountCents: 750 });
+    const url = path + '?kind=year&year=2025';
+    const selected = await get(url + '&accountId=other%2Baccount');
+    expect(selected.summary).toMatchObject({ incomeCents: 0, expenseCents: 750 });
+    expect(selected.annual).toMatchObject({ recordedMonths: 1, netAssets: { changeCents: 2250 } });
+    expect((await get(url)).annual.netAssets.changeCents).toBe(-1000);
+    db.prepare('UPDATE accounts SET deleted=1 WHERE id=?').run(other);
+    expect(await get(url + '&accountId=other%2Baccount')).toMatchObject({ summary: { expenseCents: 750 }, annual: { netAssets: null } });
+  });
+
   it('keeps an exact account scope across comparison, income and expense rankings, salaries and all 12 months', async () => {
     const start = midnight('2024-01-01');
     const end = midnight('2025-01-01');

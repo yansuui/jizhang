@@ -166,7 +166,7 @@ private struct StatisticsRibbon: Shape {
                 if flow.deficit {
                     Text("缺口为支出超过收入的金额。").font(.footnote).foregroundStyle(.secondary)
                 }
-                if let rate = flow.rate {
+                if let rate = report.displaySurplusRate {
                     retention(rate)
                 }
             }

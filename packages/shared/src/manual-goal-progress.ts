@@ -429,30 +429,69 @@ export function computeReserveProgress(input: ReserveProgressInput): ReserveProg
   }
   const targetCents = Number(target);
 
-  const balanceBig = BigInt(balance);
-  const gap = targetCents > balance ? target - balanceBig : 0n;
-  const surplus = balance > targetCents ? balanceBig - target : 0n;
-
-  const rawProgress = (balanceBig * 10_000n) / target;
-  const progressBasisPoints = Number(rawProgress > 10_000n ? 10_000n : rawProgress);
-
+  const amounts = targetAmounts(balance, targetCents);
+  const { gapCents } = amounts;
   const reference = input.monthlyReferenceCents;
   const referenceCents =
     reference === null || reference === undefined ? null : requireCents(reference, 'monthlyReferenceCents');
   const conditionalContributionCount =
-    gap === 0n
+    gapCents === 0
       ? 0
       : referenceCents === null || referenceCents === 0
         ? null
-        : Math.ceil(Number(gap) / referenceCents);
+        : Math.ceil(gapCents / referenceCents);
 
   return {
     targetState: 'ready',
     targetCents,
-    progressBasisPoints,
-    progressPercent: Math.floor(progressBasisPoints / 100),
-    gapCents: Number(gap),
-    surplusCents: Number(surplus),
+    ...amounts,
+    progressPercent: Math.floor(amounts.progressBasisPoints / 100),
     conditionalContributionCount,
   };
+}
+
+function targetAmounts(balance: number, target: number) {
+  return {
+    gapCents: Math.max(0, target - balance),
+    surplusCents: Math.max(0, balance - target),
+    progressBasisPoints: Number(BigInt(Math.min(balance, target)) * 10_000n / BigInt(target)),
+  };
+}
+
+/** Explicit personal target for the existing reserve. Independent of monthly plan assumptions. */
+export interface SavingsTarget {
+  readonly targetCents: number;
+  readonly dueDay: string;
+  readonly reminderDays: number | null;
+}
+
+export function requireSavingsTarget(input: Record<string, unknown>): SavingsTarget {
+  const targetCents = requireCents(input['targetCents'], 'targetCents', 1);
+  const dueDay = input['dueDay'];
+  const reminderDays = input['reminderDays'];
+  if (typeof dueDay !== 'string' || !/^[2-9]\d{3}-\d{2}-\d{2}$/.test(dueDay)) {
+    fail('INVALID_DATE', 'dueDay must be a calendar date in YYYY-MM-DD format.');
+  }
+  const instant = Date.parse(dueDay + 'T00:00:00Z');
+  if (!Number.isFinite(instant) || new Date(instant).toISOString().slice(0, 10) !== dueDay) {
+    fail('INVALID_DATE', 'Invalid dueDay.');
+  }
+  if (reminderDays !== null && (typeof reminderDays !== 'number' ||
+      !Number.isInteger(reminderDays) || reminderDays < 0 || reminderDays > 30)) {
+    fail('INVALID_RANGE', 'reminderDays must be null or an integer from 0 to 30.');
+  }
+  return { targetCents, dueDay, reminderDays };
+}
+
+/** One current in-app reminder. The deadline includes the entire Beijing calendar day. */
+export function computeSavingsProgress(target: SavingsTarget, balanceCents: number, now: number) {
+  const settings = requireSavingsTarget({ ...target });
+  const amounts = targetAmounts(requireCents(balanceCents, 'balanceCents'), settings.targetCents);
+  const day = 86_400_000;
+  const today = Math.floor((requireEpochMs(now, 'now') + 8 * 3_600_000) / day);
+  const daysLeft = Date.parse(settings.dueDay + 'T00:00:00Z') / day - today;
+  const lead = settings.reminderDays;
+  const reminder = lead === null ? null : amounts.gapCents === 0 ? 'achieved'
+    : daysLeft < 0 ? 'overdue' : daysLeft === 0 ? 'today' : daysLeft <= lead ? 'soon' : null;
+  return { ...settings, ...amounts, daysLeft, reminder };
 }

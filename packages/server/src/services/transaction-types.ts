@@ -29,6 +29,8 @@ export interface RefundDetail {
 
 /** Wire/domain representation. Field names match the API contract (design.md §5). */
 export interface TransactionDto {
+  readonly loanId?: string;
+  readonly installmentId?: string;
   readonly id: string;
   readonly type: number;
   readonly amountCents: number;

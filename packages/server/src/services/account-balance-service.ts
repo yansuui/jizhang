@@ -6,7 +6,7 @@
  * owns rows, `shared` owns money (`spec/backend/index.md`: "The accounting rules live in
  * `@jizhang/shared`, not here. The server reads rows and hands them to pure functions").
  *
- * Four reads, one pass, no date filter — see the module comment on
+ * One consistent snapshot, no date filter — see the module comment on
  * `computeAccountBalances` for why the whole ledger counts rather than a window.
  *
  * Soft-deleted accounts are excluded from the query entirely, so their balance leaves the
@@ -17,6 +17,7 @@
  */
 import {
   computeAccountBalances,
+  loanPositions,
   computeBalanceSheet,
   type AccountAdjustmentLike,
   type AccountFlow,
@@ -24,6 +25,8 @@ import {
   type SalaryReceipt,
   type TransferLike,
 } from '@jizhang/shared';
+import { readLoanMovements } from './loan-movements.js';
+import { ValidationError } from './transaction-errors.js';
 import type { Db } from '../db/index.js';
 import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row-mapping.js';
 
@@ -39,6 +42,7 @@ export interface AccountBalanceDto {
   readonly incomeCents: number;
   readonly expenseCents: number;
   readonly salaryCents: number;
+  readonly loanPrincipalCents?: number;
   readonly adjustmentCents: number;
   /** Transfers received into this account. */
   readonly transferInCents: number;
@@ -53,9 +57,12 @@ export interface AccountBalanceDto {
 
 export interface AccountBalancesResult {
   readonly items: AccountBalanceDto[];
+  /** Outstanding principal positions are included in the totals, separate from real account items. */
+  readonly receivableCents?: number;
+  readonly payableCents?: number;
   /** The net: `totalAssetsCents − totalLiabilitiesCents`. May be negative. */
   readonly totalBalanceCents: number;
-  /** Money on hand: the sum of the positive balances. */
+  /** Positive balances including receivables. */
   readonly totalAssetsCents: number;
   /** Money owed, as a positive magnitude: the sum of the negative balances, negated. */
   readonly totalLiabilitiesCents: number;
@@ -106,11 +113,19 @@ export class AccountBalanceService {
    * Every live account's balance, in the management screen's own order
    * (`sort_order, name`), plus the balance-sheet total.
    *
-   * The total is summed from the per-account flows rather than re-aggregated over the raw
-   * rows, so the number on the home screen can never disagree with the rows printed under
-   * it.
+   * Combine the included account flows and the two outstanding loan positions.
+   * Both come from the same read snapshot, including when used inside a write.
    */
   balances(): AccountBalancesResult {
+    try {
+      return this.db.transaction(() => this.snapshot())();
+    } catch (error) {
+      if (error instanceof RangeError) throw new ValidationError(error.message);
+      throw error;
+    }
+  }
+
+  private snapshot(): AccountBalancesResult {
     const accounts = this.db
       .prepare(
         `SELECT id, name, type, initial_balance_cents, disabled, is_builtin, updated_at,
@@ -172,11 +187,13 @@ export class AccountBalanceService {
       amountCents: row.adjustment_cents,
     }));
 
+    const { movements, positions } = readLoanMovements(this.db);
     const flows = computeAccountBalances({
+      loanMovements: movements,
       accounts: accounts.map((row) => ({
         id: row.id,
         initialBalanceCents: row.initial_balance_cents,
-      })),
+      })).concat(positions.map(row => ({ id: row.id, initialBalanceCents: 0 }))),
       transactions,
       salaries,
       adjustments,
@@ -208,10 +225,18 @@ export class AccountBalanceService {
     const includedAccountIds = new Set(
       accounts.filter((row) => row.include_in_assets === 1).map((row) => row.id),
     );
+    for (const row of positions) includedAccountIds.add(row.id);
     const sheet = computeBalanceSheet(flows.filter((flow) => includedAccountIds.has(flow.accountId)));
 
+    if (positions.length && ![sheet.assetsCents, sheet.liabilitiesCents, sheet.netCents].every(Number.isSafeInteger)) {
+      throw new ValidationError('资产合计超出安全整数范围。');
+    }
     return {
       items,
+      ...(positions.length > 0 && {
+        receivableCents: byId.get(loanPositions.lend.id)?.balanceCents ?? 0,
+        payableCents: Math.abs(byId.get(loanPositions.borrow.id)?.balanceCents ?? 0),
+      }),
       totalBalanceCents: sheet.netCents,
       totalAssetsCents: sheet.assetsCents,
       totalLiabilitiesCents: sheet.liabilitiesCents,

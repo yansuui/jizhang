@@ -285,6 +285,37 @@ struct LedgerOfflineBill: Codable, Identifiable {
         active && owner == api.identity && api.offlineBills === self && api.hasSession
     }
 
+    // One protected file per kind of online confirmation. The offline
+    // synchronizer never posts these, including after a restart.
+    func loanCheckpoint(api: APIClient, for user: String) throws -> LedgerLoanWrite? {
+        try onlineCheckpoint(LedgerLoanWrite.self, api: api, for: user)
+    }
+
+    func onlineCheckpoint<Write: LedgerOnlineWrite>(_ type: Write.Type, api: APIClient, for user: String) throws -> Write? {
+        guard current(api), userID == user else { throw LedgerOfflineError.unavailable }
+        let url = file.deletingPathExtension().appendingPathExtension(Write.checkpointName)
+        do {
+            let write = try JSONDecoder().decode(type, from: Data(contentsOf: url))
+            guard write.body["expectedUserId"] == .string(userID),
+                  write.body["operationId"] == .string(write.operationID) else { throw LedgerOfflineError.unavailable }
+            return write
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
+    }
+
+    func replaceOnlineCheckpoint<Write: LedgerOnlineWrite>(_ old: Write?, with next: Write?, api: APIClient, for user: String) throws {
+        guard try onlineCheckpoint(Write.self, api: api, for: user) == old else { throw LedgerOfflineError.unavailable }
+        let url = file.deletingPathExtension().appendingPathExtension(Write.checkpointName)
+        if let next {
+            guard next.body["expectedUserId"] == .string(userID),
+                  next.body["operationId"] == .string(next.operationID) else { throw LedgerOfflineError.unavailable }
+            try writeProtected(next, to: url)
+        } else {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
     func loadTemplates(api: APIClient) throws {
         guard current(api) else { throw LedgerTemplateError.changed }
         do {

@@ -31,6 +31,7 @@
  * a test (`charts_data_test.dart:416`); so does `test/stats.test.ts`.
  */
 import {
+  AnnualReportCoverage,
   FALLBACK_CATEGORY_COLOR,
   NATURAL_MONTH,
   StatsWindowInputError,
@@ -48,7 +49,8 @@ import type { Db } from '../db/index.js';
 import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row-mapping.js';
 import { parseAllocationsJson, SalaryService } from './salary-service.js';
 import { ReportTotals, safeCents } from './report-totals.js';
-import { ValidationError } from './transaction-errors.js';
+import { NotFoundError, ValidationError } from './transaction-errors.js';
+import { NetAssetHistoryService } from './net-asset-history-service.js';
 import { isSalaryTransaction, salaryCategoryIds } from './salary-classification.js';
 
 export interface CategoryShareItem {
@@ -333,6 +335,25 @@ export class StatsService {
       accountId: accountId ?? null, categoryId: categoryId ?? null };
   }
 
+  /** Reuse the history calculation inside the caller's read transaction and captured clock. */
+  private annualAssets(months: readonly { from: number; month: string }[], now: number, accountId?: string) {
+    const elapsed = months.filter(month => month.from <= now);
+    const last = elapsed.at(-1);
+    if (!last || (accountId !== undefined && accountId.trim() !== accountId)) return null;
+    try {
+      const history = new NetAssetHistoryService(this.db, { now: () => now }).get({
+        months: String(elapsed.length), endMonth: last.month,
+        ...(accountId === undefined ? {} : { accountId }),
+      });
+      const { opening, closing, changeCents, complete } = history;
+      return { opening, closing, changeCents, complete };
+    } catch (error) {
+      // A deleted account still has historical bills, but no current balance scope.
+      if (error instanceof NotFoundError) return null;
+      throw error;
+    }
+  }
+
   /** One SQLite snapshot for the two periods, both rankings and all chart columns. */
   report(period: StatsReportPeriod, accountId?: string) {
     if (accountId !== undefined && (accountId.trim() === '' || accountId.length > 128)) {
@@ -342,6 +363,7 @@ export class StatsService {
     return this.db.transaction(() => {
       const current = new ReportTotals();
       const previous = new ReportTotals();
+      const coverage = period.kind === 'year' ? new AnnualReportCoverage(window) : null;
       const buckets = months.map((month) => ({ ...month, totals: new ReportTotals() }));
       const expenses = new Map<string, number>();
       const incomes = new Map<string, number>();
@@ -349,6 +371,7 @@ export class StatsService {
       const to = Math.max(window.to, buckets.at(-1)?.to ?? window.to);
 
       function record(date: number, income: number, expense: number, refund: number, salary: number) {
+        coverage?.record(date);
         if (date >= window.from && date < window.to) {
           current.add(income, expense, refund, salary);
         } else if (date >= previousWindow.from && date < previousWindow.to) {
@@ -382,6 +405,10 @@ export class StatsService {
       const categorizedIncomeCents = [...incomes.values()].reduce((sum, cents) => safeCents(sum + cents), 0);
       return {
         accountId: accountId ?? null, window, previousWindow,
+        ...(coverage ? { annual: {
+          ...coverage.metrics(current.incomeCents, current.expenseCents),
+          netAssets: this.annualAssets(months, window.calculatedAt, accountId),
+        } } : {}),
         summary: { ...current, ...breakdown(current), expenseCount, incomeCount, categorizedIncomeCents },
         previous: { ...previous, ...breakdown(previous) },
         changes: {

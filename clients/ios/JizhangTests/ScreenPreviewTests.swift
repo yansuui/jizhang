@@ -6,6 +6,13 @@ import XCTest
 /// These attachments are real simulator renders with explicitly labelled synthetic data.
 /// They support visual review; they do not claim live-provider or physical-device acceptance.
 final class ScreenPreviewTests: XCTestCase {
+    private static let monthlyBudget = """
+    {"month":"2026-10","revision":0,"configured":false,"totalCents":0,"daysRemaining":3,
+     "usedCents":0,"remainingCents":0,"dailyAvailableCents":0,"projectedCents":0,
+     "refundIncomeCents":0,"categories":[],"alerts":[],"basis":"gross-expense"}
+    """
+
+
     @MainActor
     func testOfflineBillsAt375PointsWithPrivacyAndLargeText() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -72,12 +79,20 @@ final class ScreenPreviewTests: XCTestCase {
             let empty = name == "plan-empty"
             let pending = name == "plan-pending-large-dark"
             let ready = expectation(description: name)
-            ready.expectedFulfillmentCount = 2
+            ready.expectedFulfillmentCount = 6
             CoreMockURLProtocol.setHandler { request in
                 let url = try XCTUnwrap(request.url)
                 XCTAssertEqual(request.httpMethod, "GET")
                 let json: String
                 switch url.path {
+                case "/api/v1/spending-alerts":
+                    json = empty ? SpendingAlertsTests.empty : SpendingAlertsTests.page
+                case "/api/v1/recurring/fixed-expenses":
+                    json = empty ? FixedExpenseTests.empty : FixedExpenseTests.page
+                case "/api/v1/financial-goals":
+                    json = empty ? SavingsGoalTests.empty : SavingsGoalTests.page
+                case "/api/v1/budget/monthly":
+                    json = Self.monthlyBudget
                 case "/api/v1/financial-funds/config":
                     json = """
                     {"contractVersion":1,"config":{"revision":1,"timeZone":"Asia/Shanghai",
@@ -106,6 +121,7 @@ final class ScreenPreviewTests: XCTestCase {
             }
             try await captureJizhangPreview(name, ready: ready, appearance: pending ? .dark : .light, captureBottom: pending) {
                 PlanView(api: api).environment(\.dynamicTypeSize, pending ? .accessibility1 : .large)
+                    .environment(\.jizhangAccountScope, api.baseURL.absoluteString + "|fixture")
             }
         }
         try await captureJizhangPreview("plan-purpose-guide", wrapsInNavigationStack: false, appearance: .light) {
@@ -139,11 +155,13 @@ final class ScreenPreviewTests: XCTestCase {
         ] {
             privacy.isBalanceHidden = hidden
             let ready = expectation(description: name + " data")
-            ready.expectedFulfillmentCount = 5
+            ready.expectedFulfillmentCount = 6
             CoreMockURLProtocol.setHandler { request in
                 let url = try XCTUnwrap(request.url)
                 let json: String
                 switch url.path {
+                case "/api/v1/budget/monthly":
+                    json = Self.monthlyBudget
                 case "/api/v1/accounts/balances":
                     json = #"{"items":[{"accountId":"cash","name":"日常账户","type":0,"balanceCents":1268000,"initialBalanceCents":0,"incomeCents":860000,"expenseCents":324000,"salaryCents":0,"transferInCents":0,"transferOutCents":0}],"totalBalanceCents":1268000,"totalAssetsCents":1268000,"totalLiabilitiesCents":0}"#
                 case "/api/v1/stats/monthly-trend":
@@ -363,6 +381,45 @@ final class ScreenPreviewTests: XCTestCase {
             .environment(\.dynamicTypeSize, .accessibility1)
             .navigationTitle("AI 助手")
         }
+    }
+
+    @MainActor
+    func testAnnualReportAt375PointsWithPrivacyAndLargeText() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoreMockURLProtocol.self]
+        let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
+                                credentialStore: CoreMemoryCredentialStore(), restoreSession: false, configuration: config)
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        for (name, hidden, large) in [("annual-375", false, false), ("annual-large-dark", false, true), ("annual-private", true, true)] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: "Annual report and account filter loaded")
+            ready.expectedFulfillmentCount = 3
+            CoreMockURLProtocol.setHandler { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                let url = try XCTUnwrap(request.url)
+                let json: String
+                switch url.path {
+                case "/api/v1/accounts":
+                    json = #"{"items":[{"id":"a+b","name":"日常开销","type":0,"initialBalanceCents":0,"isBuiltin":false}]}"#
+                case "/api/v1/categories": json = #"{"items":[]}"#
+                case "/api/v1/stats/report":
+                    XCTAssertEqual(url.query, "kind=year&year=2024&accountId=a%2Bb")
+                    json = AnnualReportFixture.json
+                default: throw URLError(.badURL)
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                             headerFields: ["Content-Type": "application/json"]))
+                ready.fulfill()
+                return (response, Data(json.utf8))
+            }
+            try await captureJizhangPreview(name, ready: ready, appearance: large ? .dark : .light, captureBottom: !hidden) {
+                LedgerStatisticsView(api: api, initialFilter: AnnualReportFixture.filter)
+                    .environment(\.dynamicTypeSize, large ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
     }
 
     @MainActor
@@ -1105,4 +1162,143 @@ private final class ScreenPreviewProtocol: URLProtocol {
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
     override func stopLoading() {}
+}
+
+extension LedgerLoanTests {
+    @MainActor func testLoansAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: "Loan book")
+            CoreMockURLProtocol.setHandler { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/v1/loans")
+                ready.fulfill()
+                return try Self.respond(request, Self.page)
+            }
+            try await captureJizhangPreview(hidden ? "loans-private-large-dark" : "loans-375",
+                                            ready: ready, appearance: hidden ? .dark : .light, captureBottom: hidden) {
+                LedgerLoansView(api: api)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension LedgerInstallmentTests {
+    @MainActor func testInstallmentsAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: "Installment book")
+            CoreMockURLProtocol.setHandler { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/v1/installments")
+                ready.fulfill()
+                return try Self.respond(request, Self.page)
+            }
+            try await captureJizhangPreview(hidden ? "installments-private-large-dark" : "installments-375",
+                                            ready: ready, appearance: hidden ? .dark : .light, captureBottom: hidden) {
+                LedgerInstallmentsView(api: api)
+                    .environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension SavingsGoalTests {
+    @MainActor func testSavingsGoalAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: "Savings history")
+            CoreMockURLProtocol.setHandler { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                if request.url?.path == "/api/v1/financial-goals" {
+                    return try Self.respond(request, Self.page)
+                }
+                XCTAssertEqual(request.url?.path, "/api/v1/financial-goals/entries")
+                XCTAssertTrue(request.url?.query?.contains("goal=reserve") == true)
+                ready.fulfill()
+                return try Self.respond(request, Self.entries)
+            }
+            try await captureJizhangPreview(hidden ? "savings-private-large-dark" : "savings-375", ready: ready,
+                                            appearance: hidden ? .dark : .light, captureBottom: hidden) {
+                SavingsGoalView(api: api).environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension FixedExpenseTests {
+    @MainActor func testFixedExpensesAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        for hidden in [false, true] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: "Fixed expense overview")
+            CoreMockURLProtocol.setHandler { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/v1/recurring/fixed-expenses")
+                ready.fulfill()
+                return try Self.respond(request, Self.page)
+            }
+            try await captureJizhangPreview(hidden ? "fixed-private-large-dark" : "fixed-375", ready: ready,
+                                            appearance: hidden ? .dark : .light, captureBottom: hidden) {
+                FixedExpensesView(api: api).environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+}
+
+extension SpendingAlertsStoreTests {
+    @MainActor func testSpendingAlertsAt375PointsWithPrivacyAndLargeText() async throws {
+        let api = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        for (name, hidden, dark, payload) in [
+            ("alerts-375", false, false, SpendingAlertsTests.page),
+            ("alerts-large-dark", false, true, SpendingAlertsTests.page),
+            ("alerts-private-large-dark", true, true, SpendingAlertsTests.page),
+            ("alerts-empty", false, false, SpendingAlertsTests.empty)
+        ] {
+            privacy.isBalanceHidden = hidden
+            let ready = expectation(description: name)
+            CoreMockURLProtocol.setHandler { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/v1/spending-alerts")
+                ready.fulfill()
+                return try Self.respond(request, payload)
+            }
+            try await captureJizhangPreview(name, ready: ready, appearance: dark ? .dark : .light,
+                                            captureBottom: dark && !hidden) {
+                SpendingAlertsView(api: api).environment(\.dynamicTypeSize, dark ? .accessibility1 : .large)
+                    .environment(\.jizhangAccountScope, api.baseURL.absoluteString + "|fixture")
+            }
+        }
+        let page = try JSONDecoder().decode(SpendingAlertsPage.self, from: Data(SpendingAlertsTests.page.utf8))
+        try await captureJizhangPreview("alerts-settings-375", wrapsInNavigationStack: false, appearance: .light) {
+            SpendingAlertEditor(page: page) { _ in
+                XCTFail("Preview must not write settings")
+                return false
+            }
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
 }

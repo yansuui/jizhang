@@ -40,6 +40,7 @@ interface TransferRow {
   readonly date: number;
   readonly note: string;
   readonly updated_at: number;
+  readonly installment_linked?: number;
 }
 
 export interface TransferDto {
@@ -51,6 +52,7 @@ export interface TransferDto {
   readonly date: number;
   readonly note: string;
   readonly updatedAt: number;
+  readonly installmentLinked?: boolean;
 }
 
 export interface ListTransfersQuery {
@@ -81,8 +83,12 @@ function toDto(row: TransferRow): TransferDto {
     date: row.date,
     note: row.note,
     updatedAt: row.updated_at,
+    ...(row.installment_linked ? { installmentLinked: true } : {}),
   };
 }
+
+const transferColumns = `transfers.*,
+  EXISTS (SELECT 1 FROM installment_payments WHERE transfer_id=transfers.id) AS installment_linked`;
 
 export class TransferService {
   private readonly db: Db;
@@ -143,7 +149,7 @@ export class TransferService {
 
     const rows = this.db
       .prepare(
-        `SELECT * FROM transfers
+        `SELECT ${transferColumns} FROM transfers
           WHERE ${clause}
           ORDER BY date DESC, updated_at DESC
           LIMIT ? OFFSET ?`,
@@ -155,7 +161,7 @@ export class TransferService {
 
   getById(id: string): TransferDto | undefined {
     const row = this.db
-      .prepare('SELECT * FROM transfers WHERE id = ? AND deleted = 0')
+      .prepare(`SELECT ${transferColumns} FROM transfers WHERE id = ? AND deleted = 0`)
       .get(id) as TransferRow | undefined;
     return row === undefined ? undefined : toDto(row);
   }
@@ -284,6 +290,7 @@ export class TransferService {
     },
   ): TransferDto {
     const current = this.getByIdOrThrow(id);
+    if (current.installmentLinked) throw new ConflictError('请先取消关联分期，再修改转账。');
     if (
       changes.fromAccountId === undefined &&
       changes.toAccountId === undefined &&
@@ -343,7 +350,7 @@ export class TransferService {
   }
 
   private softDeleteOnce(id: string): void {
-    this.getByIdOrThrow(id);
+    if (this.getByIdOrThrow(id).installmentLinked) throw new ConflictError('请先取消关联分期，再删除转账。');
     this.db
       .prepare('UPDATE transfers SET deleted = 1, updated_at = ? WHERE id = ?')
       .run(this.now(), id);

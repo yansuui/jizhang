@@ -27,6 +27,8 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
+import { requireUserId } from '../plugins/auth.js';
+import { FixedExpenseService } from '../services/fixed-expense-service.js';
 import { RecurringService } from '../services/recurring-service.js';
 import { NotFoundError } from '../services/transaction-service.js';
 
@@ -64,6 +66,18 @@ export async function registerRecurringRoutes(
 
     return { service, options };
   });
+
+  const fixed = (request: FastifyRequest) => {
+    const { options: scope } = getServices(request);
+    return new FixedExpenseService(scope.db, requireUserId(request), scope.now);
+  };
+  const path = '/api/v1/recurring/fixed-expenses';
+  app.get<{ Querystring: Record<string, unknown> }>(path, async (request, reply) =>
+    reply.header('Cache-Control', 'no-store').send(fixed(request).list(request.query)));
+  app.get<{ Querystring: Record<string, unknown> }>(path + '/candidates', async (request, reply) =>
+    reply.header('Cache-Control', 'no-store').send(fixed(request).candidates(request.query)));
+  app.post(path + '/actions', async (request, reply) =>
+    reply.status(201).send(fixed(request).post(request.body)));
 
   app.get('/api/v1/recurring/rules', async (_request: FastifyRequest, reply: FastifyReply) => {
       const { service } = getServices(_request);

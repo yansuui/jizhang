@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分期付款 · 交互示意</title>
+<style>
+*{box-sizing:border-box}
+body{--bg:#f1f3f4;--paper:#fff;--ink:#152321;--muted:#536464;--line:#dde4e3;--accent:#d0f561;--positive:#096451;
+  background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC",sans-serif;
+  margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+body.dark{--bg:#101515;--paper:#1e2625;--ink:#f8faf9;--muted:#b7c4c2;--line:#374543;--positive:#b1eac3;color-scheme:dark}
+body.large{font-size:21px}
+main{max-width:470px;padding:16px 14px 36px;margin:auto}
+nav,header,.line,footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+header{margin:18px 2px}
+nav{font-size:.82em;justify-content:flex-start}
+h1,h2,p{margin:0}
+h1{font-size:1.5em;letter-spacing:-.02em}
+h2{font-size:1.05em}
+small,p{font-size:.84em;color:var(--muted)}
+button{font:inherit;font-weight:600;cursor:pointer;border:0;padding:10px 13px;min-height:44px;border-radius:14px;
+  background:var(--paper);color:var(--ink)}
+button:focus-visible{outline:3px solid var(--positive)}
+section{background:var(--paper);padding:16px 17px;border-radius:22px;margin-bottom:14px}
+#summary{background:linear-gradient(124deg,#17332d,#234537);color:#f8fff5}
+#summary small,#summary p{color:#daeadc}
+#status{font-size:.82em;color:var(--accent)}
+#remaining{display:block;font-size:2.1em;letter-spacing:-.04em;margin:4px 0 8px}
+#breakdown{font-size:.86em;margin-top:8px}
+#steps{display:flex;gap:5px;margin-top:18px}
+#steps i{height:5px;border-radius:6px;background:#627d70;flex:1}
+#steps i.done{background:var(--accent)}
+article{padding:14px 0;border-bottom:1px solid var(--line)}
+article:last-child{border-bottom:0;padding-bottom:0}
+article small{display:block;margin:5px 0}
+.badge{font-size:.8em;color:var(--positive);font-weight:600}
+#actions{display:grid;gap:9px;margin:16px 0}
+.primary{background:var(--accent);color:#152321}
+#confirm{background:var(--paper)}
+#confirm p{margin:10px 0 16px}
+footer{font-size:.86em;color:var(--muted);padding:6px}
+[hidden]{display:none!important}
+</style>
+<main>
+<nav aria-label="预览控制">
+  <button id="privacy">隐藏金额</button><button id="theme">深色</button>
+  <button id="size">大字号</button><button id="reset">重置</button>
+</nav>
+<header><h1>分期付款</h1><small>固定示例 · 不写账</small></header>
+<section id="summary" aria-live="polite">
+  <div class="line"><b>示例卡 · 3 期</b><span id="status"></span></div>
+  <small id="heading">预计合计待还</small><strong id="remaining"></strong>
+  <p id="breakdown"></p><div id="steps" aria-hidden="true"></div>
+</section>
+<section id="schedule"><div class="line"><h2>分期表</h2><small>每月 25 日出账</small></div><div id="rows"></div></section>
+<section><h2>实际账目</h2>
+  <div class="line">原消费支出<b id="purchase"></b></div>
+  <div class="line">已记费用支出<b id="fees"></b></div>
+  <div class="line">退款收入<b id="refund"></b></div>
+  <p id="help"></p>
+</section>
+<div id="actions">
+  <button id="pay" class="primary">核对本期还款</button>
+  <button id="settle">提前结清</button>
+  <button id="return">模拟全额退回本卡</button>
+  <button id="cancel">取消分期</button>
+</div>
+<section id="confirm" hidden>
+  <h2 id="question"></h2><p id="explain"></p>
+  <div class="line"><button id="back">返回</button><button id="submit" class="primary">确认</button></div>
+</section>
+<footer>交互示意采用示例转账。真实操作请核对银行账单和实际费用，勿重复记录还款。</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const terms = [[3333,1,'09-25','10-10'],[3334,2,'10-25','11-10'],[3334,2,'11-25','12-10']]
+let count=0, fees=0, returned=false, cancelled=false, hidden=false, action=''
+const money = value => hidden ? '••••' : '¥'+Math.floor(value/100)+'.'+String(value%100).padStart(2,'0')
+function render(){
+  const closed=returned||count===terms.length
+  const [principal,estimated]=terms.slice(closed?3:count).reduce(([p,f],[a,b])=>[p+a,f+b],[0,0])
+  $('privacy').textContent=hidden?'显示金额':'隐藏金额'
+  $('status').textContent=cancelled?'已取消':returned?'退款后已抵清':closed?'已结清':'进行中'
+  $('heading').textContent=cancelled?'恢复普通信用卡出账':'预计合计待还'
+  $('remaining').textContent=cancelled?'计划已解除':money(principal+estimated)
+  $('breakdown').textContent=cancelled?'消费、还款、费用和退款保留':('剩余本金 '+money(principal)+' · 预计费用 '+money(estimated))
+  $('steps').innerHTML=cancelled?'':terms.map((_,i)=>'<i class="'+(i<count||returned?'done':'')+'"></i>').join('')
+  $('schedule').hidden=cancelled
+  $('rows').innerHTML=terms.map(([p,f,date,due],i)=>{
+    const state=i<count?'已还':returned?'已抵清':'待核对'
+    return '<article><div class="line"><b>第 '+(i+1)+' 期</b><span class="badge">'+state+'</span></div>'+
+    '<small>'+date+' 出账 · '+due+' 到期</small><small>本金 '+money(p)+' · 原预计费用 '+money(f)+'</small>'+
+    '<div class="line">预计待还<b>'+money(i<count||returned?0:p+f)+'</b></div></article>'
+  }).join('')
+  $('purchase').textContent=money(10001)
+  $('fees').textContent=money(fees)
+  $('refund').textContent=money(returned?10001:0)
+  $('help').textContent=hidden?'显示金额后可继续核对。':'本金已随消费计入支出。核对已有转账只新增实际费用。'
+  $('pay').hidden=$('settle').hidden=$('return').hidden=closed
+  $('actions').hidden=cancelled||hidden||!!action
+  $('confirm').hidden=!action
+  if(action){
+    $('question').textContent=$(action).textContent+'？'
+    $('explain').textContent=action==='cancel'?'解除分期计划和还款关联，保留已记的实际账目。':
+      action==='return'?'确认关联原消费，退款收入 '+money(10001)+'。保留已付费用，剩余本金抵清。':
+      action==='settle'?'选择已有还款转账核对剩余本金 '+money(principal)+'。示例中未收取提前结清费用。':
+      '选择已有转账 '+money(terms[count][0]+terms[count][1])+'，其中本金 '+money(terms[count][0])+'，新增费用支出 '+money(terms[count][1])+'。'
+  } else { $('explain').textContent='' }
+}
+for(const id of ['pay','settle','return','cancel']) $(id).onclick=()=>{action=id;render();$('submit').focus()}
+$('submit').onclick=()=>{
+  if(action==='pay'){fees+=terms[count][1];count++}
+  if(action==='settle')count=3
+  if(action==='return')returned=true
+  if(action==='cancel')cancelled=true
+  action='';render()
+}
+$('back').onclick=()=>{action='';render()}
+$('privacy').onclick=()=>{hidden=!hidden;action='';render()}
+$('reset').onclick=()=>{count=fees=0;cancelled=returned=false;action='';render()}
+$('theme').onclick=()=>{$('theme').textContent=document.body.classList.toggle('dark')?'浅色':'深色'}
+$('size').onclick=()=>{$('size').textContent=document.body.classList.toggle('large')?'标准字号':'大字号'}
+render()
+</script>
+</html>

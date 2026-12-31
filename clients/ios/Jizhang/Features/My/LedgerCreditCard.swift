@@ -22,15 +22,6 @@ struct LedgerCardSettings: Decodable, Equatable {
 
 private let cardLimit: Int64 = 9_007_199_254_740_991
 
-private func validCardDate(_ text: String) -> Bool {
-    let pieces = text.split(separator: "-").compactMap { Int($0) }
-    guard text.utf8.count == 10, pieces.count == 3, (2000...9999).contains(pieces[0]),
-          (1...12).contains(pieces[1]), (1...31).contains(pieces[2]) else { return false }
-    let parts = DateComponents(year: pieces[0], month: pieces[1], day: pieces[2])
-    guard let date = LedgerBillDates.calendar.date(from: parts) else { return false }
-    return LedgerFormat.dayKey(LedgerBillDates.milliseconds(date)) == text
-}
-
 struct LedgerCardStatement: Decodable, Identifiable {
     let statementDate: String
     let dueDate: String
@@ -50,7 +41,7 @@ struct LedgerCardStatement: Decodable, Identifiable {
     }
 
     var valid: Bool {
-        validCardDate(statementDate) && validCardDate(dueDate) && statementDate < dueDate &&
+        LedgerBillDates.validDay(statementDate) && LedgerBillDates.validDay(dueDate) && statementDate < dueDate &&
             (-3_000_000...31).contains(daysUntilDue) && billedCents > 0 &&
             [billedCents, paidCents, refundCents, otherCreditCents, remainingCents].allSatisfy { (0...cardLimit).contains($0) } &&
             paidCents + refundCents + otherCreditCents + remainingCents == billedCents
@@ -85,7 +76,7 @@ struct LedgerCardSummary: Decodable {
 
     // Verify the server's decomposition. Never substitute a local estimate for a missing balance.
     func valid(reminderDays: Int?) -> Bool {
-        guard validCardDate(nextStatementDate), validCardDate(nextDueDate), nextStatementDate < nextDueDate,
+        guard LedgerBillDates.validDay(nextStatementDate), LedgerBillDates.validDay(nextDueDate), nextStatementDate < nextDueDate,
               [dueCents, overdueCents, openingDueCents, unbilledCents, creditCents].allSatisfy({ (0...cardLimit).contains($0) }),
               futureCount >= 0, futureCount > 0 || futureNetCents == 0,
               (-cardLimit...cardLimit).contains(futureNetCents), (-cardLimit...cardLimit).contains(balanceCents),

@@ -2,7 +2,25 @@
 
 产品定位：Jizhang 是个人记账软件，文档优先使用「个人收入记录」「日常收支记录」等生活用途说明；工资仅在来源判定、兼容接口及历史问题需要时具体说明。以下保留此前开发任务与待验收事项，当前功能总览见 PROJECT.md。
 
-最新进度（2026-12-30 UTC）　P2-01 信用卡账单管理已完成 shared、服务端、iOS 代码与 Linux 回归。消费只记一次，部分还款走转账，退款归实际收款账户。先升级服务端，无迁移。未部署，原生验收待完成。
+最新进度（2026-12-31 UTC）　P2-08 已完成服务端独立空间库、创建中断恢复、身份库 002、v1 / v2 完整备份与恢复。已验证旧库升级和重复启动、文件缺失错配、恢复早期快照后旧授权失效以及私账不变。共享 API 与 iOS 切换尚未接入，未部署。下一阶段先做真实认证路由和多连接隔离。
+
+此前进度（2026-12-31 UTC）　P2-08 已按 PROJECT.md 第 5.0 节完成家庭共享账本的权限方案与隔离用例设计。详见 docs/family-ledger.md。新增真实私账集成回归和仅测试用的 SQLite 临时模型。未开放共享服务，未迁移数据，未修改 iOS。下一阶段先实现空间存储与完整备份恢复，再做共享路由与客户端切换。
+
+此前进度（2026-12-31 UTC）　P2-07 消费异常提醒已完成共享规则、服务端、iOS 代码及 Windows 回归。验收要求四类提醒可调阈值、可忽略或关闭、可回到原单，任何操作都不改变账单或余额。先升级服务端，无新迁移。未部署，待 Xcode 原生验收。后续 P2-08 设计见最新进度。
+
+此前进度（2026-12-31 UTC）　P2-06 年度收支报告已完成 shared、服务端、iOS 代码和 Windows 回归。已验证月度合计、跨年退款、结余率、同比限制、净资产变化与明细筛选。沿用年度统计接口，先升级服务端，无新增迁移。未部署，待 Xcode 验收。P2-07 见最新进度。
+
+此前进度（2026-12-30 UTC）　P2-05 固定支出与订阅已完成 shared、服务端、iOS 代码和 Linux 验证。计划页可核对预计与实际支出，直接关联导入的账单，重复提交不能新增第二笔。先升级服务端，无新增迁移。未部署，原生验收待完成。P2-06 见最新进度。
+
+此前进度（2026-12-30 UTC）　P2-04 存钱目标与进度提醒已完成 shared、服务端、iOS 代码及 Linux 回归。复用手动储备，已存进度不改变账户资产。先升级服务端，无新增迁移。尚未部署，待 Xcode 和真机验收。P2-05 见最新进度。
+
+生产部署更新（2026-12-30 UTC）　已按用户要求发布当时的后端工作区，镜像 `jizhang:api-7161fdf-worktree-20261230-c8651982`。管理员账本已从 031 升至 033，私有账本按首次打开时升级；该快照截至 P2-03，不含 P2-04。P2-03 及此前任务的「未部署」保留开发时状态，当前后端发布记录以 PROJECT.md 为准。两包构建、类型检查、lint 及 shared 465 项、server 1,847 项测试通过；3 库完整备份、隔离恢复、重复启动与两个账号余额核对通过。最终停机 10.25 秒，生产 healthy，公网 health 200、新接口未认证 401。最终备份已在服务器及本机受保护目录留存，原生产镜像保留。未提交或推送 Git；iOS 原生构建、真机与真实 AI 验收仍待完成。
+
+此前进度（2026-12-30 UTC）　P2-03 分期付款已完成 shared、服务端、iOS 代码和 Linux 回归。消费日确认全部支出，用已有还款转账核对，计划只调整本金出账时间。支持实际费用、提前结清、退货、取消和丢失回执恢复。先完整备份，再升级服务端至迁移 033。原生验收待完成，未部署。
+
+此前进度（2026-12-30 UTC）　P2-02 借入借出已完成 shared、服务端、iOS 代码和 Linux 回归。借款本金改变实际余额与应收应付，利息单独记入收支。支持部分归还、单付利息、到期、结清和历史核对。先备份再升级服务端，迁移 032。原生验收待完成，未部署。
+
+此前进度（2026-12-30 UTC）　P2-01 信用卡账单管理已完成 shared、服务端、iOS 代码与 Linux 回归。消费只记一次，部分还款走转账，退款归实际收款账户。先升级服务端，无迁移。未部署，原生验收待完成。
 
 此前进度（2026-12-30 UTC）　P1-04 离线修改普通账单已完成服务端、iOS 和 Linux 回归。最近查看的普通账单可离线修改，草稿不写账，原单变动、删除或恢复后需重新核对。修改重试不能另建账单。未部署，原生验收待完成。
 
@@ -17,6 +35,45 @@
 在主会话顺序实现 PROJECT.md 的 P1-03、P1-05、P1-06 和 P1-08，并通过 Linux 回归；后续用 Xcode/iPhone 完成四项及原 P1-09 截屏识账的原生验收，余额可核对、确认前不写账、重试不重复、账号隔离。P1-04 普通收支已接入，详见上方最新进度。
 
 # 2. 已完成改动清单
+
+P2-08 独立存储与恢复（2026-12-31 UTC）
+- packages/server/src/identity/schema.ts 新增身份库 002 和 identitySchemaVersion。identity/store.ts 接入 IdentityStore.spaces。spaces/store.ts 的 SpaceStore.create、recover、openActiveLedger 负责预留、发布、启动恢复和选库。spaces/ledger.ts 的 initializeSpace、verifySpace、freezeRestoredSpace 负责独立表、审计、索引修订和恢复撤权。db/index.ts 的 initializeDatabase 拒绝把空间库或身份库当私账。
+- packages/server/src/cli-system.ts 更新 requiredFiles、verifyDatabase、verifySystemBackup、createSystemBackup、restoreSystemBackup，核对版本、集合、空间归属和状态，恢复后冻结空间。cli.ts 同步帮助。packages/server/test/cli-system.test.ts 的未来版本夹具改用当前身份库版本加一。新增 packages/server/test/family-space-storage.test.ts。更新 docs/family-ledger.md、docs/MULTIUSER.md、DEPLOY.md、README.md、PROJECT.md 与本文件。
+
+P2-08 家庭共享账本设计（2026-12-31 UTC）
+- docs/family-ledger.md 记录独立空间、定向邀请、角色、退出与撤权、回执、审计、导出、恢复、客户端隔离和分阶段验收。同步 docs/MULTIUSER.md、PROJECT.md 与本文件。
+- packages/server/test/fixtures/family-space.sql 使用 TEMP 表和 space_permissions 视图。packages/server/test/family-space-policy.test.ts 的 accept、post 和 receipt 演示邀请、授权与回执顺序。packages/server/test/multiuser-isolation.test.ts 新增双向核对个人 CSV 和真实 SQLite 快照的集成回归。
+
+P2-07 消费异常提醒（2026-12-31 UTC）
+- packages/shared/src/spending-alerts.ts 新增 spendingAlertWindow、validateSpendingAlertSettings、detectSpendingAlerts 及相关类型，由 packages/shared/src/index.ts 导出。packages/shared/test/spending-alerts.test.ts 增加 14 项回归。
+- packages/server/src/services/monthly-budget-service.ts 新增 MonthlyBudgetService.limits。packages/server/src/services/spending-alerts-service.ts 提供 SpendingAlertsService.list、change、按账号与月份忽略、分页版本和原单匹配。packages/server/src/routes/spending-alerts.ts 在 packages/server/src/app.ts 的认证上下文内注册 GET /spending-alerts 和 PUT /spending-alerts/settings、/spending-alerts/ignore。packages/server/test/spending-alerts.test.ts 增加 12 项，packages/server/test/multiuser-isolation.test.ts 增加 1 项。
+- clients/ios/Jizhang/Features/Plan/ 下 SpendingAlerts.swift、SpendingAlertsStore.swift、SpendingAlertsView.swift 和 PlanView.swift 增加本月摘要、按月查看、版本校验、提醒设置、确认忽略和只读原单。clients/ios/JizhangTests/SpendingAlertsTests.swift、ScreenPreviewTests.swift 增加 5 项模型、4 项网络和 375pt 截图测试。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/spending-alerts.html、README.md、USAGE.md、clients/ios/README.md、PROJECT.md 和本文件。
+
+P2-06 年度收支报告（2026-12-31 UTC）
+- packages/shared/src/stats-window.ts 的 AnnualReportCoverage 和 packages/shared/test/stats-window.test.ts 新增年度覆盖与比率规则。packages/server/src/services/stats-service.ts 的 report、annualAssets 复用同一时钟和快照，net-asset-history-service.ts 修正月份校验。packages/server/test/stats.test.ts、net-asset-history.test.ts、multiuser-isolation.test.ts 补充 10 项回归。
+- clients/ios/Jizhang/Features/My/LedgerAnnualReport.swift、LedgerAnnualReportView.swift 新增响应校验、查询范围和年度展示。LedgerStatisticsModels.swift、LedgerStatisticsView.swift、LedgerStatisticsCharts.swift、LedgerNetAssetHistoryView.swift 接入入口、隐私、同比限制、资产追溯。clients/ios/JizhangTests/LedgerAnnualReportTests.swift、ScreenPreviewTests.swift 增加模型与截图用例。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/annual-report.html、README.md、USAGE.md、clients/ios/README.md、PROJECT.md、HANDOFF.md。
+
+P2-05 固定支出与订阅（2026-12-30 UTC）
+- packages/shared/src/recurring.ts 的 firstPeriodAfter、recurringWindow 按锚定日计算到期窗口与下一期，packages/shared/test/recurring.test.ts 增加 8 项。
+- packages/server/src/services/recurring-service.ts 的 generateDue、nextOpenDate、skipNext、occurrence 共用期次与跳过状态。services/fixed-expense-service.ts 的 FixedExpenseService.list、candidates、post 和 routes/recurring.ts 新增认证后的本月预计、续订提醒及实账核对。packages/server/test/fixed-expenses.test.ts 增加 11 项，multiuser-isolation.test.ts 增加 1 项。
+- clients/ios/Jizhang/Features/Plan/FixedExpenses.swift、FixedExpensesView.swift、PlanView.swift 新增 FixedExpenseBook、FixedExpenseWrite、计划摘要、规则管理入口和逐笔核对。Features/My/LedgerRecurringView.swift 提示已入账时避免重复新增。clients/ios/JizhangTests/FixedExpenseTests.swift、ScreenPreviewTests.swift 增加模型、恢复和 375pt 截图用例。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/fixed-expenses.html、README.md、USAGE.md、clients/ios/README.md、PROJECT.md 和本文件。
+
+P2-04 存钱目标与进度提醒（2026-12-30 UTC）
+- packages/shared/src/manual-goal-progress.ts 新增 requireSavingsTarget、computeSavingsProgress，复用整数分的缺口和进度计算。packages/shared/test/savings-goal.test.ts 新增 9 项。
+- packages/server/src/services/financial-goal-store.ts、financial-goals-service.ts 和 routes/financial-goals.ts 接入 PUT /financial-goals/target、当前视图 savings、会话用户校验、期初与设置原子保存，沿用全局修订号及独立回执。packages/server/test/financial-goals.test.ts、financial-operation-ownership.test.ts 和 multiuser-isolation.test.ts 增加 7 项并扩展备份恢复验证。
+- clients/ios/Jizhang/Features/Plan/SavingsGoal.swift、SavingsGoalView.swift、PlanView.swift 增加计划页摘要、设置、期初和进度更正、分页、提醒与隐私。Features/My/LedgerOnlineStore.swift 支持自定义方法、响应状态、回执路径与拒绝原因，保留借款和分期默认行为。clients/ios/JizhangTests/SavingsGoalTests.swift 新增 8 项，ScreenPreviewTests.swift 补充 375pt 截图用例与计划、首页的预算模拟响应。同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/savings-goal.html、USAGE.md、README.md、clients/ios/README.md、PROJECT.md 和本文件。
+
+P2-03 分期付款（2026-12-30 UTC）
+- packages/shared/src/credit-card.ts、installments.ts、index.ts 导出 cardCycles、installmentFlows 和 computeInstallment。packages/shared/test/installments.test.ts 新增 13 项，含北京日界、短月、尾差、金额边界和退货。
+- packages/server/src/db/migrations/033-installments.ts、db/migrate.ts、app.ts、routes/installments.ts、services/installment-service.ts 增加计划和转账关联、保护触发器、InstallmentService.list/options/post 和认证接口。services/credit-card-service.ts 分期出账，transaction-refunds.ts 核对已到账本卡的份额，transaction-service.ts、transaction-types.ts、transfer-service.ts 与 master-data-service.ts 保护关联记录及卡类型。packages/server/test/installments.test.ts、db.test.ts 和 multiuser-isolation.test.ts 共增加 13 项。
+- clients/ios/Jizhang/Features/My/LedgerInstallments.swift、LedgerInstallmentsView.swift、MyView.swift 和 LedgerCreditCardView.swift 接入模型、分期表和两处入口。LedgerTransferEditor.swift 绑定目标卡和当前会话，LedgerCatalogModels.swift、LedgerCatalogViews.swift、Features/Home/LedgerModels.swift、Features/Bills/LedgerBillDetailCard.swift 展示关联保护。Features/My/LedgerOnlineStore.swift 从 LedgerLoans.swift 提取通用确认与回执核对，LedgerLoansView.swift 复用账单详情，Features/Bills/LedgerOfflineBills.swift 按操作类型保存独立受保护的待核对请求。
+- clients/ios/JizhangTests/LedgerInstallmentTests.swift、ScreenPreviewTests.swift、clients/ios/Jizhang.xcodeproj/project.pbxproj 增加 6 项模型及状态回归、375pt 截图用例与工程引用。同步 docs/ui-preview/installments.html、README.md、USAGE.md、DEPLOY.md、clients/ios/README.md、packages/server/src/db/migrations/README.md、PROJECT.md 和本文件。
+
+P2-02 借入借出（2026-12-30 UTC）
+- packages/shared/src/loans.ts、account-balance.ts、index.ts 增加 computeLoan、loanTotals、loanMovement 和本金净流量。packages/shared/test/loans.test.ts 覆盖 17 项。
+- packages/server/src/db/migrations/032-loans.ts、db/migrate.ts、app.ts、routes/loans.ts、services/loan-service.ts 与 loan-movements.ts 增加借款与归还事件、LoanService、readLoanMovements、GET/POST /loans、POST /loans/:id/repayments。services/account-balance-service.ts、credit-card-service.ts、net-asset-history-service.ts 接入本金，transaction-service.ts、transaction-types.ts 返回 loanId 并保护利息账单。packages/server/test/loans.test.ts、db.test.ts 与 multiuser-isolation.test.ts 增加 10 项。
+- clients/ios/Jizhang/Features/My/LedgerLoans.swift、LedgerLoansView.swift、MyView.swift 和 Home/LedgerModels.swift 接入 LedgerLoanStore、核对页、账户总览和余额构成。Bills/LedgerOfflineBills.swift 独立保存待核对请求，Bills/LedgerBillDetailCard.swift 保护关联利息操作，Bills/LedgerBillDates.swift 与 My/LedgerCreditCard.swift 共用北京日期校验。clients/ios/JizhangTests/LedgerLoanTests.swift、ScreenPreviewTests.swift 新增模型、恢复和截图用例。
+- 同步 clients/ios/Jizhang.xcodeproj/project.pbxproj、docs/ui-preview/loans.html、packages/server/src/db/migrations/README.md、DEPLOY.md、USAGE.md、README.md、clients/ios/README.md、PROJECT.md 和本文件。
 
 P2-01 信用卡账单管理（2026-12-30 UTC）
 - packages/shared/src/credit-card.ts 与 index.ts 新增并导出 computeCreditCard。packages/shared/test/credit-card.test.ts 覆盖跨月、月末、闰年、部分还款、逾期、未来记录、期初和金额边界。
@@ -95,6 +152,43 @@ P1-07（2026-12-30 UTC）
 
 # 3. 已运行验证与真实结果
 
+P2-08 独立存储与恢复（2026-12-31 UTC）
+- Linux 在 /tmp 隔离目录复制两包源码、配置、测试和 docs/migrations，corepack pnpm install --frozen-lockfile。原身份与维护基线 28 项通过。新增中断场景最初有 3 项复现旧 CLI 未拒绝创建中的空间，修复后通过。两包 build、typecheck、lint、TZ=Asia/Shanghai 下 test --pool=forks --minWorkers=1 --maxWorkers=2 全量 shared 498 项、server 1,929 项通过。docs/family-ledger.md 第 7 节五组共 93 项通过，其中独立存储 22 项。
+- 编译后的 node dist/cli.js 在临时目录执行 backup-all、verify-all、restore-all，恢复后重复启动两次，私账余额分别为 −250 分和 0 分，共享支出 1,234 分、余额 −1,234 分，空间已冻结、无有效授权。原四库包再次验证通过。未接入真实共享路由，未运行原生验收，未提交、推送或部署。
+
+P2-08 家庭共享账本设计（2026-12-31 UTC）
+- Linux 在 /tmp 下复制当前两包源码、测试及 docs/migrations，按原锁文件 corepack pnpm install --frozen-lockfile。两包 build、typecheck、lint 通过。TZ=Asia/Shanghai 下两包 test --minWorkers=1 --maxWorkers=2 --pool=forks 全量 shared 498 项、server 1,907 项通过。含 17 项临时权限模型测试和 26 项多账号隔离测试（新增 1 项）。按 docs/family-ledger.md 第 7 节复跑两组共 43 项通过。
+- 临时模型只在内存 SQLite 中验证，不能替代真实共享 API、并发、恢复演练或 iOS 缓存验收。未提交、推送或部署。
+
+P2-07 消费异常提醒（2026-12-31 UTC）
+- Windows 复用 .tmp-annual 原锁文件依赖。初测 404、date is in the future.，保留普通创建校验，通过库内已有记录测试未来支出。普通 CSV 仅保留日期，拆成同日导入和真实跨月时间两项测试。两包 build、typecheck、lint 通过。TZ=Asia/Shanghai 下 vitest run --pool=forks --minWorkers=1 --maxWorkers=2 全量 shared 498 项、server 1,889 项通过。覆盖阈值精度、同毫秒多笔、零预算、跨页更新、退款转账、低样本、忽略回滚、备份重开和账号隔离。
+- Swift 6.2.3 Windows -swift-version 5 通过 210 份普通和 DEBUG 语法解析，5 项模型 XCTest、4 项模拟网络 XCTest。后者使用已有 URLProtocol，临时替换 Combine、钥匙串并仅提取请求所需源码。9 份真实 Fastify 内存 SQLite 响应共 69 条提醒通过 Swift 校验，包括两页 58 条拼接、错误账号、零预算和最大安全分。工程两次生成一致，色板 5 项、构建诊断 6 项通过。诊断脚本通过进程 PATH 临时加入 Git Bash 与 python3，未改全局配置。
+- Chrome/Playwright 验证 docs/ui-preview/spending-alerts.html 在 320、375、430、820、1024 宽度的计划入口、调整阈值、忽略、原单、切月、隐私、深色大字及空月。固定数据在纽约时区浏览器的 10,584 组组合与共享规则一致。没有 Apple SDK 和 Xcode，未完成原生构建、完整 XCTest、模拟器及真机验收。未暂存、提交、推送或部署。
+
+P2-06 年度收支报告（2026-12-31 UTC）
+- Windows 在 .tmp-annual 按原锁文件隔离安装，pnpm 10.12.2。新增测试先复现 annual 缺失、12/24/60 月拒绝。Vitest 线程池首次异常退出，改用进程池。两包 build、typecheck、lint 通过。TZ=Asia/Shanghai 下 vitest run --pool=forks --minWorkers=1 --maxWorkers=2 全量 shared 484 项、server 1,876 项通过。
+- 在 Windows 使用 Swift 6.2.3 的 swift-frontend 和本机链接器运行 4 项模型 XCTest，7 组 Fastify 内存 SQLite 响应由 Swift 验证。仅包含相关 Foundation 源码。206 份 Swift 源码普通及 DEBUG 语法、工程重复生成、plist、色板 5 项和构建诊断 6 项通过。诊断脚本需 Git Bash 和 python3，本轮临时补齐命令路径，未改系统配置。Chrome 在 320/375/430/820 宽度检查深色大字、隐藏金额、空年份、明细和横向溢出通过。无 Xcode 和 Apple SDK，未运行 SwiftUI 编译、完整 XCTest、模拟器或真机。未提交、推送或部署。
+
+P2-05 固定支出与订阅
+- bash /tmp/fixed/server.sh targeted 和 full 在与仓库锁文件一致的隔离依赖下通过 shared、server 构建、类型检查、lint 与北京时间全量 482、1,866 项。新增测试先复现 404。闰年模拟时钟跳过会话有效期，测试重新登录。补充候选版本校验后停用账户先返回 409，改为先校验账户，保留原 400 断言。已覆盖 CSV 导入、备份重开、跨用户隔离、并发导入、冲突和回滚。
+- TZ=Asia/Shanghai bash /tmp/fixed/test.sh 的 Swift 6.2.3 临时适配包通过 161 项，另在 UTC 和 America/Los_Angeles 通过 6 项新测试。URLProtocol 联调 Fastify 内存 SQLite，会员预计 30 元，关联已导入 32.50 元，丢失成功响应后重启只查一次回执。2 次 POST（生成、关联）、1 笔账单、2 份回执，余额 −32.50 元，预算已用 32.50 元。临时适配 Combine、Keychain、CryptoKit 和网络，未验证 Apple SDK。
+- bash /tmp/fixed/preview.sh 通过 Chromium 320、375、430、820 宽度与隐私、深色大字号、关联、取消、跳过、提醒和暂停检查。bash /tmp/fixed/native.sh 通过 203 份 Swift 普通和 DEBUG 语法、重复生成工程、plist、色板 5 项和构建诊断 6 项。隔离执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh 适配 Linux plutil 后停于 line 24: xcodebuild: command not found。未提交、推送、部署。
+
+P2-04 存钱目标与进度提醒
+- bash /tmp/goals/server.sh full 在原锁文件隔离安装下通过 shared、server 构建、类型检查、lint 与北京时间全量 474 项、1,854 项。原目标 34 项通过，新增测试起初复现 PUT 返回 404，未登录写入测试补齐 CSRF 条件后区分 401 与 403。最终通过目标、历史、北京日界、超额、更正、回执失败回滚、新旧账本账号隔离及备份恢复。
+- TZ=Asia/Shanghai bash /tmp/goals/test.sh 以 Swift 6.2.3、Swift 5 模式、targeted 并发和警告视为错误通过 152 项。另在 UTC 和 America/Los_Angeles 通过 8 项存钱测试和 1 项 Swift 经 URLProtocol 联调 Fastify 内存 SQLite。期初 200 元、存入 800 元达标后丢失成功响应，重启仅查一次回执，取出 300 元后改为 100.01 元，再更正期初至 300.01 元、关闭提醒、删除取出记录。最终 2 次 POST、3 次 PUT、1 次 PATCH、1 次 DELETE、7 份回执，已存 1,100.01 元，账户余额、真实账单和转账笔数均为零。临时适配 Combine、Keychain、CryptoKit 和网络，不含 SwiftUI 和 Apple SDK。
+- bash /tmp/goals/preview.sh 在 Chromium 320、375、430、820 宽度通过隐私、深色大字号、取消、超额、更正、达标和关闭提醒。bash /tmp/goals/native.sh 通过 200 份 Swift 普通与 DEBUG 语法、重复生成工程、plist、色板 5 项、构建诊断 6 项。隔离执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，适配 Linux plutil 后停在 line 24: xcodebuild: command not found。未提交、推送或部署。
+
+P2-03 分期付款
+- bash /tmp/inst/server.sh full 在同锁文件隔离安装下通过 shared 和 server 构建、类型检查、lint 及 TZ=Asia/Shanghai 全量 465 项、1,847 项。初始接口未接入，选项为空；首次 typecheck 报 transaction-refunds.ts 的 TS2345（number | null），改为只取直接或完整有效分摊并处理空值后通过。已验证 032 升级、重复打开、快照恢复、认证隔离、跨计划共享一笔转账、同卡共享退款按份额抵扣和失败回滚。
+- bash /tmp/inst/test.sh 在 Swift 6.2.3 的 Linux SwiftPM 临时包以 Swift 5、targeted 并发检查及警告视为错误通过 144 项。最初状态测试把 paidCents 键名一并替换，修正测试输入后原断言通过。Swift 经 URLProtocol 联调真实 Fastify 内存 SQLite，100.01 元分 3 期，首笔已转入 33.34 元，核对本金 33.33 元、新增费用 0.01 元。丢弃成功响应后重启，2 次 POST（建计划、核对还款）、1 次查回执、1 笔转账、1 笔费用、2 份回执，信用卡余额 −66.68 元，支出 100.02 元。临时包适配 Combine、Keychain、CryptoKit 及网络，未验证 Apple SDK。
+- bash /tmp/inst/preview.sh 通过 Chromium 320、375、430、820 宽度的核对、退货、提前结清、取消、深色大字号和隐私检查。bash /tmp/inst/native.sh 通过 197 份 Swift 普通及 DEBUG 语法、重复生成工程、plist、色板 5 项和构建诊断 6 项。隔离运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh 适配 Linux plutil 后停在 line 24: xcodebuild: command not found。未提交、推送或部署。
+
+P2-02 借入借出
+- bash /tmp/loans/server.sh full 使用同锁文件隔离依赖，shared 和 server 的 build、typecheck、lint 通过。TZ=Asia/Shanghai 下 452 项及 1,834 项全量通过。首次接口测试 404，路由接入后通过。最初 typecheck 报 TS6133，补齐跨账户测试后通过。覆盖迁移 031 到 032、重复初始化、备份恢复、跨账号隔离、超额、并发与回滚。
+- bash /tmp/loans/test.sh 在 Linux Swift 6.2.3 临时 SwiftPM 适配包通过 138 项，含 7 项新增 Swift 测试和 1 项 URLProtocol 联调真实 Fastify 及内存 SQLite。借入 1,000 元，归还本金 300 元并支付 20 元利息，丢失响应重启后服务端共收到 2 次 POST、1 次查回执，保存 1 笔归还、1 笔利息账单及 2 份回执。余额 680 元、应付 700 元、净值 −20 元。Linux 适配了 Combine、Keychain、CryptoKit 和网络，未验证 Apple SDK。
+- bash /tmp/loans/preview.sh 已在 Chromium 验证 320、375、430、820 宽度下取消、超额、部分归还、结清、深色大字号及隐私。bash /tmp/loans/native.sh 通过 193 份 Swift 普通及 DEBUG 语法、重复生成工程、plist、5 项色板与 6 项构建诊断。隔离运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh 适配 Linux plutil 后停在 line 24: xcodebuild: command not found。未提交、推送或部署。
+
 P2-01 信用卡账单管理本轮验证
 - bash /tmp/card/server.sh full 按原锁文件隔离安装。shared、server 的 build、typecheck、lint 通过，TZ=Asia/Shanghai 下全量 435 项和 1,824 项通过。首次新增接口测试 404，接入后通过。测试编写中首次 typecheck 出现尚未使用的测试辅助项，补齐测试后通过。SQLite 快照恢复、重复初始化、跨用户、同编号重试与收支口径已验证。
 - bash /tmp/card/test.sh 以 Swift 6.2.3、Swift 5、targeted 并发检查、警告视为错误，131 项通过，含 6 项新增 Swift 测试及 1 项 Swift 经 URLProtocol 联调真实 Fastify 与内存 SQLite。还款成功响应丢失，仅 1 次 POST、1 次查回执、1 条转账、1 份回执。重建客户端后待还 30 元、未出账 20 元、卡余额 −50 元。临时适配 Combine、Keychain、CryptoKit 和网络，未验证 Apple SDK。
@@ -157,7 +251,18 @@ P1-04 最终验证：
 
 # 4. 未完成事项与下一步第一条指令
 
-先完整读取 HANDOFF.md、PROJECT.md 并核对 git status。P2-01 信用卡账单已开发。仅有 Linux 时按 PROJECT.md 第 5.3 节继续 P2-02 借入借出。先查 packages/shared/src/account-balance.ts、packages/server/src/services/account-balance-service.ts、transaction-service.ts、transfer-service.ts、stats-service.ts 和 clients/ios/Jizhang/Features/My/LedgerTransferEditor.swift。明确应收应付、本金、利息、部分归还与结清的事实来源，避免本金往返虚增收支，确认剩余金额可追溯。保留前期改动与换行差异。
+1. 先完整读取 HANDOFF.md、PROJECT.md、docs/family-ledger.md，核对 git status --short。阅读 packages/server/src/spaces/ledger.ts、spaces/store.ts、identity/store.ts、app.ts、plugins/auth.ts、tenancy/context.ts 和 test/family-space-storage.test.ts、family-space-policy.test.ts、fixtures/family-space.sql、multiuser-isolation.test.ts。下一阶段按设计第 2 至 4 节，在同一认证上下文明确区分身份、私账和空间路由。先实现空间创建与列表、独立连接租用和逐请求验证，再接入邀请、成员、账务回执、审计与限定导出。用真实 Fastify 和多连接核对撤权顺序，保持 iOS 入口关闭。保留原有未提交改动与换行风格。
+2. P2-07 发布需先升级服务端，无新迁移。在 macOS / Xcode 26 运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点核对 SpendingAlertsTests、SpendingAlertsStoreTests、testSpendingAlertsAt375PointsWithPrivacyAndLargeText 与计划页预览。真机从「计划 → 消费异常提醒」核对单笔 1,000 元、跨月相邻同额支出、同日零点导入、低样本和前三月月均的两倍。月预算 4,000 元，支出 3,200 元忽略后到 4,000 元应再次提示。核对原单只读、停用账户、关闭再开、余额不变、隐私、锁屏、翻页冲突、401/404、失联重读和换账号。此前原生验收按下文保留。
+
+P2-06 先升级服务端，无新增迁移。macOS / Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点检查 LedgerAnnualReportTests、testAnnualReportAt375PointsWithPrivacyAndLargeText、原统计与净资产历史。从「收支统计 → 年度收支报告」核对 12 个月、当年和缺月的比率、上年对比、跨年退款、资产范围与历史不完整提示、明细账户筛选、375pt 深色大字、锁屏、刷新、换账号及旧服务器。
+
+P2-05 先升级服务端，无新增迁移。macOS / Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，检查 FixedExpenseTests、testFixedExpensesAt375PointsWithPrivacyAndLargeText、原周期编辑和计划页。由「计划 → 固定支出与订阅」核对预计 30 元、导入支出 32.50 元，关联后已核对实支和预算已用各 32.50 元，全账本只有一笔支出。验证暂停、恢复、删除规则、改金额、跳过、提醒、跨月、分页、另一设备导入、断网重启、锁屏、隐私和换账号。
+
+P2-04 先升级服务端，无新增迁移。在 macOS / Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，检查 SavingsGoalTests、testSavingsGoalAt375PointsWithPrivacyAndLargeText 及原有借入借出、分期和计划页回归。从「计划 → 存钱目标」设置目标 1,000 元、期初 200 元，存入 800 元达标，取出 300 元后缺口 300 元。核对更正、删除、关闭提醒、跨北京日界、翻页、账户与四用途资金不变、旧服务端、隐私、锁屏、丢失响应重启和换账号。
+
+P2-03 先制作并验证完整备份，升级服务端并完成迁移 033。macOS / Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点检查 LedgerInstallmentTests、testInstallmentsAt375PointsWithPrivacyAndLargeText、借款、信用卡和转账回归。从「我的 → 账本工具 → 分期付款」及信用卡账单进入。设 25 日出账、10 日还款，消费 100.01 元，3 期预计费用 0.05 元，每期本金 33.33、33.34、33.34 元，预计费用 0.01、0.02、0.02 元。首期转入 33.34 元并核对实际费用 0.01 元，剩余本金 66.68 元，支出合计 100.02 元。再核对提前结清、共享退款、取消、超额、已记费用不重复、两计划共用转账、停用、锁屏、丢失响应重启、隐私、旧服务端和换账号。
+
+P2-02 先备份、升级服务端并完成迁移 032。macOS / Xcode 26 执行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点检查 LedgerLoanTests、testLoansAt375PointsWithPrivacyAndLargeText 和原有信用卡、账单详情测试。从「我的 → 账本工具 → 借入借出」验证借入 1,000 元、还本 300 元、付息 20 元后账户余额 680 元、应付 700 元、支出 20 元、净值 −20 元。再核对借出与跨账户收回、只收利息、归还全部、逾期、利息账单详情与禁止单独修改、取消、停用、冲突、丢失响应重启、隐私、锁屏、旧服务端和换账号。
 
 P2-01 先升级服务端，无迁移。macOS / Xcode 26 运行 RUN_TESTS=1 bash clients/ios/scripts/ci-build.sh，重点检查 LedgerCreditCardTests、testCreditCardAt375PointsWithPrivacyAndLargeText 及原有转账测试。在「我的 → 账户」新增信用卡与转出账户，点信用卡详情的「信用卡账单与还款」，设置 25 日出账、10 日还款，提前 3 天提醒。核对 100 元出账、20 元未出账、退款 30 元、部分还款 40 元后已出账待还 30 元。验证逾期和结清、关闭提醒、取消、冲突、失联重连、停用和换账号、隐藏金额及旧服务端 404。
 
@@ -178,6 +283,20 @@ P1-04：先升级服务端，无迁移。macOS / Xcode 26 运行 RUN_TESTS=1 bas
 
 # 5. 关键约束与已排雷结论
 
+- P2-08 方案不改 ledger_bindings 或复用个人 AI。现有 registerTenantHooks 会租用私账，createRouteServices 会缓存操作人。共享路由须独立选库，并在同一认证上下文逐请求校验操作人。撤权或改权后，授权检查必须早于回执重放。身份库 002 使用 v2 完整备份，恢复活跃空间一律冻结。未提供解冻命令，不能凭旧快照或管理员身份重新授权。SpaceStore.openActiveLedger 仅供内部使用，调用者负责关闭和逐次授权。空间成员、邀请和状态的触发器递增 index_revision，创建和启动时核对 indexed_revision，同步候选索引。后续成员变更提交后也需及时同步。
+
+- P2-07 仅应用内核对，北京整月已记毛支出，含已有未来日期。只读未删除的支出，不联接退款或转账。默认阈值为 1,000 元、5 分钟、前三月月均的 200%、预算 80%。分类当月和前三月各至少 3 笔。疑似重复只比较同账户、同分类、同金额的相邻两笔。普通 CSV 只有日期，不可自动判重删除。分项 null 关闭，总开关保留已存分项。忽略按月份、类型、分类、对应阈值和单笔关键事实绑定，预算触及限额重新提示。原月度预算详情的提醒独立。任何提醒写入只更新当前用户所属账本的 settings。
+
+- P2-06 保持原 GET /stats/report?kind=year。annual 只在年度响应提供。以北京时间和当次账户筛选为准，只有自然年结束且 12 个月都有收支才计算正收入的结余率，上年同样覆盖 12 个月才展示同比。缺少 annual 时不得在流向图补算年结余率。全年收支包含未来日期的已记记录，回溯资产只到年末或当前时刻。净资产变化与收支结余分别核对。
+
+- P2-05 复用周期规则与期次，服务器 TZ=Asia/Shanghai。预计按计划日与快照金额，实支按有效关联支出的入账日期和金额。只生成支出待确认项，每条规则每次最多补最近 12 期。关联需明确选择同账户前后 3 天的原账单，新增需复核完整候选版本。提醒仅在应用内显示，默认提前 3 天，0 为当天，null 关闭。暂停和删除规则均不改变商家订阅。完整备份保留关联和回执。使用通用操作回执。
+
+- P2-04 每个账本一个个人存钱目标，已存沿用手动 reserve 期初和存取。投资本金、四用途余额与旧月计划推算的参考目标分开。提醒仅在计划页和详情显示，目标日全天有效，0 为当天，null 关闭。不计实际资产或收支，不发推送。旧服务端缺 savingsVersion 时提示升级。使用 /financial-goals/operations/:operationId 独立回执，不能改查通用回执。
+
+- P2-03 仅限设置了账期的信用卡，期数 2 至 60，从原消费所属账期开始。原单支出和负债记一次，每期本金和预计费用均摊尾差。按转账时间将尚未记录的实际费用计入信用卡支出。不自动创建还款或未来费用。核对一次选一笔已有转账，允许分次使用可用金额。仅已到账本卡且明确归属的退款从尾期抵扣未还本金。分期进度与全卡最早欠款抵扣分开。取消解除计划和关联，不删除实际记录。CSV 不含计划，已有分期时不可直接回退到旧服务端继续记账。
+
+- P2-02 借款和归还按时间顺序追加，确认后无单笔撤销。剩余本金、到期状态及利息合计由事件计算。可只付利息，最后一笔利息需在结清时一并记录。本金不进入普通账单或转账，实际利息在同一事务生成一笔关联账单。应收应付独立于实际账户是否计入总览。仅支持在线确认，结果未明先查询回执，不能自动重发。账单与转账 CSV 不含本金。已有借款时旧服务端会漏算本金，不可直接回退后继续记账。
+
 - P2-01 只管理类型 2 的信用卡。北京时间账单日全天计入本期，次日出账。还款日取账单日后首个指定日期，短月取月末。优先抵扣无日期期初欠款，再按出账先后抵扣，剩余用于未出账和溢缴款。期初欠款不推测逾期。只计实际到账账户，不联接退款原单。按当前设置与现有账目重算，账面余额包含未来记录，账期截至读取时刻。提醒仅在账户页显示，不会自动扣款或发送推送。
 
 - P1-07 仅用于普通收支预填。模板列表隐藏金额时同步隐藏标签和备注，套用后的记账页仍可见可编辑内容。没有稳定账号编号时不启用。模板不保存日期、退款原单、确认状态或提交编号，不涉及已退役的分配模板。
@@ -190,8 +309,8 @@ P1-04：先升级服务端，无迁移。macOS / Xcode 26 运行 RUN_TESTS=1 bas
 - P1-05 沿用当前未删除账户范围：汇总含停用账户、排除 includeInAssets=false；显式单选可核对排除账户。未保留期初生效日期和设置历史，openingBalanceEffectiveAt=null，期初暂计入所有历史点，所有非空历史范围 complete=false；不是当时已记录余额的快照。补记、编辑、删除与恢复会重算历史。
 - P1-05 不新增迁移、不持久化余额；历史点按账务时间、对账记录与撤销时间回放。撤销早于调整生效时不产生临时负值。current 另含所有已记账的未来记录，与账户页一致；asOfNow 和曲线仅含对应时点前记录，未来影响单列。
 
-- 用户最新要求不并行，全部在主会话执行。此前三次派生被服务返回 403，未产生代码，之后主会话顺序完成；不要再次派生。
+- 2026-12-31 用户明确要求可并行的任务使用子代理。P2-07 已并行处理规则、Swift、交互预览与服务端，由主会话汇总验证。此前仅在主会话顺序开发的要求已被本次明确指令更新。
 - 金额整数分、毫秒时间戳、北京时间；余额汇总由服务端提供。预算按毛支出，退款单列，累计四用途资金独立，末级分类限额不猜测共享退款归属。
 - 周期生成不入账，确认需用户明确操作。暂停规则恢复不补期间记录；停用账户保留规则游标和待确认项。
 - 普通 iOS App 不能监听微信/支付宝通知。快捷指令先截屏后打开应用；原图本地 OCR，确认前不写账，渠道不等于真实账户。P1-09 沿用 operationId、APIClient.identity 和 ledgerRevision；App Intent UTI 已改 public.image 字面量，仍待原生复验。
-- 起始已有约 195 个文件换行差异和 .claude/settings.local.json，禁止重置、暂存或误提交。本轮未提交、推送、部署。HANDOFF.md 不要顺手提交。临时依赖、Swift 工具链及日志均在 /tmp，新容器可能不存在。不得输出真实凭据、修改全局配置、删断言或跳过测试。
+- 起始已有约 195 个文件换行差异和 .claude/settings.local.json，禁止重置、暂存或误提交。本轮未提交、推送、部署。HANDOFF.md 不要顺手提交。早期 Linux 临时依赖与日志在 /tmp，Windows 验证在忽略目录 .tmp-annual 内，换环境需重建。不得输出真实凭据、修改全局配置、删断言或跳过测试。

@@ -119,16 +119,42 @@ export function nextDueAfter(
     throw new Error(`nextDueAfter: unknown frequency ${String(frequency)}`);
   }
 
-  // 朴素的"从第 1 期起往前找"写法。故意不预先估算期数:估算要处理夏令时与
-  // 月份长度两种边界,而每次调用最多几步 —— `after` 总是紧邻的游标,不是几十年后。
-  // 正确性比这点微优化重要。
-  let periods = 1;
-  let candidate = occurrenceAt(frequency, anchorDate, periods);
-  while (candidate <= after) {
-    periods += 1;
-    candidate = occurrenceAt(frequency, anchorDate, periods);
+  return occurrenceAt(frequency, anchorDate, firstPeriodAfter(frequency, anchorDate, after));
+}
+
+// Find the period index without walking years of daily charges. Compare calendar
+// dates, not elapsed milliseconds, to retain the anchor and short-month rules.
+function firstPeriodAfter(frequency: RecurringFrequency, anchorDate: number, after: number) {
+  let lo = 0;
+  let hi = 1;
+  while (occurrenceAt(frequency, anchorDate, hi) <= after) {
+    lo = hi;
+    hi *= 2;
   }
-  return candidate;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (occurrenceAt(frequency, anchorDate, mid) <= after) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
+
+/** Same ungenerated dates for the read-only forecast and the explicit generator. */
+export function recurringWindow(
+  rule: { frequency: RecurringFrequency; anchorDate: number; nextDueDate: number },
+  today: number,
+  limit: number,
+) {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid lookback limit.');
+  const { frequency, anchorDate, nextDueDate } = rule;
+  const selected: number[] = [];
+  if (nextDueDate > today) return { selected, overflow: false, nextCursor: nextDueDate };
+  const end = firstPeriodAfter(frequency, anchorDate, today);
+  const start = nextDueDate === anchorDate ? 0 : firstPeriodAfter(frequency, anchorDate, nextDueDate - 1);
+  for (let i = Math.max(start, end - limit); i < end; i++) {
+    selected.push(occurrenceAt(frequency, anchorDate, i));
+  }
+  return { selected, overflow: end - start > limit, nextCursor: occurrenceAt(frequency, anchorDate, end) };
 }
 
 /**

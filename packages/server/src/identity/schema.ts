@@ -1,6 +1,6 @@
 import type { Db } from '../db/index.js';
 
-export const IDENTITY_SCHEMA_VERSION = 1;
+export const IDENTITY_SCHEMA_VERSION = 2;
 
 /** Identity schema has its own journal; never run ledger migrations against this file. */
 const INITIAL_SCHEMA = `
@@ -46,24 +46,72 @@ CREATE TABLE cutout_job_owners (
 );
 `;
 
+// Directory entries survive lost responses. Candidates only locate a ledger,
+// never authorize access or change the account's personal binding.
+const SPACE_DIRECTORY = `
+CREATE TABLE space_directory (
+  space_id TEXT PRIMARY KEY NOT NULL,
+  creator_id TEXT NOT NULL REFERENCES users(id),
+  operation_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('creating', 'ready')),
+  indexed_revision INTEGER NOT NULL DEFAULT 0 CHECK (indexed_revision >= 0),
+  UNIQUE (creator_id, operation_id)
+);
+CREATE TABLE space_candidates (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  space_id TEXT NOT NULL REFERENCES space_directory(space_id),
+  PRIMARY KEY (user_id, space_id)
+);
+CREATE INDEX space_candidates_by_space ON space_candidates(space_id);
+`;
+
+export function identitySchemaVersion(db: Db): number {
+  const versions = db
+    .prepare('SELECT version FROM identity_migrations ORDER BY version')
+    .pluck()
+    .all();
+  if (
+    versions.length > IDENTITY_SCHEMA_VERSION ||
+    versions.some((v) => Number(v) > IDENTITY_SCHEMA_VERSION)
+  ) {
+    throw new Error(
+      'Identity schema was created by a newer server. Restore the matching server version.',
+    );
+  }
+  if (versions.some((v, index) => v !== index + 1))
+    throw new Error('Identity schema migration history is incomplete.');
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('space_directory', 'space_candidates')",
+    )
+    .all();
+  if (tables.length !== (versions.length >= 2 ? 2 : 0))
+    throw new Error('Identity schema and space directory tables disagree.');
+  return versions.length;
+}
+
 export function initializeIdentitySchema(db: Db): void {
+  if (
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE name IN ('schema_migrations', 'space_meta')")
+      .get()
+  )
+    throw new Error('A ledger cannot be opened as an identity database.');
   db.exec(
     'CREATE TABLE IF NOT EXISTS identity_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)',
   );
-  const versions = db.prepare('SELECT version FROM identity_migrations ORDER BY version').all() as {
-    version: number;
-  }[];
-  if (versions.some(({ version }) => version > IDENTITY_SCHEMA_VERSION)) {
-    throw new Error(
-      'Identity database was created by a newer server; restore the matching server version.',
-    );
-  }
-  if (!versions.some(({ version }) => version === 1)) {
+  const current = identitySchemaVersion(db);
+  const migrations = [INITIAL_SCHEMA, SPACE_DIRECTORY];
+  for (const [index, sql] of migrations.entries()) {
+    if (index < current) continue;
     db.transaction(() => {
-      db.exec(INITIAL_SCHEMA);
-      db.prepare('INSERT INTO identity_migrations(version, applied_at) VALUES (1, ?)').run(
+      db.exec(sql);
+      db.prepare('INSERT INTO identity_migrations(version, applied_at) VALUES (?, ?)').run(
+        index + 1,
         Date.now(),
       );
-    })();
+    }).immediate();
   }
 }

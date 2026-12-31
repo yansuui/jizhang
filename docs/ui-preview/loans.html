@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>借入借出 · Jizhang 交互示意</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.48 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC",sans-serif;
+--ink:#192124;--canvas:#eef1f1;--card:#fff;--sub:#576465;--hair:#d9dfde;--lime:#c5f25e;--bar:#24332f;--warn:#a93b17;--row:#f2f6f3}
+body{margin:0;background:var(--canvas);color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+body.dark{--ink:#f4faf8;--canvas:#111615;--card:#202725;--sub:#bacbc7;--hair:#3b4844;--bar:#30443c;--warn:#ffb995;--row:#283430}
+body.large{font-size:1.35rem}
+button,input{font:inherit;color:inherit;border:none;border-radius:13px;min-height:44px;min-width:0}
+button{cursor:pointer;padding:8px 13px;font-weight:600;background:var(--row)}
+button[aria-pressed=true],.primary{background:var(--lime);color:#1a2821}
+button:active{transform:scale(.98)}
+nav,main{max-width:460px;margin:auto;padding:0 14px 20px}
+nav{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding-top:18px;font-size:.86em}
+header,.pair{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+header{margin:2px 4px 18px}
+h1,h2,p{margin:0}
+h1{font-size:1.66em;letter-spacing:-.04em}
+h2{font-size:1em;margin:22px 4px 10px}
+small,p{color:var(--sub);font-size:.84em}
+section,article{border-radius:22px;background:var(--card);padding:18px;margin:10px 0}
+section{background:var(--bar);color:white;box-shadow:0 9px 22px #1d463915}
+section small{color:#d8e4df}
+section .pair+ .pair{margin-top:14px}
+section strong{font-size:1.54em;letter-spacing:-.03em}
+section div:first-child strong{color:var(--lime)}
+p.hint{margin:13px 6px 0}
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary small{display:block;margin-top:4px}
+summary strong{font-size:1.08em}
+.warn{color:var(--warn)}
+.history{border-top:1px solid var(--hair);padding-top:12px;margin:14px 0}
+.history .pair,form .pair{padding:5px 0;font-size:.91em}
+.history time{display:block;font-size:.85em;color:var(--sub);margin-bottom:5px}
+.primary{width:100%;margin-top:12px}
+form label{display:block;margin-top:10px;font-size:.92em}
+input{display:block;background:var(--row);width:100%;padding:8px 12px;margin:6px 0}
+#error{color:var(--warn)}
+footer{text-align:center;padding:18px 0 4px;font-size:.83em;color:var(--sub)}
+</style>
+<nav aria-label="预览选项">
+<button id="privacy" aria-pressed="false">隐藏金额</button><button id="theme" aria-pressed="false">深色</button><button id="size" aria-pressed="false">大字号</button>
+</nav>
+<main>
+<header><h1>借入借出</h1><button id="reset">重置示例</button></header>
+<section aria-label="剩余本金">
+<div class="pair"><small>借出待收</small><strong id="receivable"></strong></div>
+<div class="pair"><small>借入待还</small><strong id="payable"></strong></div>
+</section>
+<p class="hint">本金往来只改变账户余额和应收应付。利息按实际收付记入收支。</p>
+<h2 id="group">待处理</h2>
+<article>
+<details open>
+<summary>
+<div class="pair"><b id="borrower"></b><strong id="remaining"></strong></div>
+<small><span class="warn" id="status"></span> · 2026-10-05 到期</small>
+</summary>
+<div class="history">
+<time>2026-09-25 · 现金</time>
+<div class="pair">原本金<b id="original"></b></div>
+<div class="pair">已还本金<b id="paid"></b></div>
+<div class="pair">已付利息<b id="interest"></b></div>
+</div>
+<div id="entries"></div>
+<button class="primary" id="record">记录还款</button>
+<form hidden>
+<div class="pair"><b>记录还款</b><button type="button" id="all">填入剩余本金</button></div>
+<label>本金（元）<input id="amount" autocomplete="off" inputmode="decimal" placeholder="0.00"></label>
+<label>利息（元）<input id="cost" autocomplete="off" inputmode="decimal" placeholder="可留空"></label>
+<p>付款账户为现金，利息分类为其他。</p>
+<p id="error" role="alert"></p>
+<button class="primary" type="submit">确认入账</button>
+<button class="primary" type="button" id="cancel">取消</button>
+</form>
+</details>
+</article>
+<h2>借出</h2>
+<article>
+<div class="pair"><b id="lender"></b><strong id="lent"></strong></div>
+<small>进行中 · 无到期日</small>
+</article>
+<footer>交互示意 · 固定示例数据 · 操作仅在本页生效</footer>
+</main>
+<script>
+const id = key => document.getElementById(key), form = document.querySelector('form')
+let payments, hidden = false
+const sum = key => payments.reduce((v,p) => v + p[key],0)
+const left = () => 100000 - sum('principal')
+const money = cents => hidden ? '••••' : '¥' + (cents / 100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+function render() {
+  const remaining=left()
+  for (const [key,amount] of Object.entries({receivable:50000,lent:50000,payable:remaining,remaining,original:100000,paid:sum('principal'),interest:sum('cost')})) id(key).textContent=money(amount)
+  id('group').textContent=remaining?'待处理':'已结清'
+  id('borrower').textContent=hidden?'借入 · 称呼已隐藏':'借入 · 示例甲'
+  id('lender').textContent=hidden?'借出 · 称呼已隐藏':'借出 · 示例乙'
+  id('status').textContent=remaining?'已逾期':'已结清'
+  id('status').className=remaining?'warn':''
+  id('record').hidden=!remaining || !form.hidden
+  id('entries').replaceChildren()
+  for (const row of [...payments].reverse()) {
+    const item=document.createElement('div')
+    item.className='history'
+    const label=document.createElement('time')
+    label.textContent=row.day+' · 现金'
+    item.append(label, '本金 '+money(row.principal)+' · 利息 '+money(row.cost))
+    id('entries').append(item)
+  }
+}
+function closeEditor() {
+  form.reset()
+  form.hidden=true
+  id('error').textContent=''
+  render()
+}
+function reset(){
+  payments=[{principal:30000,cost:2000,day:'2026-10-02'}]
+  closeEditor()
+}
+id('reset').onclick=reset
+id('cancel').onclick=closeEditor
+id('record').onclick=()=>{form.hidden=false;render();id('amount').focus()}
+id('all').onclick=()=>{id('amount').value=(left()/100).toFixed(2)}
+function cents(input) {
+  const text=input.value.trim() || '0'
+  if(!/^\d{1,9}(\.\d{1,2})?$/.test(text))return NaN
+  const [units,fraction='']=text.split('.')
+  return Number(units)*100+Number(fraction.padEnd(2,'0'))
+}
+form.onsubmit=event=>{
+  event.preventDefault()
+  const principal=cents(id('amount')),cost=cents(id('cost'))
+  if(!Number.isSafeInteger(principal+cost)||principal>left()||principal+cost<1){
+    id('error').textContent='请核对本金和利息，本金不能超过剩余金额。'
+    return
+  }
+  payments.push({principal,cost,day:'2026-10-08'})
+  closeEditor()
+}
+id('privacy').onclick=()=>{
+  hidden=!hidden
+  id('privacy').setAttribute('aria-pressed',String(hidden))
+  id('privacy').textContent=hidden?'显示金额':'隐藏金额'
+  closeEditor()
+}
+for (const [key,css] of [['theme','dark'],['size','large']]){
+  id(key).onclick=()=>id(key).setAttribute('aria-pressed',String(document.body.classList.toggle(css)))
+}
+reset()
+</script>
+</html>

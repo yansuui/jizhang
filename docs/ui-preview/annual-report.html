@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>年度收支报告 · 记账交互预览</title>
+<style>
+:root{color-scheme:light;--bg:#f2f5ef;--card:#fff;--ink:#172c22;--muted:#52675a;--line:#dfe9e2;--accent:#146542;--pale:#e5f4e8;--in:#237751;--out:#b15330;--shade:#edf2ea;--shadow:0 5px 22px #16352408}
+:root.dark{color-scheme:dark;--bg:#101914;--card:#1b2820;--ink:#ecf6ee;--muted:#b5c7b8;--line:#33473a;--accent:#b8ee97;--pale:#2e4434;--in:#87dca8;--out:#ffab89;--shade:#24382a;--shadow:none}
+:root.large{font-size:21px}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:1rem/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}main{max-width:470px;margin:auto;padding:14px clamp(12px,4vw,20px) 34px}
+button,select{color:var(--accent);font:inherit;font-weight:600;cursor:pointer;border:0;background:none;min-height:44px;padding:0}select{max-width:100%;padding-right:6px}button:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}button:hover{opacity:.78}h1,h2,h3,p{margin:0}h1{font-size:1.16rem}h2{font-size:1.06rem}h3{font-size:.98rem}p,small{display:block;color:var(--muted);font-size:.82rem}b,strong{font-weight:650}.line,header,nav,.row{display:flex;justify-content:space-between;align-items:center;gap:.55rem;flex-wrap:wrap}header{border-bottom:1px solid var(--line);padding-bottom:6px}nav{font-size:.89rem;gap:5px}nav button{min-width:44px}section,dialog{padding:1.12rem;border-radius:22px;background:var(--card);box-shadow:var(--shadow);margin-bottom:13px}section>*+*{margin-top:10px}.hero{border:1px solid var(--line);background:linear-gradient(135deg,var(--pale),var(--card) 65%)}.balance{font-size:clamp(1.7rem,9.6vw,2.25rem);line-height:1.18;letter-spacing:-.035em;font-weight:740}.flag{font-size:.8rem;border-radius:12px;padding:4px 9px;color:var(--accent);background:var(--pale)}.rule{border-top:1px solid var(--line);margin-top:16px}.row{width:100%;font-size:.92rem;text-align:left;color:var(--ink);font-weight:500;min-height:44px;margin:0}.row+.row{border-top:1px solid var(--line)}.row b{margin-left:auto;max-width:100%}button.row b:after{content:'›';padding-left:9px;color:var(--muted)}.in{color:var(--in)}.out{color:var(--out)}.action{margin-top:6px;text-align:left;font-size:.9rem}details{margin-top:12px}summary{font-size:.92rem;color:var(--accent);font-weight:600;cursor:pointer;padding:11px 0}.note{background:var(--shade);border-radius:14px;font-size:.82rem;padding:11px;color:var(--muted)}.strip{height:7px;background:var(--shade);margin:0 0 8px;border-radius:6px;overflow:hidden}.strip i{display:block;background:var(--in);height:100%;border-radius:inherit}
+#chart{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:3px;margin-top:16px}.bars{height:110px;display:flex;align-items:end;justify-content:center;gap:2px;border-bottom:1px solid var(--line);background:repeating-linear-gradient(to top,transparent 0 35px,var(--line) 35px 36px)}.bars i{width:35%;max-width:10px;background:var(--in);border-radius:4px 4px 0 0}.bars i+i{background:var(--out)}.month{font-size:.75rem;min-width:0}.key{font-size:.8rem}dialog{max-width:410px;width:calc(100% - 24px);margin:auto;color:var(--ink);border:1px solid var(--line);max-height:80vh}dialog::backdrop{background:#08171177;backdrop-filter:blur(3px)}footer{text-align:center;color:var(--muted);font-size:.78rem;padding:6px 0}.large .row,.large .line{align-items:flex-start;flex-direction:column;gap:.16rem;padding:.3rem 0}.large .row b{margin-left:0}.large #chart{grid-template-columns:repeat(6,minmax(0,1fr))}.large .balance{font-size:1.72rem}.large nav{justify-content:space-around}.large .row b:after{padding-left:5px}.large h1{font-size:1.03rem}
+</style>
+</head>
+<body>
+<main>
+<header><h1>年度收支报告</h1><button id="privacy" aria-pressed="false">隐藏金额</button></header>
+<nav aria-label="预览选项"><select id="year" aria-label="选择年份"><option value="2026">2026 年 · 截至 9 月</option><option value="2025" selected>2025 年</option><option value="2024">2024 年</option><option value="2023">2023 年 · 空账本</option></select><button id="dark" aria-pressed="false">深色</button><button id="large" aria-pressed="false">大字</button></nav>
+<div id="report"></div>
+<footer>交互预览 · 全部账户 · 示例数据 · 北京时间</footer>
+</main>
+<dialog id="sheet" aria-labelledby="sheetTitle"><div class="line"><h2 id="sheetTitle"></h2><button id="close">关闭</button></div><div id="detail"></div></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const money=cents=>'¥'+(cents/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const ratio=number=>(100*number).toFixed(1)+'%';
+const amounts=[7200,8600,7800,9500,8100,10400,8600,7600,7900,9600,8300,8400];
+const categories=['居住','餐饮','出行','其他'];
+const row=(title,amount,action='',style='')=>{
+  const tag=action?'button':'div';
+  return '<'+tag+' class="row"'+(action?' data-open="'+action+'"':'')+'><span>'+title+'</span><b class="'+style+'">'+amount+'</b></'+tag+'>';
+};
+function months(year){
+  return amounts.map((amount,i)=>{
+    const live=year!==2023 && (year!==2026 || i<9);
+    const refund=year===2025 && [0,3].includes(i)?150000:0;
+    const bonus=year===2025 && i===11?900000:0;
+    const income=live?1200000+bonus+refund:0;
+    const expense=live?(year===2024?825000:amount*100):0;
+    return {name:i+1+' 月',income,expense,refund,bonus,salary:live?1200000:0,surplus:income-expense,
+      categories:[expense*.4,expense*.3,expense*.18,expense*.12].map(Math.round)};
+  });
+}
+const total=(values,key)=>values.reduce((sum,m)=>sum+m[key],0);
+let hidden=false;
+function render(){
+  $('sheet').close();$('detail').replaceChildren();$('sheetTitle').textContent='';
+  $('privacy').textContent=hidden?'显示金额':'隐藏金额';$('privacy').setAttribute('aria-pressed',String(hidden));
+  const year=Number($('year').value), list=months(year), prev=months(year-1);
+  const count=list.filter(m=>m.income||m.expense).length;
+  if(hidden){$('report').innerHTML='<section><h2>年度金额、占比和图表已隐藏</h2><p>点右上角的「显示金额」可恢复查看。</p></section>';return}
+  const income=total(list,'income'),expense=total(list,'expense'),refund=total(list,'refund'),surplus=income-expense;
+  const opening=year===2026?18550000:year===2025?13000000:year===2024?8500000:0;
+  const adjustment=year===2025?150000:0,delta=surplus+adjustment;
+  const percent=count===12?'<div><b class="flag">结余率 '+ratio(surplus/income)+'</b></div>':
+    '<p>'+(count?'年度尚未结束，暂不计算全年结余率。':'所选范围没有收支记录。')+'</p>';
+  let html='<section class="hero"><div class="line"><h2>'+year+' 年'+(year===2026?'已记':'')+'结余</h2><small>'+count+' / 12 个月有记录</small></div><div class="balance">'+money(surplus)+'</div>'+percent+'<div class="rule"></div>'+
+    row('总收入',money(income),'income','in')+row('原始支出',money(expense),'expense','out')+row('到账退款（已计收入）',money(refund),'refund')+row('净消费',money(expense-refund))+
+    '<p>总收入含退款。净消费按原始支出减去本年到账退款计算。</p><details><summary>收入构成</summary>'+row('普通收入',money(total(list,'bonus')),'bonus')+row('工资',money(total(list,'salary')),'salary')+row('不含退款的收入',money(income-refund))+'</details><button class="action" data-open="all">查看本年全部收支 ›</button></section>';
+  html+='<section><h2>净资产变化</h2><p>当前计入总览的账户及应收应付</p>'+row('年初',money(opening))+row(year===2026?'截至 9 月':'年末',money(opening+delta))+row('净变化',money(delta))+
+    '<div class="note"><b>历史数据不完整</b><br>按现有账目和当前账户范围回溯。转账和对账调整也可能改变净资产。</div><button class="action" data-open="assets">核对月末与账户明细 ›</button></section>';
+  html+='<section><h2>年度同比</h2>';
+  if(year===2025){html+='<p>与 2024 年对比</p>';for(const [key,name] of [['income','收入'],['expense','支出'],['surplus','结余']]){
+    const base=total(prev,key),diff=total(list,key)-base;html+=row(name,'增加 '+money(diff)+' · '+ratio(diff/base));
+  }}else html+='<p>'+(year===2026?'两个自然年均结束且每月有记录时才显示同比。':'上年没有收支记录，暂不比较。')+'</p>';
+  if(year>=2025)html+='<button class="action" data-open="previous">核对上年收支 ›</button>';
+  html+='</section><section><h2>主要支出分类</h2>';
+  if(!count)html+='<p>没有支出账单。</p>';
+  else categories.forEach((name,i)=>{const value=list.reduce((n,m)=>n+m.categories[i],0);html+=row(name,money(value)+' · '+ratio(value/expense),'c'+i)+'<div class="strip"><i style="width:'+ratio(value/expense)+'"></i></div>';});
+  html+='</section><section><div class="line"><h2>全年月度收支</h2><div class="key"><span class="in">● 收入</span>　<span class="out">● 支出</span></div></div><div id="chart">';
+  const max=Math.max(...list.map(m=>Math.max(m.expense,m.income)),1);
+  list.forEach((m,i)=>{html+='<button class="month" aria-label="查看'+m.name+'收支" data-open="m'+i+'"><span class="bars"><i style="height:'+ratio(m.income/max)+'"></i><i style="height:'+ratio(m.expense/max)+'"></i></span>'+(i+1)+'</button>'});
+  html+='</div><p>点月份核对收支、退款和结余。</p>'+list.map((m,i)=>row(m.name,m.income||m.expense?'结余 '+money(m.surplus):'无记录','m'+i)).join('')+'</section>';
+  $('report').innerHTML=html;
+  $('report').onclick=e=>{
+    const k=e.target.closest('[data-open]')?.dataset.open;if(!k||hidden)return;
+    let label={all:'本年全部收支',previous:'上年收支',income:'收入明细',expense:'支出明细',refund:'到账退款',salary:'工资',bonus:'普通收入',assets:'月末净资产'}[k],body='';
+    if(k[0]==='m'){const m=list[Number(k.slice(1))];label=year+' 年 '+m.name;body=row('收入',money(m.income))+row('支出',money(m.expense))+row('其中到账退款',money(m.refund))+row('结余',money(m.surplus));}
+    else if(k==='assets'){let net=opening;body='<p>年初 '+money(opening)+(adjustment?'，6 月对账调增 '+money(adjustment):'')+'</p>';list.slice(0,count).forEach((m,i)=>{net+=m.surplus+(i===5?adjustment:0);body+=row(m.name,money(net))});}
+    else if(k==='all'||k==='previous'){for(const m of k==='all'?list:prev)if(m.income||m.expense)body+=row(m.name,'收入 '+money(m.income)+' · 支出 '+money(m.expense));}
+    else {const idx=k[0]==='c'?Number(k.slice(1)):null;if(idx!==null)label=categories[idx];for(const m of list){const value=idx===null?m[k]:m.categories[idx];if(value)body+=row(m.name,money(value))}}
+    $('sheetTitle').textContent=label;$('detail').innerHTML=body||'<p>此范围没有记录。</p>';$('sheet').showModal();$('sheet').scrollTop=0;
+  };
+}
+$('close').onclick=()=>$('sheet').close();$('privacy').onclick=()=>{hidden=!hidden;render()};$('year').onchange=render;
+for(const key of ['dark','large'])$(key).onclick=()=>{const on=document.documentElement.classList.toggle(key);$(key).setAttribute('aria-pressed',String(on));$(key).textContent=key==='dark'?(on?'浅色':'深色'):(on?'标准字':'大字')};
+render();
+</script>
+</body>
+</html>

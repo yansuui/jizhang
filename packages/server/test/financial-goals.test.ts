@@ -325,6 +325,93 @@ describe('auth and empty state', () => {
   });
 });
 
+describe('personal savings target', () => {
+  async function target(overrides: Record<string, unknown> = {}) {
+    const expectedUserId = (await getView()).json().userId;
+    return app.inject({
+      method: 'PUT', url: BASE + '/target', headers: authed(),
+      payload: { expectedUserId, expectedRevision: 0, operationId: randomUUID(),
+        targetCents: 100_000, dueDay: '2026-11-01', reminderDays: 3, ...overrides },
+    });
+  }
+  const opening = { openingCents: 20_000, openingAt: OPENING_AT };
+
+  it('requires login, CSRF, the active user and an explicit opening', async () => {
+    const url = BASE + '/target';
+    expect((await app.inject({ method: 'PUT', url, headers: CSRF, payload: {} })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'PUT', url, headers: as(cookie), payload: {} })).statusCode).toBe(403);
+    expect((await target()).statusCode).toBe(400);
+    expect((await target({ ...opening, expectedUserId: 'other' })).statusCode).toBe(409);
+    expect((await target({ ...opening, expectedUserId: undefined })).statusCode).toBe(400);
+    expect(currentRevision()).toBe(0);
+    expect(operationCount()).toBe(0);
+  });
+
+  it('rejects invalid settings without creating a starting balance or receipt', async () => {
+    for (const fields of [{ targetCents: 0 }, { targetCents: 1.5 }, { targetCents: 2 ** 53 },
+      { dueDay: '2026-02-29' }, { dueDay: '2026-1-01' }, { dueDay: null },
+      { reminderDays: -1 }, { reminderDays: 31 }, { reminderDays: '3' }, { reminderDays: undefined },
+      { openingAt: NOW + 1 }, { openingCents: -1 }, { goal: 'investment' }]) {
+      expect((await target({ ...opening, ...fields })).statusCode).toBe(400);
+    }
+    expect((await getView()).json()).toMatchObject({ revision: 0, savings: null, opening: { reserve: null } });
+    expect(operationCount()).toBe(0);
+  });
+
+  it('replays setup, checks revision and does not overwrite an opening or the historic baseline', async () => {
+    const first = { ...opening, operationId: randomUUID() };
+    const response = await target(first);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ revision: 1, entry: null, progress: { reserve: { targetCents: null } },
+      savings: { targetCents: 100_000, gapCents: 80_000, progressBasisPoints: 2000, reminder: 'soon' } });
+    expect((await target({ expectedRevision: 1, reminderDays: null })).json().savings.reminder).toBeNull();
+    expect((await target(first)).json()).toEqual(response.json());
+    expect((await target({ ...first, reminderDays: null })).statusCode).toBe(409);
+    expect((await target({ expectedRevision: 1 })).statusCode).toBe(409);
+    expect((await target({ ...opening, expectedRevision: 2 })).statusCode).toBe(409);
+    const receipt = await app.inject({ method: 'GET', url: BASE + '/operations/' + first.operationId, headers: as(cookie) });
+    expect(receipt.json()).toMatchObject({ method: 'PUT', resource: BASE + '/target', response: response.json() });
+    expect((await getView()).json()).toMatchObject({ savingsVersion: 1, revision: 2,
+      savings: { reminder: null, reminderDays: null }, opening: { reserve: opening } });
+    expect((await getView('?from=1&to=' + NOW)).json().savings).toBeNull();
+    expect(operationCount()).toBe(2);
+  });
+
+  it('uses the reserve history, recomputes after corrections and leaves all real assets unchanged', async () => {
+    const balances = async () => (await app.inject({ method: 'GET', url: '/api/v1/accounts/balances', headers: as(cookie) })).json();
+    const before = await balances();
+    await confirmOpening('investment', 200_000, 0);
+    await confirmOpening('reserve', 20_000, 1);
+    expect((await target({ expectedRevision: 2 })).json().savings.gapCents).toBe(80_000);
+    const deposit = { goal: 'reserve', kind: 'deposit', amountCents: 80_001, date: FEB_1 } as const;
+    const added = await record(deposit, 3);
+    expect(added.view).toMatchObject({ savings: { gapCents: 0, reminder: 'achieved', progressBasisPoints: 10000 } });
+    const taken = await record({ ...deposit, kind: 'withdrawal', date: MAR_1, amountCents: 30_001 }, 4);
+    expect(taken.view).toMatchObject({ savings: { gapCents: 30_000, reminder: 'soon' } });
+    const changed = await patchEntry(added.entry.id, { amountCents: 90_001, expectedRevision: 5, operationId: randomUUID() });
+    expect(changed.json().savings.gapCents).toBe(20_000);
+    const corrected = await putOpening({ ...opening, goal: 'reserve', openingCents: 40_000,
+      expectedRevision: 6, operationId: randomUUID() });
+    expect(corrected.json().savings.reminder).toBe('achieved');
+    const removed = await deleteEntry(taken.entry.id, { expectedRevision: 7, operationId: randomUUID() });
+    expect(removed.json().progress.reserve.balanceCents).toBe(130_001);
+    const off = await target({ expectedRevision: 8, reminderDays: null });
+    expect(off.json().savings).toMatchObject({ reminder: null, gapCents: 0 });
+    expect((await postEntry({ ...deposit, expectedRevision: 9, expectedUserId: 'other', operationId: randomUUID() })).statusCode).toBe(409);
+    expect(await balances()).toEqual(before);
+    for (const table of ['transactions', 'salary_records', 'transfers', 'account_reconciliation_adjustments']) {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM ' + table).get()).toEqual({ n: 0 });
+    }
+  });
+
+  it('rolls back both the target and the opening if the receipt cannot be stored', async () => {
+    db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON manual_goal_operations BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+    expect((await target(opening)).statusCode).toBe(500);
+    expect((await getView()).json()).toMatchObject({ revision: 0, savings: null, opening: { reserve: null } });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = 'savings-target'").get()).toEqual({ n: 0 });
+  });
+});
+
 describe('C4-01 reserve progress is manual only', () => {
   it('12000 + 1500 - 1000 = 12500 and leaves the ledger untouched', async () => {
     const balancesBefore = db
@@ -1353,6 +1440,10 @@ describe('C4-08 backup and restore integrity', () => {
         operationId: randomUUID(),
       });
 
+      const targetOperation = randomUUID();
+      service.putTarget({ targetCents: 20_000, dueDay: '2026-11-01', reminderDays: 3,
+        expectedRevision: 2, operationId: targetOperation, expectedUserId: 'user-1' });
+
       const backupsDir = path.join(tempDir, 'backups');
       const backupResult = createBackup(liveDbFile, backupsDir);
       expect(verifyBackup(backupResult.file).ok).toBe(true);
@@ -1362,6 +1453,10 @@ describe('C4-08 backup and restore integrity', () => {
 
       const restoredDb = new Database(restoredDbFile, { readonly: true });
       try {
+        const { FinancialGoalsService } = await import('../src/services/financial-goals-service.js');
+        const restored = new FinancialGoalsService(restoredDb, { now: () => NOW, actorId: 'user-1' });
+        expect(restored.view()).toMatchObject({ revision: 3, savings: { gapCents: 6500, reminder: 'soon' } });
+        expect(restored.operation(targetOperation)?.resource).toBe(BASE + '/target');
         const openingRows = restoredDb.prepare('SELECT * FROM manual_goal_openings').all();
         expect(openingRows).toHaveLength(1);
         expect((openingRows[0] as { opening_cents: number }).opening_cents).toBe(12000);

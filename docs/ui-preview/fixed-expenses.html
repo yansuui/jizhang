@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>计划 · 固定支出与订阅</title>
+<style>
+:root{color-scheme:light;--bg:#f2f4ee;--card:white;--fg:#16281e;--ink:#1d6040;--muted:#55665b;--line:#dfe6de;--chip:#e6f6e1;--lime:#d4fe82}
+:root.dark{color-scheme:dark;--bg:#101612;--card:#1e2922;--fg:#e7f5ed;--ink:#aeedbe;--muted:#becdbf;--line:#405045;--chip:#293d2e}
+:root.large{font-size:21px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:460px;margin:auto;padding:14px}
+h1,h2,p{margin:0}
+h1{font-size:1.42rem;letter-spacing:-.03em}
+h2{font-size:1.05rem}
+nav,header,.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
+nav{justify-content:center;gap:4px}
+header{margin:14px 3px}
+button{background:var(--chip);border:none;color:var(--ink);font:inherit;font-size:.86rem;font-weight:620;border-radius:14px;padding:8px 12px;min-height:44px;cursor:pointer}
+button:active{opacity:.7}
+nav button,header button{background:transparent;padding:6px}
+button.primary{background:var(--lime);color:#192818}
+button:disabled{opacity:.56;cursor:default}
+section,dialog{color:inherit;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:18px;margin-bottom:14px}
+section>*+*,dialog>*+*{margin-top:12px}
+.hero{background:linear-gradient(130deg,#203e32,#152920);color:white}
+.hero .eyebrow{font-size:.84rem;color:#cbddcc}
+.hero strong{display:block;font-size:2rem;line-height:1.35;letter-spacing:-.026em;color:var(--lime);overflow-wrap:anywhere}
+.hero .row{border-top:1px solid #ffffff30;padding-top:12px}
+.hero b{display:block}
+small,footer,.hint{color:var(--muted);font-size:.82rem}
+.date{display:inline-flex;padding:4px 10px;border-radius:11px;color:var(--ink);background:var(--chip);font-size:.8rem;font-weight:650}
+footer{padding:0 4px 14px}
+dialog{margin:auto;width:min(92vw,410px)}
+dialog::backdrop{background:#08180e73}
+[hidden]{display:none!important}
+</style>
+<main>
+<nav aria-label="预览选项">
+<button id="dark">深色</button><button id="large">大字号</button><button id="reset">重置示例</button>
+</nav>
+<header><h1>固定支出与订阅</h1><button id="hide">隐藏金额</button></header>
+<section class="hero" aria-live="polite">
+<div><span class="eyebrow">10 月 · 本月预计</span><strong id="estimated"></strong></div>
+<div class="row"><div><span class="eyebrow">已核对实支</span><b id="actual"></b></div>
+<div><span class="eyebrow">全部支出</span><b id="used"></b></div></div>
+<p class="eyebrow">预计不占预算。实支已包含在全部支出中。</p>
+</section>
+<section>
+<div class="row"><h2 id="member"></h2><span class="date" id="state"></span></div>
+<p id="planned"></p><p class="hint" id="detail"></p>
+<button class="primary" id="review">核对本期扣款</button>
+</section>
+<section>
+<div class="row"><h2 id="rent"></h2><span class="date" id="notice"></span></div>
+<p id="next"></p>
+<p class="hint" id="rentNote"></p>
+<div class="row"><button id="remind">关闭提醒</button><button id="skip">跳过下一期</button><button id="pause">暂停</button></div>
+</section>
+<footer>10 月 8 日 · 交互示意。所有操作仅更改本页示例，不影响账本或商家的实际扣款。</footer>
+</main>
+<dialog id="sheet">
+<h2>核对本期扣款</h2>
+<p id="matchInfo"></p><p class="hint">同账户前后 3 天的已有支出。金额有变化，关联后保留实际扣款金额。</p>
+<div class="row"><button class="primary" id="match">只关联此账单</button><button id="ignore">跳过本期</button><button id="close">取消</button></div>
+</dialog>
+<script>
+const el=id=>document.getElementById(id)
+const label=(id,value)=>{el(id).textContent=value}
+const money=cents=>privateMode?'••••':'¥'+Math.floor(cents/100).toLocaleString('en-US')+'.'+String(cents%100).padStart(2,'0')
+let privateMode=false,paused=false,skipped=false,remind=true,status='pending'
+function draw(){
+  const settled=status==='matched',open=status==='pending'
+  label('hide',privateMode?'显示金额':'隐藏金额')
+  label('estimated',money((paused||skipped?0:250000)+(status==='ignored'?0:3000)))
+  label('actual',money(settled?3250:0))
+  label('used',money(3250))
+  label('member',privateMode?'周期支出':'影音会员')
+  label('state',open?'到期待核对':settled?'已关联':'已跳过')
+  label('planned','10 月 8 日 · 预计 '+money(3000))
+  label('detail',privateMode?'金额已隐藏，显示后可核对。':settled?'已关联导入账单 · 实支 '+money(3250):open?'已导入的支出可直接关联，避免重复记录。':'只跳过本期，保留原账单。')
+  el('review').hidden=!open
+  el('review').disabled=privateMode
+  label('matchInfo',privateMode?'':'10 月 8 日 · 影音续费 · '+money(3250))
+  label('rent',privateMode?'周期支出':'房租')
+  label('notice',paused?'已暂停':skipped?'本月已跳过':remind?'还有 2 天':'提醒已关闭')
+  label('next',paused?'暂停期间不补生成':(skipped?'11':'10')+' 月 10 日 · 预计 '+money(250000))
+  label('rentNote','每月 10 日 · '+(remind?'提前 3 天站内提醒':'不提醒'))
+  label('remind',remind?'关闭提醒':'开启提醒')
+  label('pause',paused?'恢复':'暂停')
+  el('skip').hidden=skipped||paused
+  for(const id of ['skip','pause','remind'])el(id).disabled=privateMode
+}
+for(const id of ['large','dark'])el(id).onclick=()=>document.documentElement.classList.toggle(id)
+el('hide').onclick=()=>{privateMode=!privateMode;draw()}
+el('review').onclick=()=>el('sheet').showModal()
+el('close').onclick=()=>el('sheet').close()
+el('match').onclick=()=>{status='matched';el('sheet').close();draw()}
+el('ignore').onclick=()=>{status='ignored';el('sheet').close();draw()}
+el('skip').onclick=()=>{skipped=true;draw()}
+el('pause').onclick=()=>{paused=!paused;draw()}
+el('remind').onclick=()=>{remind=!remind;draw()}
+el('reset').onclick=()=>{paused=skipped=privateMode=false;remind=true;status='pending';draw()}
+draw()
+</script>
+</html>

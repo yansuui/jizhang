@@ -165,6 +165,7 @@ struct LedgerPendingOccurrence: Decodable, Identifiable {
 }
 
 struct LedgerTransfer: Decodable, Identifiable {
+    var installmentLinked: Bool? = nil
     let id: String
     let fromAccountId: String
     let toAccountId: String

@@ -20,6 +20,7 @@ import {
   isRecurringFrequency,
   nextDueAfter,
   occurrenceAt,
+  recurringWindow,
   RECURRING_FREQUENCIES,
   type RecurringFrequency,
 } from '../src/recurring.js';
@@ -238,5 +239,33 @@ describe('isRecurringFrequency', () => {
     for (const value of ['hourly', '', null, undefined, 3, {}, ['monthly']]) {
       expect(isRecurringFrequency(value), String(value)).toBe(false);
     }
+  });
+});
+
+describe('recurringWindow', () => {
+  const anchorDate = day(2024, 1, 31);
+  const rule = { frequency: 'monthly' as const, anchorDate, nextDueDate: anchorDate };
+
+  it('retains a future cursor without filling a paused period', () => {
+    const nextDueDate = day(2024, 3, 31);
+    expect(recurringWindow({ ...rule, nextDueDate }, day(2024, 3, 30), 12))
+      .toEqual({ selected: [], overflow: false, nextCursor: nextDueDate });
+  });
+
+  it('clamps in February, then returns to the 31st', () => {
+    expect(recurringWindow(rule, day(2024, 2, 29), 2))
+      .toEqual({ selected: [anchorDate, day(2024, 2, 29)], overflow: false, nextCursor: day(2024, 3, 31) });
+  });
+
+  it('keeps only the most recent due dates after a long absence', () => {
+    expect(recurringWindow({ ...rule, frequency: 'daily' }, day(2050, 1, 1), 2))
+      .toEqual({ selected: [day(2049, 12, 31), day(2050, 1, 1)], overflow: true, nextCursor: day(2050, 1, 2) });
+    expect(() => recurringWindow(rule, anchorDate, 0)).toThrow(RangeError);
+  });
+
+  it.each(RECURRING_FREQUENCIES)('respects an advanced %s cursor', frequency => {
+    const dates = Array.from({ length: 8 }, (_, i) => occurrenceAt(frequency, anchorDate, i));
+    expect(recurringWindow({ ...rule, frequency, nextDueDate: dates[3]! }, dates[6]!, 4))
+      .toEqual({ selected: dates.slice(3, 7), overflow: false, nextCursor: dates[7] });
   });
 });

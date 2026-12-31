@@ -40,6 +40,13 @@ export class MonthlyBudgetService {
     return row ? JSON.parse(row.value_json) as BudgetConfig : empty();
   }
 
+  /** Read only the configured limits when the caller already has the expense facts. */
+  limits(month: string): { categoryId: string | null; limitCents: number }[] {
+    const config = this.read(this.month(month));
+    if (!config.revision) return [];
+    return [{ categoryId: null, limitCents: config.totalCents }, ...config.categories];
+  }
+
   save(input: Record<string, unknown>) {
     const month = this.month(input['month']);
     if (Object.keys(input).some((key) => !['month', 'expectedRevision', 'totalCents', 'categories', 'payDay'].includes(key))) {

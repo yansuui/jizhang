@@ -10,6 +10,7 @@ import {
   hashSessionToken,
   MS_PER_DAY,
 } from '../services/password.js';
+import { SpaceStore, type SpaceCheckpoint } from '../spaces/store.js';
 import { IdentityError, invalidInvitation } from './errors.js';
 import { initializeIdentitySchema } from './schema.js';
 
@@ -43,6 +44,7 @@ export interface IdentityStoreOptions {
   readonly legacyDb: Db;
   readonly now?: () => number;
   /** Deterministic fault injection at durable boundaries; never supplied by production. */
+  readonly spaceCheckpoint?: SpaceCheckpoint;
   readonly provisionCheckpoint?: (phase: 'reserved' | 'initialized' | 'committed') => void;
 }
 
@@ -54,6 +56,7 @@ export const IDENTITY_DB_FILENAME = 'auth.db';
 export class IdentityStore {
   readonly db: Db;
   readonly authService: AuthService;
+  readonly spaces: SpaceStore;
   readonly dbFile: string;
   private readonly config: AppConfig;
   private readonly now: () => number;
@@ -76,6 +79,8 @@ export class IdentityStore {
       });
       this.migrateOwner(options.legacyDb);
       this.recoverProvisions();
+      this.spaces = new SpaceStore(this.db, this.config.dataDir, this.now, options.spaceCheckpoint);
+      this.spaces.recover();
     } catch (error) {
       closeDatabase(this.db);
       throw error;
