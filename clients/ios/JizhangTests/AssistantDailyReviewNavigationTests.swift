@@ -134,14 +134,7 @@ final class AssistantDailyReviewNavigationTests: XCTestCase {
     /// This verifies the container lifecycle; it is not a real OS notification or Provider test.
     @MainActor func testReminderOpensItsResultFromAPushedChatAndRepeatTapDoesNotInferAgain() async throws {
         let capabilities = expectation(description: "Assistant capabilities loaded")
-        let dayA = expectation(description: "First review chat appeared")
-        let dayB = expectation(description: "New review replaced the pushed chat")
-        let reopenedA = expectation(description: "Repeated notification reopened its original chat")
-        let network = DailyReviewNavigationNetwork(onCapabilities: { capabilities.fulfill() }, onWorkspace: { id, count in
-            if id == "day-a", count == 1 { dayA.fulfill() }
-            if id == "day-b", count == 1 { dayB.fulfill() }
-            if id == "day-a", count == 2 { reopenedA.fulfill() }
-        })
+        let network = DailyReviewNavigationNetwork(onCapabilities: { capabilities.fulfill() })
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CoreMockURLProtocol.self]
         let api = try APIClient(baseURL: ServerAddress.parse("https://example.com"),
@@ -158,7 +151,8 @@ final class AssistantDailyReviewNavigationTests: XCTestCase {
         reminders.updateSession(api: api, user: user)
         let owner = try XCTUnwrap(reminders.owner)
         let selection = DailyReviewTabSelection()
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
         let previousWindow = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -177,12 +171,39 @@ final class AssistantDailyReviewNavigationTests: XCTestCase {
             deliveredAt: try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-09T13:00:00Z")))
         let deliveredB = DailyReminderDelivery(ownerKey: owner.key, kind: .review,
             deliveredAt: try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T13:00:00Z")))
-        reminders.receive(deliveredA)
-        await fulfillment(of: [dayA], timeout: 10)
-        reminders.receive(deliveredB)
-        await fulfillment(of: [dayB], timeout: 10)
-        reminders.receive(deliveredA)
-        await fulfillment(of: [reopenedA], timeout: 10)
+        // Only a new GET after this tap can satisfy it. A duplicate read of the first
+        // chat before the last tap must never count as reopening that chat.
+        @MainActor func waitForChat(_ id: String, after previousCount: Int) async throws -> Bool {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(10))
+            var wasIdle = false
+            while clock.now < deadline {
+                let reads = network.openedChats
+                if reads.count > previousCount, reads.last == id {
+                    // The destination's .task can start before the push finishes.
+                    controller.view.layoutIfNeeded()
+                    let idle = window.isKeyWindow && UIKitPresentationStatus.controllerTreeIsFree(controller)
+                    if idle && wasIdle { return true }
+                    wasIdle = idle
+                } else {
+                    wasIdle = false
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return false
+        }
+
+        for (delivery, id) in [(deliveredA, "day-a"), (deliveredB, "day-b"), (deliveredA, "day-a")] {
+            let previousCount = network.openedChats.count
+            reminders.receive(delivery)
+            guard try await waitForChat(id, after: previousCount) else {
+                let reads = network.openedChats.dropFirst(previousCount)
+                XCTFail("Expected \(id) within 10s. Workspace reads after tap: \(Array(reads)), " +
+                        "reviews: \(network.reviewDates), key window: \(window.isKeyWindow), " +
+                        "idle: \(UIKitPresentationStatus.controllerTreeIsFree(controller))")
+                return
+            }
+        }
         XCTAssertEqual(selection.tab, .assistant)
         XCTAssertEqual(network.conversationCreates, 2)
         XCTAssertEqual(network.reviewDates, ["2026-12-09", "2026-12-10"])
@@ -219,15 +240,13 @@ private final class DailyReviewNavigationNetwork: @unchecked Sendable {
     private var submitted = Set<String>()
     private var dates: [String] = []
     private var requestIDs: [String] = []
-    private var workspaceReads: [String: Int] = [:]
+    private var workspaceReads: [String] = []
     private var capabilityReads = 0
     private let onCapabilities: () -> Void
-    private let onWorkspace: (String, Int) -> Void
     private let days = ["day-a": "2026-12-09", "day-b": "2026-12-10"]
 
-    init(onCapabilities: @escaping () -> Void, onWorkspace: @escaping (String, Int) -> Void) {
-        self.onCapabilities = onCapabilities; self.onWorkspace = onWorkspace
-    }
+    init(onCapabilities: @escaping () -> Void) { self.onCapabilities = onCapabilities }
+    var openedChats: [String] { lock.withLock { workspaceReads } }
     var conversationCreates: Int { lock.withLock { creates } }
     var reviewDates: [String] { lock.withLock { dates } }
     var reviewRequestIDs: [String] { lock.withLock { requestIDs } }
@@ -270,9 +289,8 @@ private final class DailyReviewNavigationNetwork: @unchecked Sendable {
             else { value = ["items": []] }
         } else if path.hasPrefix("/api/v1/assistant/conversations/"), path.hasSuffix("/workspace") {
             let id = try conversationID(path)
-            let count = lock.withLock { workspaceReads[id, default: 0] += 1; return workspaceReads[id]! }
             value = ["workflow": NSNull()]
-            onWorkspace(id, count)
+            lock.withLock { workspaceReads.append(id) }
         } else { value = ["items": []] }
         return (try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
             httpVersion: nil, headerFields: ["Content-Type": "application/json"])),
