@@ -39,6 +39,7 @@ import {
   MIN_CYCLE_START_DAY,
   SalaryService,
 } from '../services/salary-service.js';
+import { BudgetSuggestionService } from '../services/budget-suggestion-service.js';
 import { BudgetOverviewService } from '../services/budget-overview-service.js';
 import { MonthlyBudgetService } from '../services/monthly-budget-service.js';
 import { SalaryCorrectionService } from '../services/salary-correction-service.js';
@@ -109,6 +110,16 @@ export async function registerBudgetRoutes(
     const requested = parsePeriodStart((request.query ?? {}) as Record<string, unknown>);
     return reply.send(overviewService.overview(requested));
   });
+
+  const suggestions = (request: FastifyRequest) => {
+    if (Object.keys(request.query ?? {}).length) throw new ValidationError('预算建议只适用于本月全部账户。');
+    const { db, options } = getServices(request);
+    return new BudgetSuggestionService(db, requireUserId(request), options.now);
+  };
+  app.get('/api/v1/budget/suggestions', async (request, reply) =>
+    reply.header('Cache-Control', 'no-store').send(suggestions(request).read()));
+  app.put('/api/v1/budget/suggestions', async (request, reply) =>
+    reply.header('Cache-Control', 'no-store').send(suggestions(request).apply(request.body)));
 
   app.get('/api/v1/budget/monthly', async (request, reply) => {
     const query = (request.query ?? {}) as Record<string, unknown>;

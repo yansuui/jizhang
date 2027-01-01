@@ -71,6 +71,21 @@ function expense(note = 'lunch') {
 }
 
 describe('assistant business confirmations', () => {
+  it('reads monthly reports without provider recursion, raw bills or ledger writes', async () => {
+    expense('私密备注');
+    const before = db.serialize();
+    const args = { view: 'monthlyReport', month: '2026-09', accountId: ACCOUNT };
+    const result = await registry.read(context, 'stats.query', args);
+    expect(result.data).toMatchObject({ month: '2026-09', activeDays: 1, summary: { expenseCents: 2500 }, budget: null });
+    expect(result.data['comparable']).toBe(false);
+    expect(result.data['changes']).toBeUndefined();
+    expect(result.data['previous']).toBeUndefined();
+    expect(JSON.stringify(result.data)).not.toContain('私密备注');
+    await expect(registry.read(context, 'stats.query', { ...args, categoryId: FOOD })).rejects.toThrow();
+    expect(db.serialize().equals(before)).toBe(true);
+    expect(providerCalls).toBe(0);
+  });
+
   it('flags duplicates against timed ledger rows and within the batch, and keeps income separate', async () => {
     expense();
     const item = { type: 0, accountId: ACCOUNT, categoryId: FOOD, amountCents: 2500, date: NOW };

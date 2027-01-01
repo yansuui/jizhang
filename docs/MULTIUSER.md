@@ -12,7 +12,9 @@ Codes are shown once, expire in seven days and admit one registration. Revocatio
 and consumption are server-enforced. After a lost registration response, try login
 with the chosen credentials. Password rotation invalidates only that account's sessions.
 
-家庭邀请和注册邀请码分开。当前仍为一人一份私账。身份库迁移 002 已支持独立的空间目录，服务端内部可建立空账，详见 [P2-08 家庭共享账本设计](family-ledger.md)。共享 API 和客户端入口尚未开放。
+家庭邀请和注册邀请码分开。每个账号保留独立私账，另可通过[家庭共享账本 API](family-ledger.md) 创建空账或接受发给本人的邀请。家庭权限按空间单独授予，注册管理员也须受邀。服务端只在多账号模式注册 `/api/v1/spaces`，iOS 仅在 Debug 构建可从「我的 → 账本工具 → 家庭共享账本」在线选择，正式版入口保持关闭。
+
+停用账号会清除会话，启动或后续共享请求会完成撤权。待撤权标记清除前不能重新启用账号。重新启用后需重新邀请。停用唯一所有者将冻结空间并撤销全部授权，建议先让接任者接受所有权转让。
 
 ## Upgrade and bootstrap
 

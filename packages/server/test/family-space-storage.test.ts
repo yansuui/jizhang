@@ -17,12 +17,13 @@ import { createSystemBackup, restoreSystemBackup, verifySystemBackup } from '../
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { initializeDatabase, openDatabase, type Db } from '../src/db/index.js';
 import { openIdentityStore, type IdentityStore } from '../src/identity/store.js';
+import { InvestmentService } from '../src/services/investment-service.js';
 import { AccountBalanceService } from '../src/services/account-balance-service.js';
 import { AI_PROVIDER_SETTING_KEY } from '../src/services/ai-types.js';
 import { runFinancialOperation } from '../src/services/financial-operation-store.js';
 import { acquireStorageLock, RESTORE_PENDING_FILE } from '../src/storage-lock.js';
 import { TransactionService } from '../src/services/transaction-service.js';
-import { spaceFile } from '../src/spaces/ledger.js';
+import { spaceFile, SPACE_SCHEMA_VERSION } from '../src/spaces/ledger.js';
 import type { SpaceCheckpoint } from '../src/spaces/store.js';
 
 let root: string;
@@ -31,6 +32,17 @@ let personal: Db;
 let identity: IdentityStore;
 let creator: string;
 const operation = randomUUID();
+
+// Windows can create junctions even without the file symlink privilege. Both
+// must be rejected by lstat before following any component of the backup path.
+function linkFixture(source: string, dest: string): void {
+  try {
+    symlinkSync(source, dest);
+  } catch (err) {
+    if (process.platform !== 'win32' || (err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+    symlinkSync(path.dirname(source), dest, 'junction');
+  }
+}
 
 function restart(spaceCheckpoint?: SpaceCheckpoint): void {
   identity.close();
@@ -245,6 +257,49 @@ function verifyPersonal(): void {
 }
 
 describe('v1 and v2 offline recovery', () => {
+  it('keeps the shared base at 033 and restores private 034 investments and receipts in a mixed bundle', () => {
+    const space = identity.spaces.create(creator, operation, '家庭');
+    const ledger = identity.spaces.openActiveLedger(space);
+    try {
+      expect(ledger.prepare('SELECT MAX(version) FROM schema_migrations').pluck().get()).toBe(33);
+      expect(ledger.prepare("SELECT 1 FROM sqlite_master WHERE name='investment_events'").get()).toBeUndefined();
+      expense(ledger, creator, 250);
+      expect(balance(ledger)).toBe(-250);
+    } finally {
+      ledger.close();
+    }
+    const service = new InvestmentService(personal, creator);
+    const account = service.list().accounts[0]!;
+    const input = { operationId: randomUUID(), expectedUserId: creator, accountId: account.id,
+      expectedAccountUpdatedAt: account.updatedAt, name: '示例组合', date: Date.now() - 1000,
+      expectedRevision: 0, kind: 'buy', quantityMicros: 1000000, amountCents: 1000, feeCents: 10, priceCents: 0 };
+    const original = service.post(input);
+    service.post({ ...input, operationId: randomUUID(), expectedRevision: 1, kind: 'quote',
+      quantityMicros: 0, amountCents: 0, feeCents: 0, priceCents: 1200 });
+    expect(balance(personal)).toBe(190);
+    restart();
+    const bundle = createSystemBackup(config.dataDir, root);
+    expect(verifySystemBackup(bundle).version).toBe(2);
+    const target = path.join(root, 'mixed');
+    restoreSystemBackup(bundle, target);
+    openRestored(target);
+    restart();
+    const recovered = new InvestmentService(personal, creator);
+    expect(recovered.post(input)).toEqual(original);
+    expect(recovered.list()).toMatchObject({ revision: 2, valueCents: 1200, totalGainCents: 190 });
+    expect(balance(personal)).toBe(190);
+    expect(() => identity.spaces.openActiveLedger(space)).toThrow(/not active/);
+    const frozen = new Database(path.join(target, spaceFile(space)), { readonly: true });
+    try {
+      expect(balance(frozen)).toBe(-250);
+    } finally {
+      frozen.close();
+    }
+    updateSnapshot(bundle, 'jizhang.db', db => db.exec('DROP TABLE investment_events'));
+    expect(() => verifySystemBackup(bundle)).toThrow(/investment_events/);
+  });
+
+
   it('verifies and restores an unupgraded v1 installation, then upgrades exactly once', () => {
     savePrivateSetting();
     identity.db.exec(`
@@ -429,9 +484,12 @@ describe('v1 and v2 offline recovery', () => {
   it.each([
     ['personal setting', `INSERT INTO settings VALUES ('${AI_PROVIDER_SETTING_KEY}', '{}', 1)`],
     ['missing receipts', 'DROP TABLE financial_operations'],
+    ['personal investments', 'CREATE TABLE investment_events (revision INTEGER PRIMARY KEY)'],
     ['no owner', "DELETE FROM space_members WHERE role = 'owner'"],
     ['unknown member', "UPDATE space_members SET user_id = 'unknown'"],
-    ['unrecognized version', 'UPDATE space_meta SET version = 2'],
+    ['unrecognized version', 'UPDATE space_meta SET version = ' + (SPACE_SCHEMA_VERSION + 1)],
+    ['missing operation ledger', 'DROP TABLE space_operations'],
+    ['missing export ledger', 'DROP TABLE space_exports'],
     [
       'incomplete migrations',
       'DELETE FROM schema_migrations WHERE version = (SELECT MAX(version) FROM schema_migrations)',
@@ -474,13 +532,13 @@ describe('v1 and v2 offline recovery', () => {
     refreshDigest(bundle, first);
     expect(() => verifySystemBackup(bundle)).toThrow(/identity/);
     rmSync(path.join(bundle, first));
-    symlinkSync(path.join(bundle, second), path.join(bundle, first));
+    linkFixture(path.join(bundle, second), path.join(bundle, first));
     expect(() => verifySystemBackup(bundle)).toThrow(/symlink/);
     const original = path.join(config.dataDir, first);
     renameSync(original, path.join(root, 'away.db'));
     expect(() => createSystemBackup(config.dataDir, root)).toThrow();
     expect(existsSync(original)).toBe(false);
-    symlinkSync(config.dbFile, original);
+    linkFixture(config.dbFile, original);
     expect(() => identity.spaces.openActiveLedger(first.split('/')[1]!)).toThrow(/invalid/i);
     expect(() => createSystemBackup(config.dataDir, root)).toThrow();
   });

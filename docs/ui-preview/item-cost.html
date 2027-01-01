@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>物品折旧与持有成本 · 有数</title>
+<style>
+:root{color-scheme:light;--bg:#f2f4ee;--card:#fff;--ink:#18211e;--muted:#536158;--soft:#eef2ea;--rule:#dfe5dd;--accent:#316133;--lime:#d1f780;--shade:#112e2210;--stage:#ecf9cf;font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+:root.dark{color-scheme:dark;--bg:#141815;--card:#202723;--ink:#f4f8f0;--muted:#bdc9bf;--soft:#2a342e;--rule:#38453d;--accent:#c8f086;--shade:#0002;--stage:#354530}
+:root.large{font-size:21px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button,input,select{font:inherit;color:inherit;border:0;min-height:44px;background:var(--soft);border-radius:14px;padding:8px 12px;min-width:0;max-width:100%}button,select{cursor:pointer}button{font-weight:600;font-size:.88rem}button:hover{filter:brightness(.94)}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button[aria-pressed=true],.primary{background:var(--lime);color:#192516}button[disabled]{opacity:.6;cursor:default}
+header,main{width:min(870px,100%);margin:auto;padding:0 16px}header,nav,.line,.buttons,.pair{display:flex;align-items:center;flex-wrap:wrap;gap:8px}header{padding-top:22px;justify-content:space-between}header strong{letter-spacing:.04em}nav button{background:var(--card);border-radius:30px}
+main{margin:20px auto 50px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+section,aside{min-width:0}article{padding:20px;margin-bottom:16px;border-radius:26px;background:var(--card);box-shadow:0 6px 30px var(--shade)}
+h1,h2,p,dl,dd{margin:0}h1{font-size:1.32rem}h2{font-size:1.05rem}p,small,dt{color:var(--muted);font-size:.86rem}p{margin-top:8px}dd{font-weight:600;text-align:right}
+.stage{background:radial-gradient(ellipse at 50% 45%,var(--stage),var(--soft) 82%);border-radius:18px;display:grid;place-items:center;margin-bottom:14px}
+svg{display:block;width:min(100%,232px);height:auto;filter:drop-shadow(0 9px 8px #21331f26)}
+.line,dl>div{display:flex;align-items:baseline;justify-content:space-between;gap:10px}dl>div{padding:7px 0;flex-wrap:wrap}dt,dd{min-width:0}.sum{border-top:1px solid var(--rule);margin-top:6px;padding-top:14px}.sum dd{color:var(--accent);font-size:1.18rem}
+#tag{background:var(--soft);font-size:.8rem;padding:4px 12px;border-radius:20px;color:var(--accent);font-weight:600}
+#daily{font-size:1.85rem;font-weight:750;color:var(--accent);letter-spacing:-.025em;line-height:1.35;margin-top:10px}
+#sample,.buttons{margin-top:14px}#sample button,.buttons button,.pair>*{flex:1 1 85px}
+label{display:block;font-size:.88rem;font-weight:600;margin-top:12px}input,select{display:block;width:100%;font-weight:500;margin-top:5px;font-variant-numeric:tabular-nums}
+.pair{align-items:flex-start}.pair>*{flex-basis:135px}
+#notice{min-height:1.5em;color:var(--accent)}[hidden]{display:none!important}
+@media(max-width:720px){header,main{max-width:470px}main{grid-template-columns:minmax(0,1fr);gap:0}article{padding:16px}header{padding-top:14px}nav{gap:5px}nav button{padding:6px 10px}#daily{font-size:1.6rem}}
+</style>
+<header><strong>物品资产　/　交互示意</strong><nav aria-label="预览选项">
+<button id="privacy" aria-pressed="false">隐藏金额</button><button id="dark" aria-pressed="false">深色</button><button id="large" aria-pressed="false">大字</button>
+</nav></header>
+<main>
+<section>
+<article>
+<div class="stage">
+<svg viewBox="0 0 260 175" role="img" aria-label="相机贴纸">
+<defs><linearGradient id="body" x2="0" y2="1"><stop stop-color="#45544e"/><stop offset="1" stop-color="#14201d"/></linearGradient>
+<linearGradient id="steel" x2="0" y2="1"><stop stop-color="#f2f5ec"/><stop offset="1" stop-color="#afbaaf"/></linearGradient>
+<radialGradient id="lens"><stop stop-color="#0a1919"/><stop offset=".55" stop-color="#29474a"/><stop offset=".78" stop-color="#182f2c"/><stop offset="1" stop-color="#486860"/></radialGradient></defs>
+<g transform="rotate(-8 130 90)">
+<path d="M44 46H56V34H82V46H102L111 27H156L165 46H183V38H203V46H214Q226 46 226 58V133Q226 145 214 145H44Q32 145 32 133V58Q32 46 44 46Z" fill="url(#steel)" stroke="white" stroke-width="7" stroke-linejoin="round"/>
+<path d="M35 71H223V133Q223 142 214 142H44Q35 142 35 133Z" fill="url(#body)"/>
+<rect x="41" y="66" width="40" height="73" rx="10" fill="#24312c"/><path d="M51 77V128M58 77V128M65 77V128M72 77V128" stroke="#3c4a45" stroke-width="2"/>
+<rect x="180" y="54" width="30" height="10" rx="3" fill="#334942"/><circle cx="91" cy="60" r="4" fill="#ed6546"/>
+<circle cx="134" cy="99" r="50" fill="#fff"/><circle cx="134" cy="99" r="46" fill="#27312f" stroke="#919d91" stroke-width="3"/>
+<circle cx="134" cy="99" r="41" fill="#111917" stroke="#65716a" stroke-width="3" stroke-dasharray="1.6 3"/>
+<circle cx="134" cy="99" r="33" fill="url(#lens)" stroke="#68776b" stroke-width="2"/>
+<circle cx="134" cy="99" r="14" fill="#0b1415"/><ellipse cx="122" cy="85" rx="12" ry="6" transform="rotate(-30 122 85)" fill="#f1ffce" opacity=".55"/>
+<circle cx="146" cy="114" r="4" fill="#bbf6f0" opacity=".5"/>
+</g></svg></div>
+<div class="line"><h1>随身相机</h1><span id="tag">在用</span></div>
+<div id="daily"></div><small id="days"></small>
+<div class="buttons" id="sample" aria-label="示例状态">
+<button data-sample="today">购入当天</button><button data-sample="idle">闲置</button><button data-sample="sold">售出</button>
+<button data-sample="pending">退款待核对</button><button data-sample="active">重置示例</button>
+</div>
+</article>
+<article>
+<h2>持有成本</h2>
+<p id="masked" hidden>金额已隐藏。显示金额后可核对成本和编辑示例。</p>
+<div id="facts">
+<dl><div><dt>购入金额</dt><dd id="purchase"></dd></div>
+<div><dt>累计退款</dt><dd id="returned"></dd></div>
+<div><dt>累计维修费</dt><dd id="repairs"></dd></div>
+<div id="soldRow"><dt>售出回收</dt><dd id="recovered"></dd></div>
+<div class="sum"><dt>净持有成本</dt><dd id="net"></dd></div></dl>
+<p id="explain"></p>
+</div></article>
+</section>
+<aside>
+<article id="valuation"><h2>折旧与估值</h2>
+<dl><div><dt>折旧方式</dt><dd id="scheme"></dd></div>
+<div id="residualRow"><dt>预计残值</dt><dd id="floor"></dd></div>
+<div><dt>累计折旧</dt><dd id="loss"></dd></div>
+<div class="sum"><dt id="valuationLabel">当前估值</dt><dd id="estimate"></dd></div></dl>
+<p>扣除退款后的购入金额用于估值。维修费和售出回收只影响持有成本。</p>
+</article>
+<article id="edit">
+<h2>试算持有成本</h2>
+<p>使用示例数据。点击应用后更新上方结果，不连接账本。</p>
+<form id="form" novalidate>
+<div class="pair"><label>物品状态<select name="status"><option value="active">在用</option><option value="idle">闲置</option><option value="sold">已售出</option><option value="retired">已退役</option></select></label>
+<label>持有天数<input name="days" inputmode="numeric"></label></div>
+<div class="pair"><label>购入金额（元）<input name="price" inputmode="decimal" placeholder="可留空"></label>
+<label>累计退款（元）<input name="refund" inputmode="decimal"></label></div>
+<div class="pair"><label>维修费（元）<input name="repair" inputmode="decimal"></label>
+<label id="saleField">售出回收（元）<input name="sale" inputmode="decimal" placeholder="可留空"></label></div>
+<label>折旧方式<select name="method"><option value="straightLine">直线折旧</option><option value="none">不折旧</option></select></label>
+<div class="pair" id="straight"><label>预计使用天数<input name="life" inputmode="numeric"></label>
+<label>预计残值（元）<input name="residual" inputmode="decimal"></label></div>
+<div class="buttons"><button type="button" id="cancel">取消</button><button type="submit" class="primary">应用试算</button></div>
+<p role="status" id="notice"></p>
+</form>
+</article>
+<p>仅供界面与规则预览。iOS 客户端按服务端返回的实际日期和金额展示。</p>
+</aside>
+</main>
+<script>
+'use strict'
+const el = id => document.getElementById(id)
+const field = key => el('form').elements.namedItem(key)
+const show = (id,visible) => {el(id).hidden = !visible}
+const write = (id,value) => {el(id).textContent = value}
+const states = {active:'在用',idle:'闲置',sold:'已售出',retired:'已退役'}
+const initial = {status:'active',days:10,price:10000,refund:2000,repair:500,sale:6000,method:'straightLine',life:100,residual:1000}
+let current = {...initial}, hidden = false
+const decimal = n => n == null ? '' : (n < 0 ? '−' : '') + Math.floor(Math.abs(n)/100) + '.' + String(Math.abs(n)%100).padStart(2,'0')
+const money = n => n == null ? '待核对' : '¥'+decimal(n)
+function calculate(v){
+  const {days,price,refund,repair,status,sale,method,residual,life} = v
+  if(price == null || refund == null) return {net:null,daily:null,loss:null,estimate:null}
+  const basis = price-refund
+  const recovery = status === 'sold' ? sale : 0
+  const net = recovery == null ? null : basis+repair-recovery
+  const loss = method === 'none' ? 0 :
+    Number((BigInt(Math.max(0,basis-residual))*BigInt(Math.min(days,life))+BigInt(Math.floor(life/2)))/BigInt(life))
+  const divisor = BigInt(days)
+  const daily = days === 0 || net == null ? null : Number(net < 0
+    ? -((BigInt(-net)+(divisor-1n)/2n)/divisor)
+    : (BigInt(net)+divisor/2n)/divisor)
+  return {net,daily,loss,estimate:basis-loss}
+}
+function toggleFields(){
+  show('straight',field('method').value==='straightLine')
+  show('saleField',field('status').value==='sold')
+}
+function fill(){
+  for(const [key,value] of Object.entries(current)){
+    field(key).value = ['status','days','method','life'].includes(key) ? value : decimal(value)
+  }
+  field('refund').disabled = current.refund == null
+  field('refund').placeholder = current.refund == null ? '待核对' : ''
+  toggleFields()
+  write('notice','')
+}
+function render(){
+  const v = current, sold = v.status==='sold', closed = sold || v.status==='retired'
+  const c = calculate(v)
+  write('tag',states[v.status])
+  write('days','持有 '+v.days+' 天'+(closed?' · 已停止计天':''))
+  write('daily',hidden?'••••':v.days===0?'暂无日均':c.daily==null?'暂不可计算':money(c.daily)+'/天')
+  for(const id of ['facts','valuation','edit']) show(id,!hidden)
+  show('masked',hidden)
+  for(const [id,n] of Object.entries({purchase:v.price,returned:v.refund,repairs:v.repair,recovered:v.sale,
+      net:c.net,floor:v.residual,loss:c.loss,estimate:c.estimate})) write(id,hidden?'••••':money(n))
+  show('soldRow',sold)
+  show('residualRow',v.method==='straightLine')
+  write('scheme',v.method==='none'?'不折旧':'直线折旧 · '+v.life+' 天')
+  write('valuationLabel',closed?'结束时估值':'当前估值')
+  write('explain',v.refund==null?'退款归属待核对，暂不估算成本和价值。':v.price==null?'购入金额未记录。':
+    sold&&v.sale==null?'售出回收未记录。':v.days===0?'购入当天不计算日均成本。':
+    c.net<0?'售出回收超过实际投入，净持有成本为负。':'日均成本按净持有成本除以持有天数计算，闲置也计入。')
+}
+el('sample').onclick=e=>{
+  const key=e.target.dataset.sample
+  if(!key) return
+  current={...initial}
+  if(key==='today') current.days=0
+  if(key==='sold') Object.assign(current,{status:'sold',days:5})
+  if(key==='idle') current.status='idle'
+  if(key==='pending') current.refund=null
+  fill();render()
+}
+for(const key of ['dark','large','privacy']){
+  el(key).onclick=()=>{
+    const enabled=el(key).getAttribute('aria-pressed')!=='true'
+    el(key).setAttribute('aria-pressed',String(enabled))
+    if(key==='privacy'){hidden=enabled;write('privacy',enabled?'显示金额':'隐藏金额');render()}
+    else document.documentElement.classList.toggle(key,enabled)
+  }
+}
+el('cancel').onclick=fill
+el('form').onchange=toggleFields
+el('form').onsubmit=e=>{
+  e.preventDefault()
+  if(hidden) return
+  const get=k=>field(k).value.trim()
+  const cents=(k,optional=false)=>{
+    const raw=get(k)
+    if(!raw && optional) return null
+    if(!/^\d{1,14}(\.\d{1,2})?$/.test(raw)) throw Error('请输入非负金额，最多两位小数。')
+    const [whole,fraction='']=raw.split('.')
+    const n=Number(whole)*100+Number(fraction.padEnd(2,'0'))
+    if(!Number.isSafeInteger(n)) throw Error('金额超出范围。')
+    return n
+  }
+  try{
+    const status=get('status'),method=get('method'),days=Number(get('days'))
+    const life=method==='none'?null:Number(get('life')),residual=method==='none'?0:cents('residual')
+    const price=cents('price',true),repair=cents('repair'),refund=current.refund==null?null:cents('refund')
+    const sale=status==='sold'?cents('sale',true):null
+    if(!/^\d{1,6}$/.test(get('days')) || (life!=null && (!/^\d+$/.test(get('life')) || life<1 || life>36500))) throw Error('请核对持有天数与预计使用天数。')
+    if(price==null && (method!=='none'||refund>0)) throw Error('请先填写购入金额。')
+    if(!Number.isSafeInteger((price??0)+repair)) throw Error('购入金额与维修费合计过大。')
+    if(residual>(price??0)-(refund??0)) throw Error('请核对退款和残值，合计不能超过购入金额。')
+    current={days,status,method,life,residual,price,repair,sale,refund}
+    render();write('notice','示例已更新，未写账。')
+  }catch(error){write('notice',error.message)}
+}
+fill();render()
+</script></html>

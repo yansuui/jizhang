@@ -94,7 +94,7 @@ import SwiftUI
             SpendingAlertEditor(page: selected.page) { change in submit(change) }
         }
         .sheet(item: $bill) { selected in
-            SpendingAlertBill(api: api, id: selected.id).id(api.identity)
+            LedgerReadOnlyBill(api: api, id: selected.id).id(api.identity)
         }
         .confirmationDialog("忽略这条提醒？", isPresented: Binding(
             get: { ignoring != nil }, set: { if !$0 { ignoring = nil } }
@@ -247,32 +247,6 @@ private struct SpendingAlertReason: View {
                 .accessibilityLabel(hidden ? "金额已隐藏" : amount)
             if !hidden { Text(explanation).font(.footnote).foregroundStyle(.secondary) }
         }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 5).privacySensitive()
-    }
-}
-
-/// Reuse the actual bill and refund trail, without providing edit, delete or allocation actions.
-@MainActor private struct SpendingAlertBill: View {
-    let api: APIClient
-    let id: String
-    @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var privacy = HomePrivacyStore.shared
-    @StateObject private var metadata = LedgerResource<LedgerMetadata>()
-
-    var body: some View {
-        Group {
-            if privacy.isBalanceHidden { Text("金额已隐藏") }
-            else if let value = metadata.value {
-                LedgerBillDetailCard(api: api, transactionID: id, metadata: value,
-                                     onClose: { dismiss() }, readOnly: true).padding(16)
-            } else if let error = metadata.error {
-                LedgerErrorView(message: error, showingPrevious: false) { Task { await load() } }
-            } else { LedgerLoadingView() }
-        }.task { await load() }.presentationDragIndicator(.visible)
-    }
-
-    private func load() async {
-        guard !privacy.isBalanceHidden else { return }
-        await metadata.load { try await LedgerMetadata.load(api: api) }
     }
 }
 

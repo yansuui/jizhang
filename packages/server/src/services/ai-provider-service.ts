@@ -273,6 +273,36 @@ function systemPrompt(context: AiPromptContext): string {
       `输出结构约束：${JSON.stringify(context.responseSchema)}`,
     ].join('\n');
   }
+  if (context.feature === 'spending-habits') {
+    return [
+      '你是个人记账分析助手。从两期匿名支出汇总中挑选值得核对的变化，按重要性排列。只返回符合结构的 JSON。',
+      'amountCents 是毛支出分，averageCents 是笔均分，weeklyHundredths 是每周笔数乘一百。change 为本期减上期。',
+      '区间长短可能不同。综合笔均和每周频次，优先选影响较大、活跃天数较多、不同维度且不重复的信号。各维度可能重叠，不能相加。',
+      '选一至三组，每组只选一次。id 只能取自 groups，focus 只能从该组允许的选项中取。combined 同时比较频次和笔均。',
+      'review 选择适合的核对问题。dates 核对消费日期分布，large 核对大额单笔，repeat 核对重复扣款。不得输出金额、推测原因或写账。',
+      JSON.stringify(context.facts), JSON.stringify(context.responseSchema),
+    ].join('\n');
+  }
+  if (context.feature === 'budget-suggestions') {
+    return [
+      '从 options 中选择一个本月预算方案，从 focuses 中选择一项核对依据。仅返回含 choice、focus 的 JSON，不输出金额或说明，不执行操作。',
+      'expenses 为前三个月的原始支出分。mean 参考月均，median 参考中位数，有明显极端月份时优先考虑中位数。',
+      'currentCents 为原总额。history 核对历史，fixed 核对固定开销，categories 核对分类合计，spent 核对已用，savings 核对存钱目标。',
+      '固定开销、分类限额和已用可能重叠，floorCents 取三者最大值。goalCapCents 为目标预留后参考额，低于下限时优先提示核对目标。',
+      JSON.stringify(context.facts), JSON.stringify(context.responseSchema),
+    ].join('\n');
+  }
+  if (context.feature === 'monthly-report') {
+    return [
+      '你是个人记账助手。从匿名月报中挑选最值得核对的一至三项，按重要性排序。只输出 {"picks":["expense"]} 形式的 JSON。',
+      '只能选择 options 中不同的编号，不输出文字、金额或操作。优先选择实际超支、影响较大的变化，避免重复。',
+      '金额为整数分。income 包含到账退款，expense 为毛支出，surplus 为结余，budget 为自然月支出限额，peak 为单日最高支出。',
+      context.facts?.['phase'] === 'closed'
+        ? 'category 开头的是支出分类，deltaCents 为本月减上月。没有差额时不要推断变化。'
+        : '月份尚未结束，只选读当前已记金额，不推断变化。',
+      JSON.stringify(context.facts), JSON.stringify(context.responseSchema),
+    ].join('\n');
+  }
   if (context.feature === 'monthly-evaluation') {
     return [
       '你是一个严谨的个人记账分析助手。请只根据服务端提供的当前自然月聚合事实生成评价，不要修改账本。',
@@ -302,6 +332,27 @@ function requestBody(
   context: AiPromptContext,
   stream: boolean,
 ): unknown | null {
+  if (context.feature === 'spending-habits' || context.feature === 'monthly-report' || context.feature === 'budget-suggestions') {
+    // Keep the personal aggregates in the request body, out of URL logs.
+    if (config.method === 'GET' || config.url.includes('{{facts}}')) {
+      throw new AiConfigValidationError('统计汇总需要通过 JSON 请求体发送。');
+    }
+    if (config.mode === 'custom') {
+      const template = config.bodyTemplate ?? '';
+      // Unlike native modes, custom providers have no separate system message.
+      const input = /\{\{\s*facts\s*\}\}/.test(template) ? context.input : systemPrompt(context);
+      const body = renderAiJsonTemplate(template, { ...context, input });
+      const facts = JSON.stringify(context.facts);
+      const carriesFacts = (value: unknown): boolean =>
+        value === context.facts ||
+        (typeof value === 'string' && value.includes(facts)) ||
+        (typeof value === 'object' && value !== null && Object.values(value).some(carriesFacts));
+      if (!carriesFacts(body)) {
+        throw new AiConfigValidationError('请在自定义请求体中提供 {{input}} 或 {{facts}}。');
+      }
+      return body;
+    }
+  }
   if (context.image !== undefined && config.mode === 'custom') throw new AiImageUnsupportedError();
   const imageData = context.image === undefined ? undefined : Buffer.from(context.image.bytes).toString('base64');
   const imageUrl = context.image === undefined ? undefined : `data:${context.image.contentType};base64,${imageData}`;

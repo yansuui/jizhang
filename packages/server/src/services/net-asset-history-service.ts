@@ -1,4 +1,5 @@
-import { computeNetAssetHistory, netAssetCents, parseStatsMonth, StatsWindowInputError, type NetAssetHistoryInput, type NetAssetSnapshot } from '@jizhang/shared';
+import { holdingAccountId, investmentChanges, computeNetAssetHistory, netAssetCents, parseStatsMonth, StatsWindowInputError, type NetAssetHistoryInput, type NetAssetSnapshot } from '@jizhang/shared';
+import { readInvestments } from './investment-events.js';
 import { readLoanMovements } from './loan-movements.js';
 import type { Db } from '../db/index.js';
 import { mapLedgerTransactionRow, type LedgerTransactionRow } from './ledger-row-mapping.js';
@@ -44,6 +45,12 @@ export class NetAssetHistoryService {
         const available = this.db.prepare(
           'SELECT id, name, disabled, include_in_assets, initial_balance_cents FROM accounts WHERE deleted = 0 ORDER BY sort_order, name, id',
         ).all() as AccountRow[];
+        const investments = readInvestments(this.db);
+        const owners = new Map(available.map(account => [account.id, account]));
+        for (const holding of investments.holdings) {
+          const owner = owners.get(holding.accountId);
+          if (owner) available.push({ ...owner, id: holding.id, name: owner.name + ' · 持仓', initial_balance_cents: 0 });
+        }
         const { movements, positions } = readLoanMovements(this.db);
         for (const position of positions) {
           available.push({ ...position, disabled: 0, include_in_assets: 1, initial_balance_cents: 0 });
@@ -61,6 +68,7 @@ export class NetAssetHistoryService {
         const adjustments = this.db.prepare('SELECT account_id, adjustment_cents, recorded_at, reversed_at FROM account_reconciliation_adjustments').all() as
           { account_id: string; adjustment_cents: number; recorded_at: number; reversed_at: number | null }[];
         const input: NetAssetHistoryInput = {
+          investmentChanges: investmentChanges(investments.items).filter(row => ids.has(row.accountId)),
           accounts: accounts.map((row) => ({ id: row.id, initialBalanceCents: row.initial_balance_cents })),
           transactions: transactions.filter((row) => ids.has(row.account_id)).map((row) => ({ ...mapLedgerTransactionRow(row), accountId: row.account_id })),
           salaries: salaries.filter((row) => ids.has(row.account_id)).map((row) => ({ accountId: row.account_id, amountCents: row.amount_cents, date: row.date })),
@@ -75,18 +83,30 @@ export class NetAssetHistoryService {
         const asOfNow = snapshots[months + 1]!;
         const current = snapshots[months + 2]!;
         const complete = accounts.length === 0;
+        const holdings = investments.items.filter(item => ids.has(holdingAccountId(item.accountId)));
+        // Entries are ordered by effective time, including ties broken by revision.
+        const missingPrices = Array<number>(months).fill(0);
+        for (const item of holdings) {
+          let cursor = 0;
+          for (let index = 0; index < months; index++) {
+            while (cursor < item.entries.length && item.entries[cursor]!.date <= instants[index + 1]!) cursor++;
+            if (item.entries[cursor - 1]?.missingPrice) missingPrices[index] = missingPrices[index]! + 1;
+          }
+        }
+        const valuationWarnings = holdings.length ? ['持仓使用各时点最近一次手动报价，尚未报价的持仓按剩余成本暂计。'] : [];
         const futureEntryCount = [...input.transactions, ...input.salaries, ...input.transfers].filter((row) => row.date > now).length
           + input.adjustments.filter((row) => row.date > now || (row.reversedAt !== null && row.reversedAt > now)).length;
         return {
           months, endMonth, accountId: accountId ?? null, timeZone: 'Asia/Shanghai' as const, calculatedAt: now,
           basis: 'current-ledger-current-scope' as const, openingBalancePolicy: 'unknown-date-carried-back' as const,
           from: boundaries[0]!, to: Math.min(boundaries[months]!, now + 1), complete,
-          warnings: complete ? [] : ['期初生效日期和账户设置变更未留存，期初余额暂计入所有历史时点，历史数据不完整。', '按当前账户范围和现有账目回溯；补记、更正、删除及恢复会重算历史，不代表当时已记录的余额。'],
+          warnings: complete ? [] : ['期初生效日期和账户设置变更未留存，期初余额暂计入所有历史时点，历史数据不完整。', '按当前账户范围和现有账目回溯；补记、更正、删除及恢复会重算历史，不代表当时已记录的余额。', ...valuationWarnings],
           availableAccounts: available.map((row) => ({ id: row.id, name: row.name, disabled: row.disabled === 1, includeInAssets: row.include_in_assets === 1 })),
           opening: totals(opening), closing: totals(closing), asOfNow: totals(asOfNow), current: { ...totals(current), at: now },
           changeCents: netAssetCents(BigInt(closing.netCents) - BigInt(opening.netCents)),
           futureEntryCount, futureNetCents: netAssetCents(BigInt(current.netCents) - BigInt(asOfNow.netCents)),
           points: snapshots.slice(1, months + 1).map((snapshot, index) => ({
+            ...(holdings.length > 0 && { missingPriceCount: missingPrices[index] }),
             ...totals(snapshot), month: new Date(boundaries[index]! + ZONE_OFFSET).toISOString().slice(0, 7), complete,
           })),
           contributions: accounts.map((account, index) => ({

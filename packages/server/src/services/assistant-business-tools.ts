@@ -5,6 +5,7 @@ import { FinancialFundService } from './financial-fund-service.js';
 import { FinancialGoalsService } from './financial-goals-service.js';
 import { FinancialPlanService } from './financial-plan-service.js';
 import { FinancialPlanningService } from './financial-planning-service.js';
+import { monthlyReportFacts } from './monthly-report-service.js';
 import { MonthlyPlanService } from './monthly-plan-service.js';
 import { ItemService } from './item-service.js';
 import { AiSpendingOrganizationService } from './ai-spending-organization-service.js';
@@ -294,8 +295,16 @@ write('item.delete', '删除物品记录。', id, ['id'], (c, a) => items(c).rem
 read('settings.read', '读取预算周期日和已有预算周期。', {}, [], (c) => ({ cycleStartDay: c.services.salaries.getCycleStartDay() ?? null, periods: c.services.budget.periods() }));
 write('settings.cycle', '修改预算周期起始日。', { cycleStartDay: { type: ['integer', 'null'], minimum: 1, maximum: 28 } }, ['cycleStartDay'], (c, a) => ({ cycleStartDay: c.services.salaries.setCycleStartDay(a['cycleStartDay'] as number | null) ?? null }));
 
-read('stats.query', '查询服务端统计时间窗、分类占比、历史月趋势、结余趋势或账单范围。指定month且未指定kind时按该自然月查询。', { view: { enum: ['window', 'categories', 'monthly', 'pool', 'range'] }, kind: { enum: ['month', 'last30'] }, month: text, timeZone: text,
+read('stats.query', '查询服务端统计时间窗、分类占比、历史月趋势、结余趋势或账单范围。指定month且未指定kind时按该自然月查询。月度收支报告使用monthlyReport，仅传month和可选accountId，单账户无全账预算。', { view: { enum: ['window', 'categories', 'monthly', 'monthlyReport', 'pool', 'range'] }, kind: { enum: ['month', 'last30'] }, month: text, timeZone: text,
   from: integer, to: integer, accountId: text, categoryId: text, months: { type: 'integer', minimum: 1, maximum: 120 }, endMonth: text }, ['view'], (c, a) => {
+  if (a['view'] === 'monthlyReport') {
+    const { view: _view, ...filter } = a;
+    const { month, phase, comparable, summary, previous, changes, activeDays, peakDay, categoryChanges, budget } =
+      monthlyReportFacts(c.db, c.now(), filter);
+    return { month, phase, comparable, summary, activeDays, peakDay, ...(comparable ? { previous, changes } : {}),
+      categoryChanges: categoryChanges.map(({ amountCents, previousCents, deltaCents }) => ({ amountCents, previousCents, deltaCents })),
+      budget: budget && { limitCents: budget.limitCents, usedCents: budget.usedCents, remainingCents: budget.remainingCents } };
+  }
   if (a['view'] === 'monthly') return c.services.stats.monthlyTrendSeries(num(a, 'months', 6), typeof a['endMonth'] === 'string' ? a['endMonth'] : null);
   if (a['view'] === 'pool') return c.services.stats.poolTrend();
   if (a['view'] === 'range') return c.services.stats.availableRange();

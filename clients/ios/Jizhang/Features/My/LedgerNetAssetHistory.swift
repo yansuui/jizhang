@@ -51,6 +51,7 @@ struct LedgerNetAssetHistory: Decodable {
         let liabilitiesCents: Int64
         let netCents: Int64
         let complete: Bool
+        var missingPriceCount: Int? = nil
         var id: String { month }
         var totals: Totals { Totals(at: at, assetsCents: assetsCents, liabilitiesCents: liabilitiesCents, netCents: netCents) }
     }
@@ -107,6 +108,7 @@ struct LedgerNetAssetHistory: Decodable {
         try require(futureEntryCount >= 0 && Totals.safe(futureNetCents) && futureNetCents == current.netCents - asOfNow.netCents)
         try require(points.count == months && Set(points.map(\.month)).count == months)
         for (index, point) in points.enumerated() {
+            try require((point.missingPriceCount ?? 0) >= 0)
             try require(point.totals.valid && point.complete == complete && point.at >= from && point.at < to)
             try require(point.month == LedgerNetAssetHistoryFilter.shifted(endMonth, by: index - months + 1))
             try require(point.month == LedgerNetAssetHistoryFilter.month(at: point.at))

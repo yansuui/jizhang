@@ -66,6 +66,13 @@ import SwiftUI
                     metric("按当前速度预计月支出", value.projectedCents)
                     metric("当月退款收入", value.refundIncomeCents)
                     if let days = value.daysUntilPayDay { LabeledContent("距离发薪日", value: days == 0 ? "今天" : "\(days) 天") }
+                    if month == MonthlyBudgetSnapshot.month() {
+                        NavigationLink {
+                            BudgetSuggestionsView(api: api).id(api.identity)
+                        } label: {
+                            Label(BudgetSuggestionBook.title, systemImage: "sparkles")
+                        }.accessibilityIdentifier("budget.suggestions")
+                    }
                     Button("设置本月预算") { editing = true }.disabled(resource.loading || resource.error != nil)
                 }.jizhangThemedRow()
                 if value.configured {

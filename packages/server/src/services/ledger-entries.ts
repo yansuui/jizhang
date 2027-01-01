@@ -76,26 +76,38 @@ export function dailyLedgerSummary(db: Db, query: Record<string, unknown>) {
       query['timeZone'] !== 'Asia/Shanghai') {
     throw new ValidationError('请提供不超过 32 天的有效时间范围和 Asia/Shanghai 时区。');
   }
+  const items = reviewDays(db, { from, to }, account).map(({ day, incomeCents, expenseCents, count }) =>
+    ({ day, incomeCents, expenseCents, count }));
+  return { items };
+}
+
+/** Shared by the calendar, daily review and monthly report, including standalone income. */
+export function reviewDays(db: Db, { from, to }: { from: number; to: number }, account?: string) {
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   });
   const params = account === undefined ? [from, to] : [from, to, account];
   const rows = db.prepare(`SELECT * FROM (${cashflow}) WHERE date >= ? AND date < ?
     ${account === undefined ? '' : 'AND accountId = ?'}`).iterate(...params) as IterableIterator<CashflowEntry>;
-  const days = new Map<string, { totals: ReportTotals; count: number }>();
+  const days = new Map<string, { totals: ReportTotals; count: number; standaloneCents: number; standaloneCount: number }>();
   for (const row of rows) {
     const parts = formatter.formatToParts(row.date);
     const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)!.value;
     const day = `${part('year')}-${part('month')}-${part('day')}`;
-    const bucket = days.get(day) ?? { totals: new ReportTotals(), count: 0 };
+    const bucket = days.get(day) ?? { totals: new ReportTotals(), count: 0, standaloneCents: 0, standaloneCount: 0 };
+    if (row.source === 'salary') {
+      bucket.standaloneCents = safeCents(bucket.standaloneCents + row.amountCents);
+      bucket.standaloneCount++;
+    }
     addCashflow(bucket.totals, row);
     bucket.count++;
     days.set(day, bucket);
   }
-  const items = [...days].map(([day, { totals, count }]) => ({
+  const items = [...days].map(([day, { totals, count, standaloneCount, standaloneCents }]) => ({
+    standaloneCount, standaloneCents, refundIncomeCents: totals.refundIncomeCents,
     day, incomeCents: totals.incomeCents, expenseCents: totals.expenseCents, count,
   }));
-  return { items: items.sort((a, b) => b.day.localeCompare(a.day)) };
+  return items.sort((a, b) => b.day.localeCompare(a.day));
 }
 
 export function listLedgerEntries(db: Db, query: Record<string, unknown>) {

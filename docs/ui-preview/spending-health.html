@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>消费健康度 · 交互预览</title>
+<style>
+  * { box-sizing:border-box }
+  :root { color-scheme:light; --bg:#edf3ef; --ink:#142d28; --muted:#49645d; --card:white; --line:#dae7e0;
+    --accent:#00664c; --tint:#dff4e6; --bar:#75b7a1; --fill:#00664c; --mark:#c8f49d }
+  :root.dark { color-scheme:dark; --bg:#101b19; --ink:#eff9f4; --muted:#afc8c0; --card:#1b2b28; --line:#334943;
+    --accent:#a5edc5; --tint:#27493b; --bar:#579a87; --fill:#bbf18e; --mark:#c8f49d }
+  :root.large { font-size:22px }
+  body { margin:0; font:1rem/1.5 system-ui,sans-serif; background:var(--bg); color:var(--ink); overflow-wrap:anywhere;
+    font-variant-numeric:tabular-nums }
+  main { max-width:478px; margin:auto; padding:20px 14px 38px }
+  h1,h2,p { margin:0 }
+  h1 { font-size:1.4rem; letter-spacing:.02em }
+  h2 { font-size:1rem }
+  p,small { font-size:.83rem; color:var(--muted) }
+  p { margin-top:8px }
+  section { background:var(--card); margin:12px 0; padding:16px; border-radius:20px }
+  button,select,input { cursor:pointer; font:inherit; color:var(--accent); background:transparent }
+  button,select { min-height:44px; min-width:44px; padding:6px 9px; border-radius:12px; border:0; max-width:100%; font-weight:600 }
+  button:disabled { cursor:default; opacity:.35 }
+  button:hover:not(:disabled),select { background:var(--tint) }
+  label,header,nav,.row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px }
+  nav { background:var(--card); padding:3px; border-radius:16px; margin-block:12px }
+  nav button { flex:1; padding-inline:4px; font-size:.87rem }
+  .row { padding:7px 0 }
+  input { appearance:none; margin:0; padding:3px; width:52px; border-radius:18px; background:var(--muted) }
+  input::after { content:""; display:block; height:26px; width:26px; border-radius:50%; background:var(--card) }
+  input:checked { background:var(--accent) }
+  input:checked::after { transform:translateX(20px) }
+  #toggle { min-height:44px; font-weight:600 }
+  #window { flex-wrap:nowrap; text-align:center }
+  #window button { font-size:1.4rem }
+  .hero { padding:16px; background:#163f35; color:#fff; border-radius:18px }
+  .hero small { color:#d9eadf }
+  .hero strong { display:block; color:var(--mark); font-size:1.9rem; letter-spacing:-.03em }
+  .chart { display:flex; height:116px; margin:16px 0 36px; position:relative }
+  .chart::before { content:""; position:absolute; inset-inline:0; bottom:var(--zero); border-top:1px solid var(--muted) }
+  .chart button { flex:1; position:relative; padding:0; min-width:0 }
+  .chart i { position:absolute; left:25%; width:50%; background:var(--bar); border-radius:4px }
+  .chart button[aria-pressed="true"] i { background:var(--fill) }
+  .chart small { position:absolute; inset:100% 0 auto; padding-top:4px; font-size:.74rem }
+  .choose { width:100%; margin:1px 0; font-size:.9rem; font-weight:400; color:var(--ink); padding:9px }
+  .choose[aria-pressed="true"] { background:var(--tint); color:var(--accent); font-weight:bold }
+  .detail { font-size:1.15rem; margin-top:24px }
+  details { border-top:1px solid var(--line); padding-top:6px; margin-top:10px }
+  summary { color:var(--accent); padding:10px 0; cursor:pointer; font-weight:600; font-size:.9rem }
+  details p { margin-top:0 }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px }
+</style>
+<main>
+  <header><h1>消费健康度</h1><small>固定示例 · 北京时间</small></header>
+  <nav>
+    <button id="hide">隐藏金额</button><button id="night" aria-pressed="false">深色</button>
+    <button id="size" aria-pressed="false">大字号</button>
+  </nav>
+  <section>
+    <label id="toggle">开启消费健康度<input id="on" type="checkbox" role="switch" checked></label>
+    <p>预览已开启。App 首次使用需手动开启，仅在本机为当前账号保存开关。仅展示指标，不打分。</p>
+  </section>
+  <div id="content"></div>
+  <p>示例覆盖 2026 年 6 至 12 月。可切换月份、趋势和显示方式。页面不连接账本，刷新后恢复示例。</p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const money = cents => '¥' + (cents/100).toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:2});
+const percent = bps => bps / 100 + '%';
+const signed = delta => delta === 0 ? '持平' : (delta > 0 ? '增加 ' : '减少 ') + money(Math.abs(delta));
+const labels = ['结余率','预算使用率','负债变化'];
+// 月份、有收支的天数、收入、退款、原始支出、限额、月初前负债、期末负债，金额为分。
+const samples = [
+  [6,0,0,0,0,null,0,0],
+  [7,2,0,0,15000,0,0,15000],
+  [8,1,3000,3000,0,20000,15000,12000],
+  [9,12,200000,0,260000,240000,12000,72000],
+  [10,18,500000,0,350000,400000,72000,30000],
+  [11,3,803000,3000,10000,9000,30000,0],
+  [12,4,200000,0,50000,200000,0,10000],
+];
+const months = samples.map(([m,days,income,refund,spent,limit,opening,closing]) => {
+  const closed = m < 12;
+  const surplus = income - spent;
+  const rate = closed && days>=2 && income>refund ? Math.trunc(surplus*10000/income) : null;
+  const usage = days && limit ? Math.trunc(spent*10000/limit) : null;
+  const numbers = [rate,usage,closing-opening];
+  const values = [
+    rate !== null ? percent(rate) : !closed ? '本月未结束' : !days ? '暂无收支' : !income ? '无收入' : income===refund ? '收入仅含退款' : '仅记了 1 天',
+    usage !== null ? percent(usage) : limit===null ? '未设预算' : !limit ? '零元预算' : '暂无收支',
+    signed(closing-opening),
+  ];
+  return {m,days,income,refund,spent,surplus,limit,opening,closing,closed,numbers,values};
+});
+let end = 11, chosen = 11, metric = 0, hidden = false;
+const row = (name,value) => '<div class="row"><span>'+name+'</span><b>'+value+'</b></div>';
+function render() {
+  const content = el('content');
+  if (!el('on').checked || hidden) {
+    content.innerHTML = '<section>'+(!el('on').checked ? '已关闭，停止读取。' : '金额、比例和趋势已隐藏')+'</section>';
+    return;
+  }
+  const visible = months.filter(x=>x.m<=end && x.m>end-6);
+  const point = visible.find(x=>x.m===chosen);
+  const previous = visible.find(x=>x.m===chosen-1);
+  function change(i) {
+    if (!previous || !point.closed || point.days<2 || previous.days<2 || point.numbers[i]===null || previous.numbers[i]===null) return '';
+    const diff = point.numbers[i]-previous.numbers[i];
+    return '<p>' + (!diff?'与上月持平': '比上月'+(diff>0?'上升 ':'下降 ')+Math.abs(diff)/100+' 个百分点')+'</p>';
+  }
+  const nums = visible.map(x=>x.numbers[metric]).filter(n=>n!==null);
+  const min = Math.min(0,...nums), max = Math.max(0,...nums);
+  const scale = 100/(max-min || 1), zero = -min*scale;
+  const chart = visible.map(x=>{
+    const n=x.numbers[metric], height=Math.abs(n)*scale;
+    const bar=n===null?'':'<i style="bottom:'+(zero+(n<0?-height:0))+'%;height:'+height+'%"></i>';
+    return '<button data-month="'+x.m+'" aria-label="'+x.m+'月 '+x.values[metric]+'" aria-pressed="'+(chosen===x.m)+'">'+bar+'<small>'+x.m+'月</small></button>';
+  }).join('');
+  const list = [...visible].reverse().map(x=>
+    '<button class="row choose" data-month="'+x.m+'" aria-pressed="'+(chosen===x.m)+'"><span>'+x.m+' 月'+(x.closed?'':' · 未结束')+'</span><b>'+x.values[metric]+'</b></button>').join('');
+  const {m,days,income,spent,refund,surplus,limit,opening,closing,values,closed}=point;
+  const source = (title,note) => '<details><summary>'+title+'</summary><p>'+note+'</p></details>';
+  const budget=limit===null?'':row('月度预算',money(limit))+row('已用',money(spent))+row('预算差额',spent===limit?'刚好用完':(spent>limit?'超出 ':'剩余 ')+money(Math.abs(limit-spent)));
+  content.innerHTML = '<section><div id="window" class="row"><button id="prev" aria-label="上月" '+(end===6?'disabled':'')+'>‹</button><b>截至 2026 年 '+end+' 月</b><button id="next" aria-label="下月" '+(end===12?'disabled':'')+'>›</button></div>'+
+    '<label class="row">趋势指标<select id="metric">'+labels.map((label,i)=>'<option '+(i===metric?'selected':'')+' value="'+i+'">'+label+'</option>').join('')+'</select></label>'+
+    '<div class="hero"><small>'+m+' 月 · '+labels[metric]+'</small><strong>'+values[metric]+'</strong></div>'+
+    (nums.length?'<div class="chart" style="--zero:'+zero+'%">'+chart+'</div>':'')+
+    list+'<p>点月份核对下方明细。无比例的月份留空。环比要求相邻两个月均已结束，各有至少两天收支且都有对应比例。</p></section>'+
+    '<h2 class="detail">2026 年 '+m+' 月 · '+days+' 天有收支</h2>'+
+    (closed?'':'<p>本月未结束，收支和预算含已记的未来日期记录，负债截至读取时刻。</p>')+
+    '<section>'+row('结余率',values[0])+change(0)+row('总收入',money(income))+row('其中到账退款',money(refund))+row('原始支出',money(spent))+row('结余',money(surplus))+
+    source('来源 · 当月收支记录','全部账户的总收入减原始支出，再除以总收入。月底后，至少两天有收支且有退款以外的收入时显示。')+'</section>'+
+    '<section>'+row('预算使用率',values[1])+change(1)+budget+
+    source('来源 · 月度收支报告','全部账户的原始支出除以当月总预算。到账退款不回补限额。零元预算仍可核对超支。')+'</section>'+
+    '<section>'+row('负债变化',values[2])+row('月初前',money(opening))+row(closed?'月末':'截至读取时刻',money(closing))+
+    '<p>历史回溯参考。期初日期和账户范围变更记录不完整，补记或更正会重算。</p>'+
+    source('来源 · 净资产历史','期末负债减期初负债。负债含当前计入资产总览的账户负余额绝对值及待还本金，转账和对账也会影响。')+'</section>';
+  el('metric').onchange = e => { metric = Number(e.target.value); render(); el('metric').focus({preventScroll:true}); };
+  for (const key of ['prev','next']) el(key).onclick=()=>{ end+=key==='prev'?-1:1; chosen=end; render(); el(key).focus({preventScroll:true}); };
+  content.querySelectorAll('button[data-month]').forEach(button=>button.onclick=()=>{
+    chosen=Number(button.dataset.month); render();
+    content.querySelector('.choose[aria-pressed="true"]').focus({preventScroll:true});
+  });
+}
+el('on').onchange = render;
+el('hide').onclick = () => { hidden=!hidden; el('hide').textContent=hidden?'显示金额':'隐藏金额'; render(); };
+for (const [id,cls] of [['night','dark'],['size','large']]) el(id).onclick = () =>
+  el(id).setAttribute('aria-pressed', document.documentElement.classList.toggle(cls));
+render();
+</script>
+</html>

@@ -213,6 +213,9 @@ enum HomePrivacyPresentation {
                     .privacySensitive()
                     .accessibilityLabel("当前余额")
                     .accessibilityValue(balanceHidden ? "金额已隐藏" : LedgerFormat.money(balance.totalBalanceCents))
+                    if !balanceHidden && (balance.missingPriceCount ?? 0) > 0 {
+                        Text("含缺价持仓，按剩余成本暂计。").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             } else if balances.loading {
                 LedgerLoadingView(title: "正在读取账户余额…")

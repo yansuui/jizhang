@@ -60,6 +60,20 @@ final class APIClient: ObservableObject {
     private let maximumJSONResponseBytes: Int
     private var cookie: SessionCookie?
     private var invalidated = false
+    private(set) var family: FamilySession?
+
+    func familySession(for userId: String) -> FamilySession {
+        if let family, family.userId == userId { return family }
+        endFamilySession()
+        let next = FamilySession(api: self, userId: userId)
+        family = next
+        return next
+    }
+
+    func endFamilySession() {
+        family?.end()
+        family = nil
+    }
 
     /// Successful mutations invalidate views only within this authenticated session.
     func notifyLedgerChanged() {
@@ -99,6 +113,8 @@ final class APIClient: ObservableObject {
         return cookie.matches(destination)
     }
 
+    var sessionExpiresAt: Date? { cookie?.expiresAt }
+
     func request<Response: Decodable>(_ path: String, method: String = "GET", body: JSONValue? = nil,
                                       expectedStatus: Int? = nil) async throws -> Response {
         do {
@@ -134,6 +150,32 @@ final class APIClient: ObservableObject {
         } catch {
             throw APIError.transport(error)
         }
+    }
+
+    /// Only family routes can use this transport. It shares authentication and redirect policy,
+    /// never accepts session changes from a data response and exposes only export scope headers.
+    func familyRequest(_ path: String, method: String, body: JSONValue?, status: Int,
+                       download: Bool) async throws -> FamilyDownload {
+        do {
+            try requireCurrent()
+            guard hasSession, path == "/spaces" || path.hasPrefix("/spaces/") else { throw APIError.invalidPath }
+            var request = try APIRequestBuilder.make(baseURL: baseURL, path: path, method: method, body: body, cookie: cookie)
+            request.timeoutInterval = download ? 60 : 15
+            if download { request.setValue("text/csv, application/json", forHTTPHeaderField: "Accept") }
+            let (data, response) = try await session.data(for: request)
+            try requireCurrent()
+            let http = try checkedResponse(response)
+            guard http.url == request.url else { throw APIError.invalidResponse }
+            try checkStatus(http.statusCode, data: data)
+            let headers = ["cache-control", "x-space-id", "x-grant-id", "x-user-id", "x-operation-id"]
+                .reduce(into: [String: String]()) { result, key in result[key] = http.value(forHTTPHeaderField: key) }
+            let directives = headers["cache-control"]?.lowercased().split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) } ?? []
+            guard http.statusCode == status, !data.isEmpty, data.count <= maximumJSONResponseBytes,
+                  directives.contains("no-store"), let type = http.mimeType?.lowercased(),
+                  type == "application/json" || (download && type == "text/csv") else { throw APIError.invalidResponse }
+            return FamilyDownload(data: data, mimeType: type, headers: headers)
+        } catch { throw APIError.transport(error) }
     }
 
     /// Files use the same authenticated, no-redirect session and owner fences as JSON.
@@ -242,6 +284,7 @@ final class APIClient: ObservableObject {
     }
 
     func clearStoredSession() throws {
+        endFamilySession()
         cookie = nil
         try credentialStore.save(nil, server: baseURL.absoluteString)
     }
@@ -250,6 +293,7 @@ final class APIClient: ObservableObject {
     func invalidate() {
         guard !invalidated else { return }
         invalidated = true
+        endFamilySession()
         offlineBills?.deactivate()
         offlineBills = nil
         assistantImageUploads?.deactivate(apiIdentity: identity)

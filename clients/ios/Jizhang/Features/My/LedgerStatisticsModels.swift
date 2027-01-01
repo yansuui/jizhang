@@ -72,11 +72,13 @@ struct LedgerStatisticsFilter: Hashable {
     var period: LedgerStatisticsPeriod = .month(nil)
     var accountID: String?
 
-    var path: String {
+    var fields: [(String, String)] {
         var fields = [("kind", period.kind)] + period.fields
         if let accountID { fields.append(("accountId", accountID)) }
-        return LedgerURL.path("/stats/report", fields)
+        return fields
     }
+
+    var path: String { LedgerURL.path("/stats/report", fields) }
 
     /// Only an explicit drill-down changes the report period.
     mutating func selectMonth(_ proposed: String?, in points: [LedgerTrendPoint]) {
@@ -136,6 +138,7 @@ struct LedgerStatisticsReport: Decodable {
         let incomeCents: Int64
         let expenseCents: Int64
         let surplusCents: Int64
+        var refundIncomeCents: Int64?
     }
 
     struct Change: Decodable {

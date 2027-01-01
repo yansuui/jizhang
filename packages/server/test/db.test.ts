@@ -34,6 +34,7 @@ const EXPECTED_TABLES = [
   'budget_allocations',
   'budget_templates',
   'categories',
+  'investment_events',
   'installment_plans',
   'installment_payments',
   'loans',
@@ -77,6 +78,25 @@ function countRows(table: string): number {
 }
 
 describe('migrations', () => {
+  it('034 preserves old balances and can upgrade both the original and its backup exactly once', () => {
+    runMigrations(db, null, MIGRATIONS.filter(row => row.version < 34));
+    db.exec("INSERT INTO accounts (id,name,type,initial_balance_cents,sort_order,is_builtin,deleted,updated_at) VALUES ('a','备用',1,1234,0,0,0,10)");
+    const upgrade = runMigrations(db, makeTempDir('investment-upgrade-'));
+    expect(upgrade.applied).toContain(34);
+    const restored = new Database(upgrade.backupPath!, { fileMustExist: true });
+    try {
+      expect(runMigrations(restored, null).applied).toContain(34);
+      for (const ledger of [db, restored]) {
+        expect(runMigrations(ledger, null).applied).toEqual([]);
+        expect(ledger.prepare('SELECT initial_balance_cents FROM accounts').pluck().get()).toBe(1234);
+        expect(ledger.prepare('SELECT COUNT(*) FROM investment_events').pluck().get()).toBe(0);
+        expect(ledger.pragma('foreign_key_check')).toEqual([]);
+      }
+    } finally {
+      restored.close();
+    }
+  });
+
   it('033 adds installment tables to an existing ledger and its pre-upgrade backup', () => {
     runMigrations(db, null, MIGRATIONS.filter(row => row.version < 33));
     db.exec("INSERT INTO accounts (id,name,type,initial_balance_cents,sort_order,is_builtin,deleted,updated_at) VALUES ('a','备用',1,1234,0,0,0,10)");

@@ -36,6 +36,7 @@ private struct StatisticsReadKey: Equatable {
     @StateObject private var reports = LedgerResource<StatisticsSnapshot>()
     @StateObject private var accounts = LedgerResource<[LedgerAccount]>()
     @StateObject private var icons = LedgerResource<[String: String]>()
+    @Environment(\.jizhangAccountScope) private var scope
     @Environment(\.jizhangThemePreset) private var preset
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -145,6 +146,40 @@ private struct StatisticsReadKey: Equatable {
     }
 
     @ViewBuilder private var reportLinks: some View {
+        if case .month(let selected) = filter.period {
+            let month = selected ?? displayed.map { String(LedgerFormat.dayKey($0.window.from).prefix(7)) } ?? MonthlyBudgetSnapshot.month()
+            NavigationLink {
+                LedgerMonthlyReportView(api: api, month: month,
+                                        account: filter.accountID, accountName: accounts.value?.first(where: { $0.id == filter.accountID })?.name)
+                    .id(api.identity)
+            } label: {
+                HStack {
+                    Label("月度收支报告", systemImage: "calendar.badge.checkmark")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                }.font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityIdentifier("statistics.monthlyReport")
+            NavigationLink {
+                LedgerSpendingHealthView(api: api, month: month, scope: scope).id(scope)
+            } label: {
+                HStack {
+                    Label("消费健康度 · 全部账户", systemImage: "chart.bar.xaxis")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                }.font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityIdentifier("statistics.spendingHealth")
+        }
+        NavigationLink {
+            LedgerSpendingHabitsView(api: api, filter: filter, source: displayed,
+                                     accountName: accounts.value?.first(where: { $0.id == filter.accountID })?.name)
+                .id(api.identity)
+        } label: {
+            HStack {
+                Label("消费习惯分析", systemImage: "clock.arrow.2.circlepath")
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+            }.font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+        }.accessibilityIdentifier("statistics.spendingHabits")
         if filter.period.kind != "year" {
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))

@@ -206,6 +206,7 @@ struct LedgerItem: Decodable, Identifiable {
     let dailyCostCents: Int64?
     let createdAt: Int64
     let updatedAt: Int64
+    var cost: LedgerItemCost? = nil
 }
 
 struct LedgerItemSummary: Decodable {
@@ -216,4 +217,7 @@ struct LedgerItemSummary: Decodable {
     let retiredItems: Int
     let cumulativePurchaseCents: Int64
     let currentDailyCostCents: Int64
+    let dailyCostItems: Int?
+    let costVersion: Int?
+    let userId: String?
 }

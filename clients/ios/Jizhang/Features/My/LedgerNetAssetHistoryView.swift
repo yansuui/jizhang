@@ -82,6 +82,7 @@ private struct NetAssetHistoryReadKey: Equatable {
                     metric("期末净资产", value.closing.netCents)
                     metric("区间变动", value.changeCents)
                     metric("期末总资产", value.closing.assetsCents)
+                    metric("期初负债", value.opening.liabilitiesCents)
                     metric("期末负债", value.closing.liabilitiesCents)
                     Text("净资产 = 各账户正余额合计 − 负余额绝对值合计。区间变动包含转入转出及对账调整，不等于收支结余。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -101,6 +102,9 @@ private struct NetAssetHistoryReadKey: Equatable {
                             metric("净资产", point.netCents)
                             metric("总资产", point.assetsCents)
                             metric("负债", point.liabilitiesCents)
+                            if !privacy.isBalanceHidden, let count = point.missingPriceCount, count > 0 {
+                                Text("有 \(count) 项持仓缺价，按剩余成本暂计。").font(.caption).foregroundStyle(.secondary)
+                            }
                             if !point.complete { Text("数据不完整").font(.caption).foregroundStyle(.secondary) }
                         }
                     }

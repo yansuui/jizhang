@@ -33,6 +33,7 @@ import {
   encodeCsvWithBom,
   formatCents,
   paletteSlot,
+  parseCsvAmountCents,
   parseCsvWithHeader,
   parsePlatformBills,
   ACCOUNT_TYPE_ALIPAY,
@@ -220,14 +221,6 @@ function parseDateLabel(value: string): number | null {
   // Rejects "2026-02-31", which `new Date` would silently roll into March.
   if (date.getMonth() !== month - 1 || date.getDate() !== day) return null;
   return date.getTime();
-}
-
-/** `"19.99"` → `1999`. Rejects anything that is not a non-negative decimal. */
-function parseAmountToCents(value: string): number | null {
-  const trimmed = value.trim();
-  if (trimmed === '' || !/^\d+(\.\d{1,2})?$/.test(trimmed)) return null;
-  const cents = Math.round(Number(trimmed) * 100);
-  return Number.isFinite(cents) ? cents : null;
 }
 
 /**
@@ -654,10 +647,10 @@ export class PortabilityService {
         );
       }
 
-      const amountCents = parseAmountToCents(record['amount'] ?? '');
+      const amountCents = parseCsvAmountCents(record['amount'] ?? '');
       if (amountCents === null || amountCents <= 0) {
         throw new ValidationError(
-          `Line ${line}: amount must be a positive number with at most 2 decimals (got "${record['amount'] ?? ''}").`,
+          `Line ${line}: amount must be a positive number with at most 2 decimals, up to 90071992547409.91 (got "${record['amount'] ?? ''}").`,
         );
       }
 
@@ -865,10 +858,10 @@ export class PortabilityService {
         );
       }
 
-      const amountCents = parseAmountToCents(record['amount'] ?? '');
+      const amountCents = parseCsvAmountCents(record['amount'] ?? '');
       if (amountCents === null || amountCents <= 0) {
         throw new ValidationError(
-          `Line ${line}: amount must be a positive number with at most 2 decimals (got "${record['amount'] ?? ''}").`,
+          `Line ${line}: amount must be a positive number with at most 2 decimals, up to 90071992547409.91 (got "${record['amount'] ?? ''}").`,
         );
       }
 
@@ -967,6 +960,18 @@ export class PortabilityService {
     const existingIds = new Set(
       (this.db.prepare('SELECT id FROM transactions').all() as { id: string }[]).map((r) => r.id),
     );
+
+    let previousMatches = 0;
+    for (const row of parsed.rows) {
+      const prior = row.previousIdentity;
+      if (prior && !existingIds.has(row.id) && existingIds.has(prior.id)) {
+        existingIds.add(row.id);
+        previousMatches++;
+      }
+    }
+    if (previousMatches > 0) {
+      warnings.push(`已跳过 ${previousMatches} 条与旧版编号匹配的无单号记录，请核对原账单金额。`);
+    }
 
     // Soft-duplicate index: live rows on the target platform account, keyed by
     // local-date|type|amount. Catches hand-entered bills the platform id cannot see.
@@ -1156,6 +1161,11 @@ export class PortabilityService {
           date,
           isRefund: row.isRefund,
         });
+      }
+
+      // Explicit selection can include rows excluded from the file's default totals.
+      if (!Number.isSafeInteger(expenseCents) || !Number.isSafeInteger(incomeCents)) {
+        throw new ValidationError('所选账单收支合计超出安全整数范围，请减少选择。');
       }
 
       if (dryRun) {

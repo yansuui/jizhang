@@ -439,6 +439,21 @@ export interface StatsReportWindow extends Omit<StatsWindow, 'kind'> {
 const LEDGER_ZONE = 'Asia/Shanghai';
 const CIVIL_DAY_MS = 86_400_000;
 
+/** Local calendar day and milliseconds after wall-clock midnight, independent of the host zone. */
+export function ledgerDayTime(instant: number) {
+  if (!Number.isSafeInteger(instant) || Math.abs(instant) > MAX_DATE_MS) {
+    fail('INVALID_RANGE', 'date must be a supported epoch-millisecond timestamp.');
+  }
+  // Modern Shanghai has no DST. Earlier custom comparison periods can still cross a transition.
+  if (instant >= Date.UTC(1992, 0, 1)) {
+    const local = instant + 8 * HOUR_MS;
+    return { day: Math.floor(local / CIVIL_DAY_MS), time: local % CIVIL_DAY_MS };
+  }
+  const parts = zonedCivilAt(instant, LEDGER_ZONE);
+  const time = parts.hour * HOUR_MS + parts.minute * 60_000 + parts.second * 1000 + new Date(instant).getUTCMilliseconds();
+  return { day: civilDay(parts) / CIVIL_DAY_MS, time };
+}
+
 /**
  * A zero-filled chart isn't evidence that a ledger covered a whole year. Count distinct
  * months with live cashflow in the exact account scope. Even 12 active months describe

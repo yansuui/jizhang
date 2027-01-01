@@ -17,9 +17,14 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
  *
  * Registered inside the auth module, so the guard covers all of it.
  */
-import { StatsWindowInputError, resolveStatsWindow, type StatsReportPeriod } from '@jizhang/shared';
+import { StatsWindowInputError, resolveStatsWindow } from '@jizhang/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
+import { requireUserId } from '../plugins/auth.js';
+import { statsFilter } from '../services/stats-filter.js';
+import { MonthlyReportService } from '../services/monthly-report-service.js';
+import { readSpendingHealth } from '../services/spending-health-service.js';
+import { SpendingHabitsService } from '../services/spending-habits-service.js';
 import { StatsService } from '../services/stats-service.js';
 import { ValidationError } from '../services/transaction-service.js';
 
@@ -79,23 +84,7 @@ export async function registerStatsRoutes(
   app.get('/api/v1/stats/report', async (request: FastifyRequest, reply: FastifyReply) => {
     const { service } = getServices(request);
     const query = (request.query ?? {}) as Record<string, unknown>;
-    const kind = query['kind'];
-    if (kind !== 'month' && kind !== 'last30' && kind !== 'custom' && kind !== 'year') {
-      throw new ValidationError('kind must be month, last30, custom or year.');
-    }
-    const fields = { month: ['month'], year: ['year'], last30: [], custom: ['start', 'end'] };
-    const allowed = new Set(['kind', 'accountId', ...fields[kind]]);
-    for (const [field, value] of Object.entries(query)) {
-      if (!allowed.has(field) || typeof value !== 'string' || value.trim() === '') {
-        throw new ValidationError('Unexpected, empty or repeated statistics filter.');
-      }
-    }
-    const accountId = optionalString(query['accountId'], 'accountId');
-    const period: StatsReportPeriod = kind === 'custom'
-      ? { kind, start: optionalString(query['start'], 'start') ?? '', end: optionalString(query['end'], 'end') ?? '' }
-      : kind === 'month' ? { kind, month: optionalString(query['month'], 'month') }
-      : kind === 'year' ? { kind, year: optionalString(query['year'], 'year') }
-      : { kind };
+    const { period, accountId } = statsFilter(query);
     try {
       return reply.send(service.report(period, accountId));
     } catch (error) {
@@ -103,6 +92,26 @@ export async function registerStatsRoutes(
       throw error;
     }
   });
+
+  app.get<{ Querystring: Record<string, unknown> }>('/api/v1/stats/monthly-report', async (request, reply) => {
+    const { options } = getServices(request);
+    const service = new MonthlyReportService(options.db, requireUserId(request), options.now);
+    return reply.header('Cache-Control', 'no-store').send(service.read(request.query));
+  });
+
+  app.get<{ Querystring: Record<string, unknown> }>('/api/v1/stats/spending-health', async (request, reply) => {
+    const { options } = getServices(request);
+    const result = readSpendingHealth(options.db, requireUserId(request), options.now?.() ?? Date.now(), request.query);
+    return reply.header('Cache-Control', 'no-store').send(result);
+  });
+
+  const habits = (request: FastifyRequest) => new SpendingHabitsService(
+    options.tenants?.forRequest(request).db ?? options.db, requireUserId(request), options.now,
+  );
+  app.get<{ Querystring: Record<string, unknown> }>('/api/v1/stats/spending-habits', async (request, reply) =>
+    reply.header('Cache-Control', 'no-store').send(habits(request).overview(request.query)));
+  app.get<{ Querystring: Record<string, unknown> }>('/api/v1/stats/spending-habits/entries', async (request, reply) =>
+    reply.header('Cache-Control', 'no-store').send(habits(request).entries(request.query)));
 
   app.get('/api/v1/stats/window', async (request: FastifyRequest, reply: FastifyReply) => {
       const { options } = getServices(request);

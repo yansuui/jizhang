@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>月度收支报告 · 交互预览</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#eff3f2;--card:#fff;--ink:#192c2e;--sub:#506364;--accent:#09645e;--wash:#e1f2ec;--line:#dce6e3;--hot:#a44023;--bar:#198477;color-scheme:light}
+:root.dark{--bg:#10181a;--card:#1c282b;--ink:#f4f8f6;--sub:#b2c4c4;--accent:#79dfc3;--wash:#1c403d;--line:#344749;--hot:#ffac8d;--bar:#71cfbc;color-scheme:dark}
+:root.large{font-size:22px}
+body{margin:0;background:var(--bg);font:1rem/1.55 system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:460px;margin:0 auto;padding:18px 14px 40px}
+header,nav,.row,.actions{display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+header{margin:6px 0 16px}h1,h2,p,ul{margin:0}h1{font-size:1.24rem;letter-spacing:.02em}h2{font-size:1rem;margin-bottom:10px}
+small,p{color:var(--sub);font-size:.84rem}small{display:block}button,select,summary{font:inherit;color:var(--accent);cursor:pointer;font-weight:600}
+button,select{border:none;min-height:44px;max-width:100%;border-radius:14px;background:var(--wash);padding:6px 12px;font-size:.88rem}
+button[aria-pressed=true],button.primary{background:var(--accent);color:var(--card)}
+button:disabled{opacity:.42;cursor:default}
+section,aside,dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:22px;padding:18px;margin:12px 0;box-shadow:0 3px 10px #142a2904}
+section.hero{background:linear-gradient(130deg,var(--card) 10%,var(--wash));padding:20px}
+.hero strong{font-size:2.02rem;line-height:1.3;display:block;letter-spacing:-.04em;margin:6px 0 16px}
+.hero .row{align-items:flex-start}
+.hero .row b{display:block;font-size:1.06rem}
+summary{padding:10px 0;font-size:.88rem}
+details,.line{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
+.row{padding:4px 0;font-size:.94rem}.row b{font-weight:600}
+nav{justify-content:center;gap:14px}nav b{font-size:1.03rem}
+nav button{font-size:1.26rem;width:44px}
+.negative{color:var(--hot)}.positive{color:var(--accent)}
+.track{height:9px;margin:10px 0;border-radius:10px;background:var(--line);overflow:hidden}
+.track i{height:100%;display:block;background:var(--bar);border-radius:inherit}
+.track i.over{background:var(--hot)}
+ul{padding-left:1.2em;margin:6px 0 14px}
+dialog{margin:auto;width:min(90%,372px);padding:22px}
+dialog::backdrop{background:#06262777}
+.actions{margin-top:12px}
+aside{border-style:dashed;background:transparent;box-shadow:none}
+aside button{font-size:.8rem}aside .actions{justify-content:start}
+footer{text-align:center;color:var(--sub);font-size:.78rem}
+</style>
+<main>
+<header><h1>月度收支报告</h1><button id="hide">隐藏金额</button></header>
+<div id="content" aria-live="polite"></div>
+<aside>
+<h2>预览选项</h2>
+<p>以下开关只切换示例状态，不联网或写入账本。</p>
+<div class="actions">
+<button id="dark">深色</button><button id="large">大字</button>
+<button id="offline">AI 不可用</button><button id="edit">模拟历史更正</button>
+</div>
+</aside>
+<footer>固定示例 · 首页 / 收支统计 / 按月</footer>
+</main>
+<dialog id="confirm">
+<h2>让 AI 选读这份月报？</h2>
+<p>只发送收支、预算、单日最高支出和分类变化等汇总。分类使用代号，省略账户、备注和逐笔记录。预览仅模拟此操作。</p>
+<div class="actions"><button id="cancel">取消</button><button id="send" class="primary">发送匿名汇总</button></div>
+</dialog>
+<script>
+const $ = id => document.getElementById(id)
+const state = {month:11, single:false, hidden:false, dark:false, large:false, offline:false, edit:false, review:false}
+const money = n => (n<0?'−':'')+'¥'+(Math.abs(n)/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+const row = (title,value,style='') => '<div class="row"><span>'+title+'</span><b class="'+style+'">'+value+'</b></div>'
+const delta = n => n === 0 ? '持平' : (n>0?'增加 ':'减少 ')+money(Math.abs(n))
+const deviation = n => n===0 ? '刚好用完' : (n<0?'超出 ':'剩余 ')+money(Math.abs(n))
+function read(month){
+ const {edit,single}=state
+ if(month===11)return {income:single?3000:803000,refund:3000,food:edit?7000:6000,ride:single?0:4000,days:single?2:3}
+ if(month===10)return {income:0,refund:0,food:2000,ride:0,days:1}
+ return {income:0,refund:0,food:0,ride:0,days:0}
+}
+function report(){
+ const {month,single,offline,review}=state
+ const m=read(month), prev=read(month-1)
+ const expense=m.food+m.ride, net=m.income-expense, remaining=9000-expense
+ const picker='<nav><button id="prev" aria-label="上月" '+(month===9?'disabled':'')+'>‹</button><b>2026年'+month+'月</b><button id="next" aria-label="下月" '+(month===12?'disabled':'')+'>›</button></nav>'+
+ '<div class="row"><select aria-label="账户" id="account"><option>全部账户</option><option '+(single?'selected':'')+'>日常账户</option></select><small>北京时间</small></div>'
+ if(!m.days)return picker+'<section><h2>该月暂无收支记录</h2><p>可切换月份，或补记后下拉刷新。转账不计入收支。</p></section><section><h2>月度预算</h2><p>'+(single?'预算覆盖全部账户。':'该月尚未设置预算。')+'</p></section>'
+ const hero='<section class="hero"><small>月结余 · 有收支的日期共 '+m.days+' 天</small><strong>'+money(net)+'</strong>'+
+ '<div class="row"><div><small>总收入</small><b>'+money(m.income)+'</b></div><div><small>原始支出</small><b>'+money(expense)+'</b></div></div>'+
+ '<details><summary>收入构成与净消费</summary>'+row('普通收入',money(0))+row('工资',money(m.income-m.refund))+row('到账退款',money(m.refund))+row('不含退款收入',money(m.income-m.refund))+row('净消费',money(expense-m.refund))+'</details>'+
+ '<p class="line">2026-'+month+'-01 支出最高，合计 '+money(m.food)+'。</p></section>'
+ const tips=[single||month!==11?'原始支出 '+money(expense):'月预算'+deviation(remaining),month===11?'餐饮支出比上月'+delta(m.food-prev.food):'月结余 '+money(net)]
+ const ai='<section><h2>AI 选读</h2>'+(review?(offline?'<p>AI 服务暂不可用，基础报告可继续查看。</p>':'<ul><li>'+tips.join('</li><li>')+'</li></ul>'):'<p>确认后仅用匿名汇总挑选重点。</p>')+
+ '<div class="actions"><button id="review" class="primary">'+(review?'重新选读':'让 AI 挑选月报重点')+'</button></div></section>'
+ const budget='<section><h2>月度预算</h2>'+(single?'<p>预算覆盖全部账户，请选择全部账户后核对。</p>':month!==11?'<p>该月尚未设置预算。</p>':
+ row('预算',money(9000))+row('已用',money(expense))+'<div class="track"><i class="over" style="width:100%"></i></div>'+row('按原始支出核对',deviation(remaining),'negative')+
+ '<details><summary>分类限额</summary>'+row('餐饮',deviation(5000-m.food),'negative')+'<p>已用 '+money(m.food)+' / '+money(5000)+'</p></details>')+'</section>'
+ const changes='<section><h2>与上月对比</h2>'+(prev.days?row('收入',delta(m.income-prev.income))+row('支出',delta(expense-prev.food-prev.ride))+row('结余',delta(net-prev.income+prev.food+prev.ride))+
+ '<p class="line">支出变化最大的分类</p>'+row('餐饮',delta(m.food-prev.food))+(single?'':row('交通',delta(m.ride-prev.ride))):'<p>上月没有收支记录，暂不判断变化。</p>')+'</section>'
+ return picker+hero+ai+budget+changes
+}
+function render(){
+ for(const k of ['dark','large']){
+   document.documentElement.classList.toggle(k,state[k])
+ }
+ for(const k of ['dark','large','edit','offline']) $(k).setAttribute('aria-pressed',String(state[k]))
+ $('hide').textContent=state.hidden?'显示金额':'隐藏金额'
+ $('content').innerHTML=state.hidden?'<section><h2>月报金额、分类和选读内容已隐藏</h2><p>点右上角可恢复显示。</p></section>':report()
+ if(!state.hidden){
+   $('prev').onclick=()=>reset({month:state.month-1})
+   $('next').onclick=()=>reset({month:state.month+1})
+   $('account').onchange=e=>reset({single:e.target.selectedIndex===1})
+   if($('review')) $('review').onclick=()=>$('confirm').showModal()
+ }
+}
+function reset(changes){Object.assign(state,{review:false},changes);render()}
+for(const key of ['dark','large','edit','offline']) $(key).onclick=()=>reset({[key]:!state[key],review:key==='dark'||key==='large'?state.review:false})
+$('hide').onclick=()=>reset({hidden:!state.hidden})
+$('cancel').onclick=()=>$('confirm').close()
+$('send').onclick=()=>{$('confirm').close();reset({review:true})}
+render()
+</script>
+</html>

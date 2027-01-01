@@ -249,6 +249,11 @@ function verifyDatabase(
           .prepare('SELECT version FROM schema_migrations ORDER BY version')
           .pluck()
           .all();
+        const hasInvestments = db.prepare(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='investment_events'",
+        ).get();
+        if (versions.includes(34) !== Boolean(hasInvestments))
+          throw new Error('Recovery ledger investment_events and migration 034 disagree.');
         if (!versions.length || versions.some((v, i) => MIGRATIONS[i]?.version !== v))
           throw new Error(
             'Recovery ledger schema is incomplete or requires a different server version.',

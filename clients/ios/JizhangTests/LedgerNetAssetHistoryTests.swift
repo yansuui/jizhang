@@ -31,6 +31,13 @@ final class LedgerNetAssetHistoryTests: XCTestCase {
         XCTAssertTrue(value.contributions[0].disabled)
         XCTAssertNil(value.contributions[0].openingBalanceEffectiveAt)
     }
+    func testMissingPricesAreOptionalAndCountsCannotBeNegative() throws {
+        XCTAssertNil(try decode().validated(for: filter).points.first?.missingPriceCount)
+        let tagged = json.replacingOccurrences(of: #""month":"2026-09""#, with: #""month":"2026-09","missingPriceCount":1"#)
+        XCTAssertEqual(try decode(tagged).validated(for: filter).points.first?.missingPriceCount, 1)
+        let broken = tagged.replacingOccurrences(of: #""missingPriceCount":1"#, with: #""missingPriceCount":-1"#)
+        XCTAssertThrowsError(try decode(broken).validated(for: filter))
+    }
     func testFilterFieldsKeepTheExactAccountAndAppliedMonth() {
         let fields = LedgerNetAssetHistoryFilter(months: 12, endMonth: "2026-09", accountID: "a+b &").fields
         XCTAssertEqual(fields.map { $0.0 }, ["months", "endMonth", "accountId"])

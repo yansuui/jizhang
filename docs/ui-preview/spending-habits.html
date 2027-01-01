@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>消费习惯分析 · 记账交互预览</title>
+<style>
+:root { color-scheme:light; --bg:#f2f5ef; --panel:#fff; --ink:#162d24; --sub:#53695e; --line:#dfe8de;
+  --green:#196143; --track:#e9efe8; --bar:#60ad7b; --old:#94a79f; --mint:#e2f4e7; --lime:#dafa96; --forest:#183f30; }
+:root.dark {color-scheme:dark; --bg:#101a15; --panel:#1c2a22; --ink:#f1f7ef; --sub:#b5cbbe; --line:#32483a;
+  --green:#b3edb1; --track:#2b4336; --bar:#9fd8a0; --old:#869f92; --mint:#253f31; --forest:#213e2e;}
+:root.large {font-size:22px}
+* {box-sizing:border-box}
+body {margin:0; background:var(--bg); color:var(--ink); font:1rem/1.52 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  overflow-wrap:anywhere; font-variant-numeric:tabular-nums}
+button,select,summary {font:inherit; color:var(--green); cursor:pointer; background:none; border:0; max-width:100%; min-width:0;
+  border-radius:10px; min-height:44px; padding:5px; font-weight:600; text-align:center}
+button:focus-visible,select:focus-visible,summary:focus-visible {outline:3px solid var(--bar); outline-offset:2px}
+button:hover,summary:hover {text-decoration:underline; text-underline-offset:3px}
+h1,h2,h3,p {margin:0}
+h1 {font-size:1.1rem} h2 {font-size:1rem} h3 {font-size:.95rem}
+p,small {font-size:.84rem; color:var(--sub)} small {display:block}
+main {max-width:460px; margin:auto; padding:8px clamp(12px,4vw,19px) 36px}
+aside {max-width:460px; margin:auto; padding:6px 14px; border-bottom:1px solid var(--line)}
+aside div,.line,header,.seg,.actions {display:flex; align-items:center; justify-content:space-between; gap:6px}
+aside div,.line,.actions,header {flex-wrap:wrap}
+aside h2,aside p {display:none}
+aside button,select {font-size:.82rem} select {max-width:100%; background:var(--panel); padding:6px}
+aside button[aria-pressed=true] {background:var(--mint)}
+header {padding:2px 0 12px} header button {font-size:.87rem}
+section,.card {background:var(--panel); border-radius:20px; margin-top:13px; box-shadow:0 6px 18px #10291d05}
+.pad {padding:16px} .note {padding:9px 5px 0} .heading {padding:19px 5px 0}
+.seg {background:var(--track); padding:4px; border-radius:14px; margin:2px 0 12px}
+.seg button {flex:1; font-size:.9rem; color:var(--sub)}
+.seg button[aria-pressed=true] {color:var(--ink); background:var(--panel); box-shadow:0 1px 5px #173e3114}
+.hero {background:var(--forest); color:white; border-radius:22px; display:block; padding:18px; margin-top:12px; text-align:left;
+  width:100%; font-weight:400}
+.hero:hover,.link:hover {text-decoration:none}
+.hero p,.hero small {color:#d0e5d5}
+.hero strong {color:var(--lime); font-weight:730; display:block; font-size:2.04rem; letter-spacing:-.035em}
+.hero .sub {margin-top:12px; border-top:1px solid #ffffff30; padding-top:12px}
+.hero .result {color:var(--lime); margin-top:12px; font-weight:600}
+details {padding:2px 14px 10px}
+details summary {text-align:left; font-size:.92rem; padding:11px 0 8px}
+details:not([open]) {padding-bottom:2px}
+.link {width:100%; color:var(--ink); padding:15px 16px; text-align:left; font-weight:400; display:block; border-radius:0}
+.link + .link {border-top:1px solid var(--line)}
+.link small {margin-top:5px}
+.link:hover b, .hero:hover b {text-decoration:underline}
+.link em {color:var(--green); font-size:.84rem; font-style:normal; font-weight:600; display:block; margin-top:9px}
+.track {height:6px; background:var(--track); border-radius:6px; margin:6px 0 10px}
+.track i {display:block; height:100%; background:var(--bar); border-radius:inherit}
+.track .previous {background:var(--old)}
+.ai {width:100%; background:var(--mint); padding:12px; border-radius:14px}
+.ai-note {padding:9px 0 0}
+.tabs {padding:12px 12px 0}
+.tabs .seg {margin:0}
+.arrow {color:var(--sub); font-size:1.12rem}
+dialog {max-width:min(390px,92vw); border:1px solid var(--line); padding:20px; background:var(--panel); color:var(--ink); border-radius:23px}
+dialog::backdrop {background:#09171275} dialog p {padding:10px 0}
+dl {display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; font-size:.9rem}
+dt {color:var(--sub)} dd {text-align:right; margin:0}
+@media(min-width:780px){
+  body {display:grid; grid-template-columns:minmax(220px,260px) minmax(380px,460px); justify-content:center; align-items:start;
+    gap:clamp(20px,5vw,85px); padding:42px 24px}
+  aside {margin:0; position:sticky; top:46px; border:0; padding:0}
+  aside h2,aside p {display:block; margin-bottom:13px}
+  aside h2 {font-size:1.62rem; letter-spacing:-.035em}
+  aside div {border-top:1px solid var(--line); padding-top:12px}
+  main {width:100%; border:1px solid var(--line); padding:16px 20px 26px; border-radius:32px; background:var(--bg); box-shadow:0 14px 50px #1424150c}
+}
+@media(max-width:360px){:root.large header h1 {width:100%; order:-1; text-align:center}}
+</style>
+</head>
+<body>
+<aside>
+  <p>记账　／　收支统计</p>
+  <h2>消费习惯分析</h2>
+  <p>先比较消费次数和每笔金额，再从分类或时段回到原单。可切换数据场景，试用 AI 选读。</p>
+  <div>
+    <select aria-label="示例场景" id="scene">
+      <option value="regular">两期完整</option><option value="open">本月未结束</option>
+      <option value="few">样本不足</option><option value="empty">仅收到退款</option>
+      <option value="failure">AI 暂不可用</option>
+    </select>
+    <button id="dark" aria-pressed="false">深色</button><button id="large" aria-pressed="false">大字</button>
+  </div>
+</aside>
+<main>
+  <header><button id="back">‹ 统计</button><h1>消费习惯分析</h1><button id="hide" aria-pressed="false">隐藏金额</button></header>
+  <div id="content"></div>
+  <p class="note">固定示例数据 · 不联网、不写账 · AI 选读为模拟结果</p>
+</main>
+<dialog id="sheet" aria-labelledby="dialogtitle"></dialog>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const money = cents => '¥' + (cents/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+const slots = ['凌晨 · 0–6 时','上午 · 6–12 时','下午 · 12–18 时','晚间 · 18–24 时','零点 · 时刻待核对']
+const categories = ['餐饮','出行','日用']
+const account = '日常账户'
+const oct = [
+  [8,'12:15',0,3100],[10,'12:20',0,2600],[14,'19:10',0,4300],[24,'18:35',0,4800],
+  [9,'08:10',1,1600],[17,'08:45',1,2300],[19,'08:14',1,2400],[28,'00:00',2,8800]
+]
+const nov = [
+  [6,'12:10',0,4300],[9,'18:00',0,5800],[16,'12:30',0,3600],[19,'19:02',0,7400],
+  [22,'12:10',0,3500],[24,'20:06',0,6300],[29,'12:42',0,2760],[10,'08:04',1,2100],
+  [17,'08:32',1,1900],[25,'09:02',1,1800],[26,'00:00',2,4790]
+]
+const dec = [[2,'12:18',0,2900],[3,'13:07',0,5100],[5,'19:10',0,6800]]
+const bills = (source,month) => source.map(([day,time,cat,amount]) => ({
+  date:'2026-'+month+'-'+String(day).padStart(2,'0'),time,category:categories[cat],amount,
+  slot:time==='00:00'?4:Math.floor(Number(time.slice(0,2))/6)
+})).sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time))
+let hidden=false, rolling=false, byTime=false, selected=null, side=0, ai=false, home=false
+let groups=[], labels=[], days=[], complete=true
+const summed = list => list.reduce((sum,x)=>sum+x.amount,0)
+function sample(list,index) {
+  const count=list.length,amount=summed(list), active=new Set(list.map(x=>x.date)).size
+  return {list,amount,count,active,average:count?Math.round(amount/count):null,
+    frequency:complete||index?Math.round(count*700/days[index]):null}
+}
+function build(){
+  const scene=$('scene').value, open=scene==='open'&&!rolling
+  complete=!open
+  labels=rolling?['近 30 天 · 11-06 00:00 至 12-06 00:00','前 30 天 · 10-07 00:00 至 11-06 00:00']:
+    open?['2026 年 12 月','2026 年 11 月']:['2026 年 11 月','2026 年 10 月']
+  days=rolling?[30,30]:open?[31,30]:[30,31]
+  let now=open?bills(dec,12):bills(nov,11)
+  let prior=open?bills(nov,11):bills(oct,10)
+  if(scene==='open'&&rolling)now=[...bills(dec,12),...now]
+  if(scene==='few'){now=now.slice(0,2);prior=prior.slice(0,1)}
+  if(scene==='empty'){now=[];prior=[]}
+  const group=(id,name,keep)=> {
+    const pair=[sample(now.filter(keep),0),sample(prior.filter(keep),1)]
+    const [a,b]=pair
+    const reason=!a.count||!b.count?'至少一期没有支出记录，暂不判断变化。':id==='s4'?'零点记录可能只填写了日期，无法判断时段。':
+      !complete?'本期尚未结束，仅列已记数据。':Math.min(a.count,b.count)<3||Math.min(a.active,b.active)<2?'样本不足。两期各需至少 3 笔，分布在至少 2 天。':''
+    return {id,name,pair,reason}
+  }
+  groups=[group('all','全部支出',()=>true),...categories.map((cat,i)=>group('c'+i,cat,x=>x.category===cat)),
+    ...slots.map((name,i)=>group('s'+i,name,x=>x.slot===i))]
+}
+const line=(left,right)=>'<div class="line"><b>'+left+'</b>'+right+'</div>'
+const arrow='<span class="arrow" aria-hidden="true">›</span>'
+const delta=(a,b,fmt=money)=>a===b?'持平':(a>b?'多 ':'少 ')+fmt(Math.abs(a-b))
+const freq=value=>(value/100).toFixed(2)+' 笔'
+const details=s=>s.count+' 笔 · '+s.active+' 天有支出'+(s.frequency===null?'':' · 每周 '+freq(s.frequency))+
+  (s.count?' · 笔均 '+money(s.average):'')
+function change(group,combined=false){
+  const [a,b]=group.pair
+  if(group.reason)return group.reason
+  const f='每周'+delta(a.frequency,b.frequency,freq)
+  return '支出'+delta(a.amount,b.amount)+' · '+f+(combined?'，笔均'+delta(a.average,b.average):'')
+}
+function segment(action,options,value) {
+  return '<div class="seg">'+options.map((s,i)=>'<button data-'+action+'="'+i+'" aria-pressed="'+(i===Number(value))+'">'+s+'</button>').join('')+'</div>'
+}
+function row(g){
+  const max=Math.max(...g.pair.map(s=>s.amount))
+  const body=g.pair.map((s,i)=>'<small>'+(i?'上期 ':'本期 ')+money(s.amount)+' · '+s.count+' 笔</small>'+
+    (g.reason?'':'<div aria-hidden="true" class="track"><i class="'+(i?'previous':'')+'" style="width:'+100*s.amount/max+'%"></i></div>')).join('')
+  return '<button class="link" data-group="'+g.id+'">'+line(g.name,arrow)+body+'<em>'+change(g)+'</em></button>'
+}
+function aiSection(){
+  if(groups[0].reason)return '<p class="note">有可比变化时可请 AI 选读。可切换近 30 天查看。</p>'
+  const unavailable=$('scene').value==='failure'
+  const result=!ai?'':unavailable?'<p class="ai-note">AI 选读未完成，仍可核对下方汇总与原单。</p>':
+    '<button class="link" data-group="c0">'+line('餐饮',arrow)+'<em>'+change(groups[1],true)+'</em><small>对照两期金额，是否有单笔大额开销影响了笔均？</small></button>'
+  return '<section class="pad"><h2>AI 选读</h2>'+result+'<p class="note">从可比汇总中选出值得核对的变化，问题不代表已确认原因。</p>'+
+    '<button class="ai" data-action="review">✦　'+(ai?'重新选读':'请 AI 选读变化')+'</button></section>'
+}
+function report(){
+  const g=groups[0],[a,b]=g.pair, refund=complete?3000:0
+  const list=byTime?groups.slice(4):groups.slice(1,4).filter(group=>group.pair.some(sample=>sample.count))
+  const priorRefund=complete?0:3000
+  return segment('rolling',['报表区间','近 30 天'],rolling)+'<small>'+account+' · 北京时间</small><p>本期 '+labels[0]+'</p><p>上期 '+labels[1]+'</p>'+
+    '<button class="hero" data-group="all">'+line('本期支出','核对原单 ›')+'<strong>'+money(a.amount)+'</strong><small>'+details(a)+'</small>'+
+    '<div class="sub">上期支出　'+money(b.amount)+'</div><small>'+details(b)+'</small><p class="result">'+change(g,true)+'</p></button>'+
+    '<details class="card"><summary>退款与净消费</summary><p>本期到账退款 '+money(refund)+'，净消费 '+money(a.amount-refund)+
+    '</p><p>上期到账退款 '+money(priorRefund)+'，净消费 '+money(b.amount-priorRefund)+'</p><p>原始支出减去到账退款即净消费。分类和时段仍按原始支出核对。</p></details>'+
+    '<p class="note">每周笔数按区间天数折算。这里只反映已记账的消费。</p>'+aiSection()+
+    '<h2 class="heading">两期对照</h2><section><div class="tabs">'+segment('time',['按分类','按时段'],byTime)+'</div>'+
+    (!a.count&&!b.count?'<p class="pad">两期都没有支出记录。</p>':list.map(row).join(''))+'</section>'+
+    '<p class="note">'+(byTime?'各时段含起点不含终点。只有日期的导入可能落在零点，单列核对。':'各组两期均结束、各有至少 3 笔且分布在至少 2 天，才展示变化。')+'</p>'
+}
+function drill(){
+  const group=groups.find(g=>g.id===selected),s=group.pair[side]
+  return segment('side',['本期','上期'],side)+'<section class="pad"><h2>'+group.name+'</h2><p>'+labels[side]+' · 北京时间</p><h2>'+
+    money(s.amount)+'</h2><p>'+details(s)+'</p></section><h2 class="heading">支出原单</h2><section>'+
+    (s.count?s.list.map((x,i)=>'<button class="link" data-item="'+i+'">'+line(x.category,money(x.amount))+'<small>'+account+' · '+x.date+' '+x.time+'</small></button>').join(''):
+    '<p class="pad">这一期没有对应支出。</p>')+'</section>'
+}
+function render(){
+  build()
+  $('hide').textContent=hidden?'显示金额':'隐藏金额'
+  $('hide').setAttribute('aria-pressed',hidden)
+  $('back').textContent=home?'统计':selected?'‹ 返回':'‹ 统计'
+  $('back').disabled=home
+  document.querySelector('h1').textContent=home?'收支统计':selected?'核对支出':'消费习惯分析'
+  $('content').innerHTML=home?'<section><button class="link" data-action="open">'+line('消费习惯分析',arrow)+'</button></section>':
+    hidden?'<section class="pad"><h2>消费数据已隐藏</h2><p>点右上角可恢复显示，与首页共用隐私设置。</p></section>':selected?drill():report()
+}
+function dialog(title,body){
+  $('sheet').innerHTML='<h2 id="dialogtitle">'+title+'</h2>'+body
+  $('sheet').showModal()
+}
+$('sheet').addEventListener('close',()=>{$('sheet').replaceChildren()})
+$('scene').onchange=()=>{selected=null;rolling=false;ai=false;home=false;render()}
+document.addEventListener('click',event=>{
+  const btn=event.target.closest('button')
+  if(!btn)return
+  const d=btn.dataset
+  if(['dark','large'].includes(btn.id)){
+    btn.setAttribute('aria-pressed',document.documentElement.classList.toggle(btn.id));return
+  }
+  if(btn.id==='back'){if(selected)selected=null;else home=true}
+  if(btn.id==='hide'){hidden=!hidden;selected=null;ai=false}
+  if(d.action==='open') home=false
+  if(d.rolling!==undefined){rolling=d.rolling==='1';ai=false}
+  if(d.time!==undefined)byTime=d.time==='1'
+  if(d.group){selected=d.group;side=groups.find(g=>g.id===selected).pair[0].count?0:1;window.scrollTo(0,0)}
+  if(d.side!==undefined)side=Number(d.side)
+  if(d.item!==undefined){
+    const x=groups.find(g=>g.id===selected).pair[side].list[Number(d.item)]
+    dialog('支出原单 · 只读','<dl><dt>金额</dt><dd>'+money(x.amount)+'</dd><dt>分类</dt><dd>'+x.category+
+      '</dd><dt>账户</dt><dd>'+account+'</dd><dt>北京时间</dt><dd>'+x.date+' '+x.time+'</dd></dl><button class="ai" data-action="cancel">关闭</button>');return
+  }
+  if(d.action==='review'){
+    dialog('让 AI 选出值得核对的变化？','<p>应用仅向已配置的 AI 发送区间天数、分组金额和频次等汇总。分类用代号表示，不发送账户、备注或逐笔记录。</p>'+
+      '<p>此预览仅演示操作，不发送数据。</p><div class="actions"><button data-action="cancel">取消</button><button data-action="confirm">模拟发送匿名汇总</button></div>');return
+  }
+  if(d.action==='cancel'){$('sheet').close();return}
+  if(d.action==='confirm'){$('sheet').close();ai=true}
+  render()
+})
+render()
+</script>
+</body>
+</html>

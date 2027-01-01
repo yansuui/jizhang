@@ -14,6 +14,7 @@ import {
   encodeCsvField,
   encodeCsvWithBom,
   parseCsv,
+  parseCsvAmountCents,
   parseCsvWithHeader,
 } from '../src/csv.js';
 
@@ -45,6 +46,25 @@ describe('encodeCsvField', () => {
     // A remark starting with `=` would be executed as a formula when the file is opened.
     expect(encodeCsvField('=1+1')).toBe("'=1+1");
     expect(encodeCsvField('@SUM(A1)')).toBe("'@SUM(A1)");
+  });
+});
+
+describe('parseCsvAmountCents', () => {
+  it('parses unsigned yuan text including leading zeros, up to the last safe cent', () => {
+    expect(parseCsvAmountCents(' 0007 ')).toBe(700);
+    expect(parseCsvAmountCents('1.2')).toBe(120);
+    expect(parseCsvAmountCents('0.01')).toBe(1);
+    expect(parseCsvAmountCents('0.00')).toBe(0);
+    for (let n = Number.MAX_SAFE_INTEGER; n > Number.MAX_SAFE_INTEGER - 200; n--) {
+      const digits = String(n);
+      expect(parseCsvAmountCents(digits.slice(0, -2) + '.' + digits.slice(-2))).toBe(n);
+    }
+  });
+
+  it('rejects unsafe values, signs, exponents and extra decimals', () => {
+    for (const text of ['90071992547409.92', '9'.repeat(500), '', '+1', '-1', '1e2', '1.000', '.1', '2.']) {
+      expect(parseCsvAmountCents(text)).toBeNull();
+    }
   });
 });
 

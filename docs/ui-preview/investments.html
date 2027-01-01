@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>投资收益 · 交互示例</title>
+<style>
+:root{--bg:#f3f5f0;--card:#fff;--line:#dce4de;--ink:#162c25;--sub:#526760;--wash:#e0efe8;--accent:#14634a;--hero:#113e35;--lime:#daf999;color-scheme:light}
+:root.dark{--bg:#0f1916;--card:#1c2b26;--line:#394e46;--ink:#eef8f0;--sub:#b2c6be;--wash:#2b493e;--accent:#a5eace;--hero:#194638;color-scheme:dark}
+:root.large{font-size:22px}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;font:1rem/1.55 system-ui,sans-serif;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:820px;margin:auto;padding:16px clamp(12px,3vw,24px) 48px}
+button,select,input{font:inherit;color:inherit;border-radius:14px;background:var(--card);min-height:44px;border:1px solid var(--line);padding:8px 12px;max-width:100%}
+button,select,summary{cursor:pointer}
+button{font-weight:600}
+button:hover,button[aria-pressed=true]{background:var(--wash);color:var(--accent)}
+button.primary{background:var(--accent);color:var(--card);border-color:transparent}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+header,nav,.row,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header,.row{justify-content:space-between}
+nav{padding-bottom:14px;border-bottom:1px solid var(--line)}
+nav strong{flex:auto}
+header{margin:20px 0 16px}
+h1,h2,p{margin:0}
+h1{font-size:1.7rem;letter-spacing:-.04em}
+h2{font-size:1.1rem}
+p,small,.row span,nav strong{font-size:.87rem;color:var(--sub)}
+section,dialog{background:var(--card);color:inherit;border:1px solid var(--line);padding:clamp(14px,3vw,22px);border-radius:22px}
+section{margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:0 14px}
+.hero{background:var(--hero);color:#fff;border:0}
+.hero small,.hero p{color:#d1e8dc}
+.hero .amount{font-size:clamp(1.55rem,7vw,2.65rem);color:var(--lime);font-weight:720;letter-spacing:-.04em;display:block}
+.hero .split{display:flex;flex-wrap:wrap;gap:14px;padding-top:14px;margin-top:12px;border-top:1px solid #ffffff36}
+.split div{flex:1 1 125px}
+.split strong{display:block;font-size:1.12rem}
+.row{padding:10px 0;border-bottom:1px solid var(--line)}
+.row b{margin-left:auto}
+.actions{margin-top:14px}
+.actions button{flex:auto}
+section p{margin-top:10px}
+.bar{display:flex;border-radius:20px;overflow:hidden;height:12px;margin-top:16px;background:var(--wash)}
+.bar i{background:#309477}
+.bar i+i{background:#afce59}
+.dot{display:inline-block;width:10px;height:10px;background:#309477;border-radius:50%;margin-right:6px}
+.dot.second{background:#afce59}
+summary{font-weight:650}
+dialog{width:min(90%,410px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0b201bb0}
+dialog input{width:100%;margin:8px 0}
+dialog p{margin-top:10px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="预览设置">
+  <strong>交互示例 · 仅本页生效</strong>
+  <button id="privacy" aria-pressed="false">隐藏金额</button>
+  <button id="dark" aria-pressed="false">深色</button>
+  <button id="large" aria-pressed="false">大字</button>
+</nav>
+<header>
+  <div><small>我的　/　账本工具</small><h1>投资收益</h1></div>
+  <select id="stage" aria-label="查看阶段">
+    <option value="0">空账本</option><option value="1">9 月 · 买入</option>
+    <option value="2">10 月 · 部分卖出</option><option value="3">10 月 · 收到分红</option>
+    <option value="4" selected>11 月 · 更新报价</option>
+  </select>
+</header>
+<section id="hidden" hidden><h2>金额已隐藏</h2><p>显示金额后，可核对持仓和交易记录。</p></section>
+<div id="content" aria-live="polite"></div>
+<p>初始状态为人民币现金账户。买卖和分红改变现金，报价只更新估值。转入或转出本金用账户转账，手动投资进度单独记录。</p>
+</main>
+<dialog id="editor">
+<form id="form">
+<h2>更新 11 月 2 日报价</h2>
+<p>示例组合 · 结算账户</p>
+<label>每份报价（元）<input id="price" required inputmode="decimal" pattern="[0-9]{1,6}([.][0-9]{1,2})?"></label>
+<p id="result"></p>
+<div class="actions"><button type="button" id="cancel">取消</button><button class="primary">确认保存</button></div>
+</form>
+</dialog>
+<script>
+const el = id => document.getElementById(id)
+const money = n => n === null ? '未知 · 待补价' : (n < 0 ? '−' : '') + '¥' + Math.floor(Math.abs(n) / 100).toLocaleString('en-US') + '.' + String(Math.abs(n) % 100).padStart(2, '0')
+const row = (label, value, id = '') => '<div class="row"><span>' + label + '</span><b' + (id ? ' id="' + id + '"' : '') + '>' + value + '</b></div>'
+const metric = (label, value, id) => row(label, money(value), id)
+let hidden = false
+let price = 1300
+function render() {
+  const step = Number(el('stage').value)
+  el('privacy').textContent = hidden ? '显示金额' : '隐藏金额'
+  el('privacy').setAttribute('aria-pressed', hidden)
+  el('stage').hidden = hidden
+  el('hidden').hidden = !hidden
+  const panel = el('content')
+  panel.replaceChildren()
+  if (hidden) return
+  if (!step) {
+    panel.innerHTML = '<section><h2>暂无持仓</h2><p>示例账户期初现金 ¥200.00。登记第一笔买入后，可核对份额和剩余成本。</p><div class="actions"><button class="primary" id="start">查看买入示例</button></div></section>'
+    el('start').onclick = () => { el('stage').value = 1; render() }
+    return
+  }
+  const sold = step >= 2, quoted = step === 4, shares = sold ? 6 : 10
+  const dividend = step >= 3 ? 200 : 0, realized = (sold ? 710 : 0) + dividend
+  const cost = sold ? 6060 : 10100, cash = 9900 + (sold ? 4750 : 0) + dividend
+  const value = quoted ? price * shares : cost
+  const floating = quoted ? value - cost : null, gain = quoted ? realized + floating : null
+  const events = [
+    ['09.20　买入 10 份，含交易费 ¥1.00', '现金 −¥101.00'],
+    ['10.02　卖出 4 份，扣费 ¥0.50', '到账 ¥47.50'],
+    ['10.03　现金分红', '到账 ¥2.00'],
+    ['11.02　每份报价 ' + money(price), '现金不变']
+  ]
+  panel.innerHTML = '<section class="hero"><small>累计收益 · 全部结算账户</small><span class="amount" id="gain">' + money(gain) + '</span>' +
+    '<p>' + (quoted ? '按 11 月 2 日手动报价核算' : '缺少报价，按剩余成本暂计净资产。') + '</p>' +
+    '<div class="split"><div><small>已实现收益（含分红）</small><strong id="realized">' + money(realized) + '</strong></div><div><small>未实现收益</small><strong id="floating">' + money(floating) + '</strong></div></div></section>' +
+    '<div class="grid"><section><h2>示例组合 · ' + shares + ' 份</h2>' +
+    metric('剩余成本', cost, 'cost') + metric('累计交易费', sold ? 150 : 100) + metric('现金分红', dividend) +
+    row('每份报价', quoted ? money(price) : '缺价') + '<div class="actions">' +
+    (step >= 3 ? '<button class="primary" id="edit">更新报价</button>' : '<button class="primary" id="next">查看下一笔</button>') +
+    (quoted ? '<button id="prior">查看补价前</button>' : '') + '</div></section>' +
+    '<section><h2>净资产核对</h2><div class="bar" aria-hidden="true"><i style="width:' + cash / (value + cash) * 100 + '%"></i><i style="flex:1"></i></div>' +
+    metric('<i class="dot"></i>结算现金', cash, 'cash') +
+    metric('<i class="dot second"></i>' + (quoted ? '持仓市值' : '持仓暂估'), value, 'value') +
+    metric('净资产', cash + value, 'net') + '<p>期初现金 ¥200.00。' +
+    (sold ? '卖出部分的成本为 ¥40.40，卖出净收益为 ¥7.10。' : '买入费用计入持仓成本。') + '</p></section></div>' +
+    '<section><details open><summary>查看记录（' + step + '）</summary>' + events.slice(0,step).reverse().map(([a,b]) => row(a,b)).join('') + '</details></section>'
+  if (el('prior')) el('prior').onclick = () => { el('stage').value = 3; render() }
+  if (el('next')) el('next').onclick = () => { el('stage').value = step + 1; render() }
+  if (el('edit')) el('edit').onclick = () => {
+    el('price').value = Math.floor(price / 100) + '.' + String(price % 100).padStart(2,'0')
+    preview()
+    el('editor').showModal()
+  }
+}
+function cents() {
+  const [whole, part=''] = el('price').value.split('.')
+  return Number(whole) * 100 + Number(part.padEnd(2,'0'))
+}
+function preview() {
+  el('result').textContent = el('price').validity.valid ? '确认后 6 份市值为 ' + money(6 * cents()) + '，现金不变。' : '请输入非负报价，最多六位整数、两位小数。'
+}
+el('price').oninput = preview
+el('form').onsubmit = e => { e.preventDefault(); price = cents(); el('editor').close(); el('stage').value = 4; render() }
+el('cancel').onclick = () => el('editor').close()
+el('privacy').onclick = () => { hidden = !hidden; render() }
+el('stage').onchange = render
+for (const mode of ['dark','large']) el(mode).onclick = () => el(mode).setAttribute('aria-pressed',document.documentElement.classList.toggle(mode))
+render()
+</script>
+</body>
+</html>

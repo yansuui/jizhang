@@ -98,7 +98,10 @@ export interface AiPromptContext {
   /** Optional feature discriminator; omitted means the original transaction-draft prompt. */
   readonly feature?:
     | 'transaction-draft'
+    | 'budget-suggestions'
+    | 'monthly-report'
     | 'monthly-evaluation'
+    | 'spending-habits'
     | 'organization'
     | 'spending-organization'
     | 'assistant'

@@ -14,6 +14,7 @@ struct JizhangApp: App {
     @State private var homePath: [HomeDestination] = []
 
     private func open(_ link: JizhangDeepLink) {
+        session.api?.family?.close()
         if link.tab == .home { homePath = link.homePath }
         selectedTab = link.tab
     }

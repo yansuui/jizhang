@@ -16,6 +16,7 @@
  *     cannot drift.
  */
 import { randomUUID } from 'node:crypto';
+import { ACCOUNT_TYPE_CREDIT_CARD } from '@jizhang/shared';
 import type { Db } from '../db/index.js';
 import { normaliseTags, parseTagsJson, serialiseTags } from './tags.js';
 import { ConflictError, NotFoundError, ValidationError } from './transaction-service.js';
@@ -442,6 +443,12 @@ export class MasterDataService {
     return this.getAccountOrThrow(id);
   }
 
+  private checkInvestments(id: string): void {
+    if (this.db.prepare('SELECT 1 FROM investment_events WHERE account_id=? LIMIT 1').get(id)) {
+      throw new ConflictError('该账户有投资记录，不能删除或改为信用卡。可停用以保留历史。');
+    }
+  }
+
   private checkInstallments(id: string) {
     if (this.db.prepare(`SELECT 1 FROM installment_plans p JOIN transactions t ON t.id=p.purchase_id
       WHERE t.account_id=? LIMIT 1`).get(id)) {
@@ -517,6 +524,7 @@ export class MasterDataService {
     updates.push('updated_at = ?');
     params.push(Math.max(this.now(), current.updatedAt + 1), id, current.updatedAt);
     const result = this.db.transaction(() => {
+      if (input.type === ACCOUNT_TYPE_CREDIT_CARD && current.type !== input.type) this.checkInvestments(id);
       if (nextDefault === true) this.clearDefaultPayment(id);
       return this.db.prepare(`UPDATE accounts SET ${updates.join(', ')} WHERE id = ? AND updated_at = ? AND deleted = 0`).run(...params);
     }).immediate();
@@ -540,6 +548,7 @@ export class MasterDataService {
     }
     const at = this.now();
     this.db.transaction(() => {
+      this.checkInvestments(id);
       this.db.prepare('UPDATE accounts SET deleted = 1, updated_at = ? WHERE id = ?').run(at, id);
       this.db
         .prepare(

@@ -161,6 +161,7 @@ struct LedgerAccountBalance: Decodable, Identifiable {
     let salaryCents: Int64
     var adjustmentCents: Int64? = nil
     var loanPrincipalCents: Int64? = nil
+    var investmentCashCents: Int64? = nil
     let transferInCents: Int64
     let transferOutCents: Int64
     // Older servers still provide readable balances, without status management.
@@ -181,6 +182,8 @@ struct LedgerBalances: Decodable {
     let totalLiabilitiesCents: Int64
     var receivableCents: Int64? = nil
     var payableCents: Int64? = nil
+    var investmentValueCents: Int64? = nil
+    var missingPriceCount: Int? = nil
 }
 
 struct LedgerMetadata {

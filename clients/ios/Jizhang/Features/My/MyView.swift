@@ -31,6 +31,9 @@ struct ProfileAvatar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var resumedImport: ProfileImport?
+    #if DEBUG
+    @State private var family: FamilySession?
+    #endif
 
     private var palette: AppThemePalette { preset.palette(for: colorScheme) }
     private var security: some View {
@@ -70,6 +73,16 @@ struct ProfileAvatar: View {
                         Text("账本工具").font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary).padding(.horizontal, 6)
                         VStack(spacing: 0) {
+                            #if DEBUG
+                            if let userId = user.id, !userId.isEmpty {
+                                Button { family = api.familySession(for: userId) } label: {
+                                    row("家庭共享账本", "person.2.fill", palette.accent,
+                                        detail: "在线切换账本、接受邀请与管理成员")
+                                }
+                                .accessibilityIdentifier("profile.family")
+                                Divider().padding(.leading, 66)
+                            }
+                            #endif
                             NavigationLink(value: HomeDestination.items) {
                                 row("物品资产", "shippingbox.fill", palette.chartPalette[2],
                                     detail: "物品清单、贴纸陈列柜与日均成本")
@@ -81,6 +94,12 @@ struct ProfileAvatar: View {
                                     detail: "查看应收应付，登记本金和利息")
                             }
                             .accessibilityIdentifier("profile.loans")
+                            Divider().padding(.leading, 66)
+                            NavigationLink { LedgerInvestmentsView(api: api).id(api.identity) } label: {
+                                row("投资收益", "chart.line.uptrend.xyaxis", palette.chartPalette[1],
+                                    detail: "核对持仓、成本、现金分红和收益")
+                            }
+                            .accessibilityIdentifier("profile.investments")
                             Divider().padding(.leading, 66)
                             NavigationLink { LedgerInstallmentsView(api: api).id(api.identity) } label: {
                                 row("分期付款", "calendar.badge.clock", palette.chartPalette[2],
@@ -122,6 +141,11 @@ struct ProfileAvatar: View {
         .background(palette.canvas)
         .jizhangSoftScrollEdge()
         .navigationTitle("我的")
+        #if DEBUG
+        .fullScreenCover(item: $family, onDismiss: { api.family?.suspend() }) { session in
+            FamilyLedgerView(session: session)
+        }
+        #endif
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -399,6 +423,17 @@ struct ProfileAvatar: View {
                             }
                         }
 
+                        if let holdings = value.investmentValueCents {
+                            NavigationLink { LedgerInvestmentsView(api: api).id(api.identity) } label: {
+                                LedgerCard {
+                                    LedgerSectionHeading(title: "总余额已计入持仓")
+                                    LedgerFieldRow(title: "持仓估值", value: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(holdings))
+                                    if (value.missingPriceCount ?? 0) > 0 && !privacy.isBalanceHidden {
+                                        Text("缺少报价的持仓暂按剩余成本计入。").font(.footnote)
+                                    }
+                                }
+                            }.buttonStyle(.plain)
+                        }
                         if let receivable = value.receivableCents, let payable = value.payableCents {
                             NavigationLink { LedgerLoansView(api: api).id(api.identity) } label: {
                                 LedgerCard {
@@ -583,6 +618,9 @@ struct ProfileAvatar: View {
                         LedgerFieldRow(title: "账单支出", value: LedgerFormat.money(account.expenseCents))
                         LedgerFieldRow(title: "转入", value: LedgerFormat.money(account.transferInCents))
                         LedgerFieldRow(title: "转出", value: LedgerFormat.money(account.transferOutCents))
+                        if let cash = account.investmentCashCents {
+                            LedgerFieldRow(title: "投资现金净流入", value: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(cash))
+                        }
                         if let principal = account.loanPrincipalCents {
                             LedgerFieldRow(title: "借款本金净流入", value: privacy.isBalanceHidden ? "••••" : LedgerFormat.money(principal))
                         }

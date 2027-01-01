@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>本月预算建议 · 交互示例</title>
+<style>
+:root{--bg:#f0f2ec;--card:#fff;--ink:#19251e;--sub:#536257;--primary:#285a38;--line:#dce4db;--lime:#cdf777;--wash:#e5f4d8;color-scheme:light}
+:root.dark{--bg:#101914;--card:#1d2921;--ink:#eff6ef;--sub:#b6c7b9;--primary:#c1ed91;--line:#3d4d41;--wash:#344934;color-scheme:dark}
+:root.large{font-size:22px}
+*{box-sizing:border-box;min-width:0}
+body{color:var(--ink);margin:0;background:var(--bg);font:1rem/1.55 system-ui,sans-serif;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+main{max-width:780px;margin:auto;padding:16px 14px 48px}
+nav,.row,.actions,header{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{padding-bottom:18px;border-bottom:1px solid var(--line)}
+nav strong{font-size:.86rem;flex:auto}
+button,select{background:var(--card);border:1px solid var(--line);font:inherit;font-weight:550;color:inherit;border-radius:14px;min-height:44px;padding:8px 12px;max-width:100%;cursor:pointer}
+button[aria-pressed=true],button:hover{background:var(--wash);color:var(--primary)}
+button.primary{color:#172808;background:var(--lime);border-color:transparent}
+button.primary:hover{background:#b6eb50}
+button:focus-visible,select:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
+button:disabled{cursor:default;color:var(--sub);background:var(--bg)}
+header,.row{justify-content:space-between}
+header{margin:22px 0 18px}
+h1,h2,p{margin:0}
+h1{font-size:1.6rem;letter-spacing:-.04em;line-height:1.2}
+h2{font-size:1.05rem;font-weight:650;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+p,small,.row span{color:var(--sub)}
+p,small{font-size:.88rem}
+section,dialog{padding:18px;border-radius:22px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+section>*+*,dialog>*+*{margin-top:12px}
+#content{display:grid;gap:12px}
+.grid{display:grid;gap:12px}
+@media(min-width:680px){.grid{grid-template-columns:1fr 1fr}}
+.hero{background:#203d2f;color:#f8fff4;border:0}
+.hero span,.hero p{color:#d9e8d7}
+.hero .row:first-child b{font-size:1.8rem;color:var(--lime)}
+.hero .row+.row{margin-top:4px}
+.hero p{border-top:1px solid #456552;padding-top:12px}
+.compare{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.compare b{font-size:1.6rem;color:var(--primary)}
+.compare span{color:var(--sub)}
+.proposal{display:flex;flex-direction:column}
+.proposal p{flex:1}
+.badge{background:var(--wash);color:var(--primary);font-size:.83rem;padding:4px 9px;border-radius:18px}
+.row b{margin-left:auto}
+.details .row{padding-top:9px;border-top:1px solid var(--line)}
+.actions button{flex:auto}
+dialog{max-width:min(380px,94vw);margin:auto;box-shadow:0 16px 54px #07190d29}
+dialog::backdrop{background:#08160f80}
+#status:not(:empty){color:var(--primary);padding:14px;background:var(--wash);border-radius:16px;margin-bottom:14px}
+footer{margin-top:22px}
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="预览设置">
+  <strong>个人记账 · 示例</strong>
+  <select id="scenario" aria-label="示例情景">
+    <option value="normal">常规</option><option value="empty">缺少历史</option><option value="offline">离线</option>
+    <option value="stale">保存前发生变化</option><option value="noai">AI 不可用</option><option value="lost">丢失回执</option>
+  </select>
+  <button id="night" aria-pressed="false">深色</button>
+  <button id="size" aria-pressed="false">大字</button>
+</nav>
+<header><div><small>计划 / 月度预算</small><h1>本月预算建议</h1></div>
+  <button id="privacy" aria-pressed="false">隐藏金额</button>
+</header>
+<div id="status" role="status"></div>
+<div id="content"></div>
+<footer><small>固定数据交互示例。不联网，不保存到真实账本。刷新页面或切换情景可重置。</small></footer>
+</main>
+<dialog id="confirm" aria-labelledby="title">
+  <h2 id="title"></h2><p id="description"></p>
+  <div class="actions"><button id="cancel">取消</button><button class="primary" id="accept">确认保存</button></div>
+</dialog>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const example={
+  month:'2026-11', usedCents:8250, categoryTotalCents:16000,
+  history:[20000,25000,45000].map((expenseCents,i)=>({
+    month:['2026-08','2026-09','2026-10'][i],expenseCents,incomeExcludingRefundsCents:40000
+  })),
+  fixed:{actualCents:3250,pendingCents:5000,ungeneratedCents:4000},
+  savings:{gapCents:24001,dueDay:'2026-12-31',overdue:false}
+}
+const options=[
+  {choice:'mean',referenceCents:30000,totalCents:27999},
+  {choice:'median',referenceCents:25000,totalCents:25000}
+]
+let budget=50000,hidden=false,recommended=false,pending=null,action=null,changed=false
+const mode=()=>$('scenario').value
+const money=c=>'¥'+Math.floor(c/100)+'.'+String(c%100).padStart(2,'0')
+const row=(k,v)=>'<div class="row"><span>'+k+'</span><b>'+v+'</b></div>'
+function card(option,i){
+  const pick=recommended && i===1
+  const title=i?'按支出中位数':'按月均支出'
+  const why=i?'三个月的支出从低到高排列，中间值为 250 元。':'月均支出 300 元。为存钱目标预留后，按 279.99 元安排。'
+  const same=budget===option.totalCents
+  return '<section class="proposal"><h2>'+title+(pick?'<span class="badge">AI 推荐</span>':'')+'</h2>'+
+    '<div class="compare"><span>调整前 '+money(budget)+'</span><b>→ '+money(option.totalCents)+'</b></div>'+
+    '<p>'+why+'</p><button id="choose'+i+'" '+(same?'disabled':'')+'>'+(same?'与当前预算相同':'采用此方案')+'</button></section>'
+}
+function render(message=''){
+  $('status').textContent=hidden?'':message
+  $('privacy').textContent=hidden?'显示金额':'隐藏金额'
+  $('privacy').setAttribute('aria-pressed',String(hidden))
+  const content=$('content')
+  if(hidden){content.innerHTML='<section><h2>金额已隐藏</h2><p>显示金额后可查看和核对预算建议。</p></section>';return}
+  if(mode()==='offline'||changed||pending!==null){
+    const title=changed?'预算或依据已变化，未保存。':pending!==null?'提交结果未确认':'网络连接已断开'
+    const label=pending!==null?'核对回执':changed?'重新读取':'重新联网'
+    content.innerHTML='<section><h2>'+title+'</h2>'+(pending!==null?row('原请求',money(pending)):'')+'<button id="reload">'+label+'</button></section>'
+    $('reload').onclick=()=>{
+      if(pending!==null){budget=pending;pending=null;render('已核对回执，未重复提交。');return}
+      if(changed)budget=48000
+      changed=false;$('scenario').value='normal';render('已重新读取，请核对最新预算。')
+    }
+    return
+  }
+  const empty=mode()==='empty'
+  const overview='<section class="hero">'+row('2026-11 · 当前月预算',money(budget))+row('本月已用',money(example.usedCents))+
+    row('建议下限',money(16000))+'<p>已用、分类限额合计和固定开销可能重叠，取其中最高一项作为下限。</p></section>'
+  const actions=empty?'<section><h2>没有足够的历史支出</h2><p>10 月没有支出记录，暂不推算。可返回手动设置。</p></section>':
+    '<section class="row"><h2>AI 推荐 · 可选</h2><button class="primary" id="ai">请 AI 推荐方案</button>'+
+    (recommended?'<p>推荐按支出中位数。请核对这个月能否留足存钱目标所需金额。</p>':'')+'</section>'+
+    '<div class="grid">'+options.map(card).join('')+'</div>'
+  const previous=example.history.map((m,i)=>row(m.month+' · 支出',money(empty&&i===2?0:m.expenseCents))).join('')
+  content.innerHTML=overview+actions+'<div class="grid"><section class="details"><h2>前三个月</h2>'+previous+
+    '<p>不含退款的收入每月 400 元。退款不抵减原始支出。</p></section>'+
+    '<section class="details"><h2>本月固定开销</h2>'+row('已核对实支',money(3250))+row('待确认',money(5000))+row('尚未生成',money(4000))+row('合计',money(12250))+
+    '<p>已核对扣款的原计划为 30 元，仅按实付计入。请核对待确认项是否已随账单导入。</p></section>'+
+    '<section class="details"><h2>存钱目标 · 手动确认</h2>'+row('目标日',example.savings.dueDay)+row('还差',money(24001))+row('含本月共两个月，每月预留',money(12001))+row('预留后参考额',money(27999))+'</section>'+
+    '<section class="details"><h2>保留现有设置</h2>'+row('分类合计 · 餐饮',money(16000))+row('发薪日','每月 15 日')+'</section></div>'
+  if(empty)return
+  $('ai').onclick=()=>ask(null)
+  options.forEach((o,i)=>$('choose'+i).onclick=()=>ask(o.totalCents))
+}
+function ask(total){
+  action=total
+  $('title').textContent=total===null?'请 AI 推荐方案？':'确认更新 2026-11 的预算？'
+  $('description').textContent=total===null?'正式版将发送历史支出、本月预算与已用、分类与固定开销合计、预留后参考额和方案。此处仅演示推荐。':
+    '调整前 '+money(budget)+'，调整后 '+money(total)+'。分类限额和发薪日不变，不会生成账单或存钱记录。'
+  $('accept').textContent=total===null?'发送汇总':'确认保存'
+  $('confirm').showModal()
+}
+$('cancel').onclick=()=>$('confirm').close()
+$('accept').onclick=()=>{
+  const next=action
+  $('confirm').close()
+  if(next===null){
+    if(mode()==='noai'){render('AI 推荐未完成，仍可手动选择。');return}
+    recommended=true;render();return
+  }
+  recommended=false
+  if(mode()==='stale'){changed=true;render();return}
+  if(mode()==='lost'){pending=next;render();return}
+  budget=next;render('已更新示例预算，账户余额不变。')
+}
+$('privacy').onclick=()=>{hidden=!hidden;recommended=false;render()}
+$('scenario').onchange=()=>{budget=50000;recommended=false;pending=null;changed=false;render()}
+for(const [name,cls] of [['night','dark'],['size','large']]){
+  $(name).onclick=()=>$(name).setAttribute('aria-pressed',String(document.documentElement.classList.toggle(cls)))
+}
+render()
+</script>
+</body>
+</html>

@@ -114,4 +114,16 @@ export function initializeIdentitySchema(db: Db): void {
       );
     }).immediate();
   }
+  // Use the existing metadata journal. Install on existing version-2 stores too.
+  // A crash in the cross-file sweep must not allow old access to be reactivated.
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS disable_space_account AFTER UPDATE OF status ON users
+    WHEN OLD.status = 'active' AND NEW.status = 'disabled' BEGIN
+      DELETE FROM sessions WHERE user_id = NEW.id;
+      INSERT OR IGNORE INTO identity_metadata(key, value) VALUES ('revoke:' || NEW.id, 'pending');
+    END;
+    CREATE TRIGGER IF NOT EXISTS wait_for_space_revocations BEFORE UPDATE OF status ON users
+    WHEN NEW.status = 'active' AND EXISTS (SELECT 1 FROM identity_metadata WHERE key = 'revoke:' || NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'Incomplete space revocation'); END;
+  `);
 }

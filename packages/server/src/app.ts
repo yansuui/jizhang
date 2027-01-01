@@ -10,12 +10,14 @@ import type { AppConfig } from './config.js';
 import { authModule } from './plugins/auth.js';
 import { registerBudgetRoutes } from './routes/budget.js';
 import { registerSpendingAlertsRoutes } from './routes/spending-alerts.js';
+import { registerSpaceRoutes } from './routes/spaces.js';
 import { registerMasterDataRoutes } from './routes/master-data.js';
 import { registerStatsRoutes } from './routes/stats.js';
 import { registerTrashRoutes } from './routes/trash.js';
 import { registerRecurringRoutes } from './routes/recurring.js';
 import { registerPortabilityRoutes } from './routes/portability.js';
 import { registerTransactionRoutes } from './routes/transactions.js';
+import { registerInvestmentRoutes } from './routes/investments.js';
 import { registerLoanRoutes } from './routes/loans.js';
 import { registerInstallmentRoutes } from './routes/installments.js';
 import { registerTransferRoutes } from './routes/transfers.js';
@@ -35,6 +37,7 @@ export interface BuildAppOptions {
   readonly identityStore?: IdentityStore;
   /** Bounded open service graphs; active requests and jobs are never evicted. */
   readonly maxTenantContexts?: number;
+  readonly maxSpaceContexts?: number;
   readonly config: AppConfig;
   /**
    * Database handle. Required to enable authentication; when omitted the app runs
@@ -164,6 +167,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       ...(options.identityStore === undefined ? {} : { identityStore: options.identityStore }),
       extraRoutes: [
         (instance) => { if (tenants !== undefined) registerTenantHooks(instance, tenants); },
+        (instance) => {
+          if (options.identityStore) registerSpaceRoutes(instance, options.identityStore, options.now, options.maxSpaceContexts);
+        },
         (instance) => registerTransactionRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerMasterDataRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerBudgetRoutes(instance, { db, tenants, now: options.now }),
@@ -172,6 +178,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         // protect have to share an encapsulation context, or the routes escape the guard
         // silently (`plugins/auth.ts`, and `spec/backend/index.md` "the most expensive
         // mistake"). Asserted endpoint-by-endpoint in `e2e-transfers.mjs`.
+        (instance) => registerInvestmentRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerLoanRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerInstallmentRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerTransferRoutes(instance, { db, tenants, now: options.now }),

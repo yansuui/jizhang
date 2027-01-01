@@ -214,6 +214,43 @@ describe('export', () => {
 // ---------------------------------------------------------------------------
 
 describe('round trip', () => {
+  it.each([
+    ['90071992547409.90', Number.MAX_SAFE_INTEGER - 1],
+    ['90071992547409.85', Number.MAX_SAFE_INTEGER - 6],
+    ['90071992547409.91', Number.MAX_SAFE_INTEGER],
+  ] as const)('round-trips %s yuan in both CSV formats without changing a cent', (yuan, amountCents) => {
+    addAccount(WALLET, '钱包');
+    addTxn({ amountCents });
+    addTransfer({ amountCents });
+    const bills = service.exportTransactionsCsv();
+    const transfers = service.exportTransfersCsv();
+    expect(bills).toContain(',' + yuan + ',');
+    expect(transfers).toContain(',' + yuan + ',');
+    db.exec('DELETE FROM transactions; DELETE FROM transfers');
+    expect(service.importTransactionsCsv(bills).inserted).toBe(1);
+    expect(service.importTransfersCsv(transfers).inserted).toBe(1);
+    expect(db.prepare('SELECT amount_cents FROM transactions').pluck().get()).toBe(amountCents);
+    expect(db.prepare('SELECT amount_cents FROM transfers').pluck().get()).toBe(amountCents);
+  });
+
+  it('rejects unsafe CSV amounts before writing any bills or transfers', () => {
+    addAccount(WALLET, '钱包');
+    const bills = [
+      'id,date,type,amount,category,account,note,tags,isRefund',
+      'a,2026-09-01,expense,0.01,餐饮,默认账户,,,false',
+      'b,2026-09-02,expense,90071992547409.92,餐饮,默认账户,,,false',
+    ];
+    const transfers = [
+      'id,date,amount,from,to,note',
+      'c,2026-09-01,1.5,默认账户,钱包,',
+      'd,2026-09-02,90071992547409.92,默认账户,钱包,',
+    ];
+    expect(() => service.importTransactionsCsv(bills.join('\n'))).toThrow(/Line 3: amount/);
+    expect(() => service.importTransfersCsv(transfers.join('\n'))).toThrow(/Line 3: amount/);
+    expect(rowCount()).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) FROM transfers').pluck().get()).toBe(0);
+  });
+
   it('preserves exported four-purpose evidence and rejects unknown purpose values atomically', () => {
     const id = addTxn({ id: 'purpose-roundtrip' });
     writeFundPurpose(db, id, 'reserve', null, null, Date.now(), true);

@@ -268,11 +268,19 @@ export function mergeRows(inputs: readonly IdentityInput[], merge: MergeInputs):
     const row = first.row;
     if (group.members.length > 1) mergedGroups += 1;
 
-    const legacyId = legacyLedgerId(first.source, row);
+    let ledgerId = identity.ledgerId;
+    let legacyId = legacyLedgerId(first.source, row);
+    const prior = row.previousIdentity;
+    if (identity.kind === 'weak' && prior) {
+      // File digest and source row are unchanged. Never replace the exact amount in the preview.
+      const old = identifyRow({ ...first, row: { ...row, amountCents: prior.amountKey } });
+      if (!merge.existingIds.has(ledgerId) && merge.existingIds.has(old.ledgerId)) ledgerId = old.ledgerId;
+      if (!merge.existingIds.has(legacyId) && merge.existingIds.has(prior.id)) legacyId = prior.id;
+    }
     const legacyHit = merge.existingIds.has(legacyId);
     const item: MergedItem = {
       itemId: identity.itemId,
-      ledgerId: identity.ledgerId,
+      ledgerId,
       identityKind: identity.kind === 'strong' ? 'platform_order' : 'occurrence',
       canonicalOrigin: canonicalOrigin(first.fileSha256, first.sourceRow),
       semanticKey: identity.semanticKey,
@@ -289,7 +297,7 @@ export function mergeRows(inputs: readonly IdentityInput[], merge: MergeInputs):
       rawStatus: row.rawStatus,
       ignored: row.ignored,
       ignoreReason: row.ignoreReason,
-      existing: merge.existingIds.has(identity.ledgerId),
+      existing: merge.existingIds.has(ledgerId),
       possibleDuplicate: false,
       duplicateOfNote: null,
       legacyLedgerId: legacyId,

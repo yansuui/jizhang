@@ -47,6 +47,7 @@ import { MIGRATION_030_REFUND_LINK_COUNT } from './migrations/030-refund-link-co
 import { MIGRATION_031_ACCOUNT_RECONCILIATION } from './migrations/031-account-reconciliation.js';
 import { MIGRATION_032_LOANS } from './migrations/032-loans.js';
 import { MIGRATION_033_INSTALLMENTS } from './migrations/033-installments.js';
+import { MIGRATION_034_INVESTMENTS } from './migrations/034-investments.js';
 
 export interface Migration {
   readonly version: number;
@@ -99,6 +100,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 31, name: 'account-reconciliation', sql: MIGRATION_031_ACCOUNT_RECONCILIATION },
   { version: 32, name: 'loans', sql: MIGRATION_032_LOANS },
   { version: 33, name: 'installments', sql: MIGRATION_033_INSTALLMENTS },
+  { version: 34, name: 'investments', sql: MIGRATION_034_INVESTMENTS },
 ];
 
 interface AppliedRow {

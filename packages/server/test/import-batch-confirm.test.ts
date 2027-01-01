@@ -267,6 +267,50 @@ describe('review', () => {
 });
 
 describe('confirm', () => {
+  it('keeps cents exact through review, confirmation and replay and rejects an unsafe combined total', async () => {
+    const bytes = Buffer.from([
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+      '2026-09-01,商户,示例,商品,支出,90071992547409.90,零钱,支付成功,example-large',
+      '2026-09-02,商户,示例,商品,收入,0.03,零钱,交易成功,example-income',
+    ].join('\n'));
+    const { batchId, version } = await createBatch([fileEntry('wechat.csv', bytes)]);
+    const rows = await allRows(batchId);
+    expect(rows).toHaveLength(2);
+    const overLimit = await review(batchId, rows.map((row) => row.itemId));
+    expect(overLimit.statusCode).toBe(400);
+    expect(overLimit.json().error.message).toMatch(/合计/);
+    expect(liveCount()).toBe(0);
+    const expense = rows.find((row) => row.type === 0)!;
+    const amountCents = Number.MAX_SAFE_INTEGER - 1;
+    expect(expense.amountCents).toBe(amountCents);
+    const preview = await review(batchId, [expense.itemId]);
+    expect(preview.statusCode).toBe(200);
+    const { reviewToken, summary } = preview.json();
+    expect(summary).toMatchObject({ amountCents, expenseCents: amountCents });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await confirm(batchId, reviewToken, version, [{ fileIndex: 0, bytes }]);
+      expect(response.statusCode).toBe(200);
+      expect(response.json().result).toMatchObject({ inserted: 1, expenseCents: amountCents });
+    }
+    expect(db.prepare('SELECT amount_cents FROM transactions').pluck().all()).toEqual([amountCents]);
+  });
+
+  it('rejects an unsafe merged expense total before storing the batch', async () => {
+    const file = (id: string, amount: string) => fileEntry(id + '.csv', Buffer.from([
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+      '2026-09-01,商户,示例,商品,支出,' + amount + ',零钱,支付成功,' + id,
+    ].join('\n')));
+    const result = await inject('POST', '/api/v1/assistant/conversations/' + conversationId + '/import-batches', {
+      clientRequestId: 'example-merge',
+      analyse: false,
+      files: [file('first', '90071992547409.91'), file('second', '0.02')],
+    });
+    expect(result.statusCode).toBe(400);
+    expect(result.json().error.message).toMatch(/合计/);
+    expect(db.prepare('SELECT COUNT(*) FROM assistant_import_batch_rows').pluck().get()).toBe(0);
+    expect(liveCount()).toBe(0);
+  });
+
   it('writes every selected bill in one transaction and reports the exclusive counters', async () => {
     const { batchId } = await createBatch();
     const rows = await allRows(batchId);

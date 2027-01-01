@@ -12,7 +12,7 @@
  * ## The rule
  *
  * ```
- * balance = initialBalance + income − netExpense + salaries + active adjustments + net transfers + net loan principal
+ * balance = initialBalance + income − netExpense + salaries + active adjustments + net transfers + net loan principal + net investment cash
  * ```
  *
  * The one thing that is easy to get wrong: a **refund** is an income-typed row
@@ -43,6 +43,7 @@ import {
   incomeContribution,
   type Transaction,
 } from './types.js';
+import type { InvestmentChange } from './investments.js';
 
 /** The part of an account a balance needs. */
 export interface AccountLike {
@@ -98,6 +99,7 @@ export interface AccountFlow {
   /** Traceable reconciliation corrections, excluded from income and expense. */
   readonly adjustmentCents: number;
   readonly loanPrincipalCents?: number;
+  readonly investmentCashCents?: number;
   /** Transfers received into this account. */
   readonly transferInCents: number;
   /** Transfers sent out of this account. */
@@ -114,6 +116,7 @@ export interface AccountBalanceInput {
   readonly adjustments?: readonly AccountAdjustmentLike[] | undefined;
   /** Optional so a caller with no transfer table (or no transfers) needs no special case. */
   readonly loanMovements?: readonly TransferLike[];
+  readonly investmentChanges?: readonly InvestmentChange[];
   readonly transfers?: readonly TransferLike[] | undefined;
 }
 
@@ -222,6 +225,11 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
     }
   }
 
+  const investments = new Map<string, bigint>();
+  for (const { accountId, amountCents } of input.investmentChanges ?? []) {
+    investments.set(accountId, (investments.get(accountId) ?? 0n) + BigInt(amountCents));
+  }
+  const exact = investments.size || input.loanMovements?.length;
   const principal = new Map<string, bigint>();
   for (const movement of input.loanMovements ?? []) {
     for (const id of [movement.fromAccountId, movement.toAccountId]) {
@@ -237,16 +245,17 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
     const loanPrincipalCents = Number(principal.get(account.id) ?? 0n);
     // A large opening balance plus income can cross the safe range before
     // a loan offsets them. Keep the intermediate sum exact as in net asset history.
+    const investmentCashCents = Number(investments.get(account.id) ?? 0n);
     const parts = [account.initialBalanceCents, bucket.income, bucket.salary, bucket.adjustment,
-      bucket.transferIn, -bucket.expense, -bucket.transferOut, loanPrincipalCents];
-    if (principal.size && !parts.every(Number.isSafeInteger)) {
-      throw new RangeError('借款或账户金额超出安全整数范围。');
+      bucket.transferIn, -bucket.expense, -bucket.transferOut, loanPrincipalCents, investmentCashCents];
+    if (exact && !parts.every(Number.isSafeInteger)) {
+      throw new RangeError('账户金额超出安全整数范围。');
     }
-    const balanceCents = principal.size
+    const balanceCents = exact
       ? Number(parts.reduce((sum, amount) => sum + BigInt(amount), 0n))
       : parts.reduce((sum, amount) => sum + amount, 0);
-    if (principal.size && !Number.isSafeInteger(balanceCents)) {
-      throw new RangeError('借款或账户余额超出安全整数范围。');
+    if (exact && !Number.isSafeInteger(balanceCents)) {
+      throw new RangeError('账户余额超出安全整数范围。');
     }
     return {
       accountId: account.id,
@@ -258,6 +267,7 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
       transferInCents: bucket.transferIn,
       transferOutCents: bucket.transferOut,
       ...(principal.has(account.id) && { loanPrincipalCents }),
+      ...(investments.has(account.id) && { investmentCashCents }),
       balanceCents,
     };
   });

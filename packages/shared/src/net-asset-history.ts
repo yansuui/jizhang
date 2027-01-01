@@ -1,10 +1,13 @@
 import { ledgerFlowCents, transferFlowCents, type AccountLike, type AccountFlowTransaction, type SalaryReceipt, type TransferLike, type BalanceSheet } from './account-balance.js';
 
+import type { InvestmentChange } from './investments.js';
+
 export interface NetAssetHistoryInput {
   readonly accounts: readonly AccountLike[];
   readonly transactions: readonly AccountFlowTransaction[];
   readonly salaries: readonly (SalaryReceipt & { readonly date: number })[];
   readonly transfers: readonly (TransferLike & { readonly date: number })[];
+  readonly investmentChanges?: readonly InvestmentChange[];
   readonly adjustments: readonly { readonly accountId: string; readonly amountCents: number; readonly date: number; readonly reversedAt: number | null }[];
 }
 
@@ -49,6 +52,7 @@ export function computeNetAssetHistory(input: NetAssetHistoryInput, instants: re
   for (const row of input.transfers) {
     for (const id of new Set([row.fromAccountId, row.toAccountId])) add(id, row.date, transferFlowCents(row, id));
   }
+  for (const row of input.investmentChanges ?? []) add(row.accountId, row.date, row.amountCents);
   for (const row of input.adjustments) {
     add(row.accountId, row.date, row.amountCents);
     // Cancelling a future-effective correction cannot debit money before it took effect.

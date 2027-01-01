@@ -17,6 +17,8 @@
  */
 import {
   computeAccountBalances,
+  investmentChanges,
+  investmentTotals,
   loanPositions,
   computeBalanceSheet,
   type AccountAdjustmentLike,
@@ -25,6 +27,7 @@ import {
   type SalaryReceipt,
   type TransferLike,
 } from '@jizhang/shared';
+import { readInvestments } from './investment-events.js';
 import { readLoanMovements } from './loan-movements.js';
 import { ValidationError } from './transaction-errors.js';
 import type { Db } from '../db/index.js';
@@ -43,6 +46,7 @@ export interface AccountBalanceDto {
   readonly expenseCents: number;
   readonly salaryCents: number;
   readonly loanPrincipalCents?: number;
+  readonly investmentCashCents?: number;
   readonly adjustmentCents: number;
   /** Transfers received into this account. */
   readonly transferInCents: number;
@@ -57,6 +61,9 @@ export interface AccountBalanceDto {
 
 export interface AccountBalancesResult {
   readonly items: AccountBalanceDto[];
+  /** Valuation of included holdings. The account rows only report cash. */
+  readonly investmentValueCents?: number;
+  readonly missingPriceCount?: number;
   /** Outstanding principal positions are included in the totals, separate from real account items. */
   readonly receivableCents?: number;
   readonly payableCents?: number;
@@ -188,12 +195,14 @@ export class AccountBalanceService {
     }));
 
     const { movements, positions } = readLoanMovements(this.db);
+    const investments = readInvestments(this.db);
     const flows = computeAccountBalances({
+      investmentChanges: investmentChanges(investments.items),
       loanMovements: movements,
       accounts: accounts.map((row) => ({
         id: row.id,
         initialBalanceCents: row.initial_balance_cents,
-      })).concat(positions.map(row => ({ id: row.id, initialBalanceCents: 0 }))),
+      })).concat([...positions, ...investments.holdings].map(row => ({ id: row.id, initialBalanceCents: 0 }))),
       transactions,
       salaries,
       adjustments,
@@ -226,13 +235,21 @@ export class AccountBalanceService {
       accounts.filter((row) => row.include_in_assets === 1).map((row) => row.id),
     );
     for (const row of positions) includedAccountIds.add(row.id);
+    const visible = investments.items.filter(item => includedAccountIds.has(item.accountId));
+    const included = investmentTotals(visible);
+    for (const holding of investments.holdings) {
+      if (includedAccountIds.has(holding.accountId)) includedAccountIds.add(holding.id);
+    }
     const sheet = computeBalanceSheet(flows.filter((flow) => includedAccountIds.has(flow.accountId)));
 
-    if (positions.length && ![sheet.assetsCents, sheet.liabilitiesCents, sheet.netCents].every(Number.isSafeInteger)) {
+    if ((positions.length || investments.items.length) && ![sheet.assetsCents, sheet.liabilitiesCents, sheet.netCents].every(Number.isSafeInteger)) {
       throw new ValidationError('资产合计超出安全整数范围。');
     }
     return {
       items,
+      ...(visible.length > 0 && {
+        investmentValueCents: included.valueCents, missingPriceCount: included.missingPriceCount,
+      }),
       ...(positions.length > 0 && {
         receivableCents: byId.get(loanPositions.lend.id)?.balanceCents ?? 0,
         payableCents: Math.abs(byId.get(loanPositions.borrow.id)?.balanceCents ?? 0),

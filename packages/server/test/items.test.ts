@@ -2,6 +2,7 @@
  * Item inventory acceptance tests: isolated records, lifecycle costs, optional
  * transaction links, authenticated photos, and photo backup coverage.
  */
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,7 +15,7 @@ import { backupDatabase } from '../src/db/migrate.js';
 import { closeDatabase, initializeDatabase, type Db } from '../src/db/index.js';
 import { SESSION_COOKIE } from '../src/plugins/auth.js';
 import { AuthService } from '../src/services/auth-service.js';
-import type { ItemDto, ItemSummaryDto } from '../src/services/item-service.js';
+import { ItemService, type ItemDto, type ItemSummaryDto } from '../src/services/item-service.js';
 
 const USERNAME = 'quiz';
 const PASSWORD = 'correct horse battery staple';
@@ -382,6 +383,458 @@ describe('item routes and lifecycle', () => {
     });
     expect(edited.statusCode).toBe(200);
     expect((edited.json() as ItemDto).purchaseTransactionId).toBe(expenseId);
+  });
+});
+
+describe('item depreciation and ownership cost', () => {
+  const cost = {
+    method: 'straightLine',
+    usefulLifeDays: 100,
+    residualCents: 1_000,
+    repairCents: 500,
+    refundCents: 2_000,
+  };
+  const purchase = new Date(2026, 8, 16).getTime();
+
+  function setCost(item: ItemDto, overrides: Record<string, unknown> = {}) {
+    return app.inject({
+      method: 'PUT',
+      url: '/api/v1/items/' + item.id + '/cost',
+      headers: headers(),
+      payload: { expectedUpdatedAt: item.updatedAt, ...cost, ...overrides },
+    });
+  }
+
+  it('preserves old items, persists cost changes and rejects stale or duplicate edits', async () => {
+    const before = await financialSnapshot();
+    const item = await createItem({ purchasePriceCents: 10_000, purchaseDate: purchase });
+    expect(item.cost).toEqual({
+      method: 'none',
+      usefulLifeDays: null,
+      residualCents: 0,
+      repairCents: 0,
+      refundCents: 0,
+      refundSource: 'manual',
+      estimatedValueCents: 10_000,
+      depreciatedCents: 0,
+    });
+    const saved = await setCost(item);
+    expect(saved.statusCode, saved.body).toBe(200);
+    const updated = saved.json() as ItemDto;
+    expect(updated.updatedAt).toBeGreaterThan(item.updatedAt);
+    expect(updated).toMatchObject({
+      heldDays: 10,
+      netCostCents: 8_500,
+      dailyCostCents: 850,
+      cost: { ...cost, refundSource: 'manual', estimatedValueCents: 7_300, depreciatedCents: 700 },
+    });
+    expect((await setCost(item)).statusCode).toBe(409);
+    const idle = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/items/' + item.id,
+      headers: headers(),
+      payload: { status: 'idle' },
+    });
+    expect(idle.json()).toMatchObject({ status: 'idle', cost: updated.cost, dailyCostCents: 850 });
+    expect((await setCost(updated, { repairCents: 700 })).statusCode).toBe(409);
+    const summary = await app.inject({
+      method: 'GET',
+      url: '/api/v1/items/summary',
+      headers: headers(),
+    });
+    expect(summary.json()).toMatchObject({
+      cumulativePurchaseCents: 10_000,
+      currentDailyCostCents: 850,
+    });
+
+    const sell = (expectedUpdatedAt: number) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/items/' + item.id + '/sell',
+        headers: headers(),
+        payload: {
+          expectedUpdatedAt,
+          closedDate: new Date(2026, 8, 21).getTime(),
+          salePriceCents: 6_000,
+        },
+      });
+    expect((await sell(updated.updatedAt)).statusCode).toBe(409);
+    const sold = await sell((idle.json() as ItemDto).updatedAt);
+    expect(sold.json()).toMatchObject({
+      status: 'sold',
+      heldDays: 5,
+      netCostCents: 2_500,
+      dailyCostCents: 500,
+      cost: { ...cost, estimatedValueCents: 7_650, depreciatedCents: 350 },
+    });
+    const afterSale = new ItemService(db, { now: () => NOW + 100 * 86_400_000 });
+    expect(afterSale.getById(item.id)).toEqual(sold.json());
+    expect(afterSale.summary().currentDailyCostCents).toBe(0);
+    expect(await financialSnapshot()).toEqual(before);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM transactions').get()).toEqual({ n: 0 });
+  });
+
+  it('accepts explicit same-day settings and restores them only in this ledger', async () => {
+    const item = await createItem({ purchasePriceCents: 10_000, purchaseDate: NOW, cost });
+    expect(item).toMatchObject({
+      heldDays: 0,
+      dailyCostCents: null,
+      netCostCents: 8_500,
+      cost: { ...cost, estimatedValueCents: 8_000, depreciatedCents: 0 },
+    });
+    const directory = mkdtempSync(path.join(tmpdir(), 'jizhang-item-cost-'));
+    tempDirs.push(directory);
+    const backupPath = backupDatabase(db, directory);
+    if (backupPath === null) throw new Error('database backup was not created');
+    const restored = new Database(backupPath);
+    const separate = new Database(':memory:');
+    try {
+      initializeDatabase(restored, null);
+      initializeDatabase(restored, null);
+      initializeDatabase(separate, null);
+      expect(new ItemService(restored, { now: () => NOW }).getById(item.id)).toEqual(item);
+      const otherService = new ItemService(separate, { now: () => NOW });
+      expect(otherService.getById(item.id)).toBeUndefined();
+      separate
+        .prepare(
+          'INSERT INTO asset_items (id, name, purchase_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(item.id, 'other', NOW, NOW, NOW);
+      expect(otherService.getById(item.id)?.cost).toMatchObject({ repairCents: 0, refundCents: 0 });
+    } finally {
+      restored.close();
+      separate.close();
+    }
+  });
+
+  it('reads attributable refunds once and never treats a receipt shared across items as fully attributable', async () => {
+    const expense = await createTransaction(0, { amountCents: 10_000 });
+    const linked = {
+      purchasePriceCents: 10_000,
+      purchaseDate: purchase,
+      purchaseTransactionId: expense,
+    };
+    const item = await createItem({ ...linked, cost: { ...cost, refundCents: null } });
+    expect(item.cost).toMatchObject({ refundSource: 'linked', refundCents: 0 });
+    expect((await setCost(item)).statusCode).toBe(400);
+    const refund = await createTransaction(1, {
+      amountCents: 2_000,
+      categoryId: 'builtin-income-refund',
+      isRefund: true,
+      refundLinkedTxIds: [expense],
+      date: NOW,
+    });
+    const before = await financialSnapshot();
+    const service = new ItemService(db, { now: () => NOW });
+    expect(service.getById(item.id)).toMatchObject({
+      netCostCents: 8_500,
+      dailyCostCents: 850,
+      cost: { ...cost, refundSource: 'linked', estimatedValueCents: 7_300 },
+    });
+    expect(service.summary().currentDailyCostCents).toBe(850);
+    const another = await createItem(linked);
+    for (const row of service.list({ limit: 1 }).items) {
+      expect(row).toMatchObject({
+        dailyCostCents: null,
+        netCostCents: null,
+        cost: { refundSource: 'unavailable', refundCents: null, estimatedValueCents: null },
+      });
+    }
+    expect(service.summary().currentDailyCostCents).toBe(0);
+    service.remove(another.id);
+    expect(service.getById(item.id)?.cost.refundCents).toBe(2_000);
+    expect(await financialSnapshot()).toEqual(before);
+    const removed = await app.inject({
+      method: 'DELETE',
+      url: '/api/v1/transactions/' + refund,
+      headers: headers(),
+    });
+    expect(removed.statusCode, removed.body).toBe(204);
+    expect(service.getById(item.id)?.cost.refundCents).toBe(0);
+    const second = await createTransaction(0, { amountCents: 10_000 });
+    await createTransaction(1, {
+      amountCents: 1_000,
+      categoryId: 'builtin-income-refund',
+      isRefund: true,
+      refundLinkedTxIds: [expense, second],
+      date: NOW,
+    });
+    expect(service.getById(item.id)).toMatchObject({
+      netCostCents: null,
+      cost: { refundSource: 'unavailable', refundCents: null, estimatedValueCents: null },
+    });
+  });
+
+  it('distinguishes unpriced, same-day and zero-cost items in the daily total', async () => {
+    const service = new ItemService(db, { now: () => NOW });
+    await createItem({ purchasePriceCents: null });
+    await createItem({ purchaseDate: NOW });
+    expect(service.summary()).toMatchObject({ dailyCostItems: 0, currentDailyCostCents: 0 });
+    await createItem({ purchasePriceCents: 0, status: 'idle' });
+    expect(service.summary()).toMatchObject({ dailyCostItems: 1, currentDailyCostCents: 0 });
+  });
+
+  it('checks the refund shown at confirmation even if the item itself did not change', async () => {
+    const original = await createTransaction(0, { amountCents: 10_000 });
+    const other = await createTransaction(0, { amountCents: 5_000 });
+    const item = await createItem({
+      purchaseTransactionId: original,
+      purchasePriceCents: 10_000,
+      purchaseDate: purchase,
+    });
+    const refund = await createTransaction(1, {
+      amountCents: 3_000,
+      date: NOW,
+      isRefund: true,
+      categoryId: 'builtin-income-refund',
+      refundLinkedTxIds: [original, other],
+    });
+    const url = '/api/v1/financial-planning/refunds/' + refund;
+    const { refund: review } = (
+      await app.inject({ method: 'GET', url, headers: headers() })
+    ).json();
+    const originals = review.originals.map(
+      (row: { transactionId: string; transactionToken: string }) => ({
+        transactionId: row.transactionId,
+        expectedTransactionToken: row.transactionToken,
+      }),
+    );
+    const splits = [
+      { originalTransactionId: original, amountCents: 1_800 },
+      { originalTransactionId: other, amountCents: 1_200 },
+    ];
+    const split = await app.inject({
+      method: 'PUT',
+      url: url + '/splits',
+      headers: headers(),
+      payload: {
+        operationId: randomUUID(),
+        expectedRevision: review.revision,
+        expectedRefundToken: review.refundToken,
+        originals,
+        splits,
+      },
+    });
+    expect(split.statusCode, split.body).toBe(200);
+    const before = await financialSnapshot();
+    const service = new ItemService(db, { now: () => NOW });
+    expect(service.getById(item.id)).toMatchObject({
+      updatedAt: item.updatedAt,
+      netCostCents: 8_200,
+      cost: { refundCents: 1_800, refundSource: 'linked' },
+    });
+    for (const value of [0, null]) {
+      expect(
+        (await setCost(item, { refundCents: null, expectedRefundCents: value })).statusCode,
+      ).toBe(409);
+    }
+    const sale = await app.inject({
+      method: 'POST',
+      url: '/api/v1/items/' + item.id + '/sell',
+      headers: headers(),
+      payload: {
+        expectedUpdatedAt: item.updatedAt,
+        expectedRefundCents: 0,
+        closedDate: NOW,
+        salePriceCents: 5_000,
+      },
+    });
+    expect(sale.statusCode).toBe(409);
+    expect(
+      (await setCost(item, { refundCents: null, expectedRefundCents: 1_800 })).json(),
+    ).toMatchObject({
+      netCostCents: 8_700,
+      dailyCostCents: 870,
+      cost: { estimatedValueCents: 7_480 },
+    });
+    expect(await financialSnapshot()).toEqual(before);
+  });
+
+  it('allows corrections of unlinked prices atomically with costs, never edits linked bills', async () => {
+    const before = await financialSnapshot();
+    const item = await createItem({ purchasePriceCents: null, purchaseDate: purchase });
+    const service = new ItemService(db, { now: () => NOW });
+    expect(
+      (await setCost(item, { purchasePriceCents: 10_000, salePriceCents: 0 })).statusCode,
+    ).toBe(400);
+    expect(service.getById(item.id)).toEqual(item);
+    const priced = (await setCost(item, { purchasePriceCents: 10_000 })).json() as ItemDto;
+    expect(priced).toMatchObject({ purchasePriceCents: 10_000, netCostCents: 8_500 });
+    const sold = service.sell(item.id, { closedDate: NOW });
+    expect(sold.netCostCents).toBeNull();
+    expect((await setCost(sold, { salePriceCents: 9_500 })).json()).toMatchObject({
+      salePriceCents: 9_500,
+      netCostCents: -1_000,
+      dailyCostCents: -100,
+      cost: { estimatedValueCents: 7_300 },
+    });
+    expect(await financialSnapshot()).toEqual(before);
+    const bill = await createTransaction(0);
+    const income = await createTransaction(1);
+    const linked = await createItem({ purchaseTransactionId: bill });
+    const closed = service.sell(linked.id, { closedDate: NOW, saleTransactionId: income });
+    for (const extra of [{ salePriceCents: 0 }, { purchasePriceCents: 0 }, { dailyCostCents: 0 }]) {
+      expect((await setCost(closed, { refundCents: null, ...extra })).statusCode).toBe(400);
+    }
+    expect(service.getById(linked.id)).toEqual(closed);
+  });
+
+  it('guards a selected original before creating and replays the same item after the original changes', async () => {
+    const expense = await createTransaction(0, { amountCents: 10_000 });
+    const url = '/api/v1/transactions/' + expense;
+    const original = (await app.inject({ method: 'GET', url, headers: headers() })).json();
+    const payload = {
+      operationId: randomUUID(),
+      name: '相机',
+      purchasePriceCents: 10_000,
+      purchaseTransactionId: expense,
+      expectedPurchaseUpdatedAt: original.updatedAt,
+      purchaseDate: original.date,
+      cost: { ...cost, refundCents: null },
+    };
+    const post = (extra = {}) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/items',
+        headers: headers(),
+        payload: { ...payload, ...extra },
+      });
+    expect((await post({ expectedPurchaseUpdatedAt: original.updatedAt - 1 })).statusCode).toBe(
+      409,
+    );
+    expect((await post({ purchasePriceCents: 999 })).statusCode).toBe(409);
+    expect((await post({ expectedPurchaseRefundCents: 1 })).statusCode).toBe(409);
+    const accepted = await post();
+    expect(accepted.statusCode, accepted.body).toBe(201);
+    expect((await app.inject({ method: 'DELETE', url, headers: headers() })).statusCode).toBe(204);
+    expect((await post()).json()).toEqual(accepted.json());
+    expect((await post({ name: '改名' })).statusCode).toBe(409);
+    expect(new ItemService(db).list().total).toBe(1);
+  });
+
+  it('rejects a changed purchase refund before linking without leaving a receipt or a second copy', async () => {
+    const purchaseTransactionId = await createTransaction(0, { amountCents: 10_000 });
+    const operationId = randomUUID();
+    const source = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/v1/transactions/' + purchaseTransactionId,
+        headers: headers(),
+      })
+    ).json();
+    await createTransaction(1, {
+      amountCents: 2_000,
+      date: NOW,
+      categoryId: 'builtin-income-refund',
+      isRefund: true,
+      refundLinkedTxIds: [purchaseTransactionId],
+    });
+    const post = (expectedPurchaseRefundCents: number) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/items',
+        headers: headers(),
+        payload: {
+          operationId,
+          purchaseTransactionId,
+          name: '相机',
+          expectedPurchaseUpdatedAt: source.updatedAt,
+          expectedPurchaseRefundCents,
+          purchasePriceCents: source.amountCents,
+          purchaseDate: source.date,
+          cost: { ...cost, refundCents: null },
+        },
+      });
+    expect((await post(0)).statusCode).toBe(409);
+    expect(
+      db
+        .prepare('SELECT COUNT(*) n FROM financial_operations WHERE operation_id = ?')
+        .get(operationId),
+    ).toEqual({ n: 0 });
+    const accepted = await post(2_000);
+    expect(accepted.statusCode).toBe(201);
+    expect(accepted.json()).toMatchObject({ netCostCents: 8_500, cost: { refundCents: 2_000 } });
+    expect(new ItemService(db).list().total).toBe(1);
+  });
+
+  it('stops straight-line depreciation on retirement and excludes future refunds until receipt', async () => {
+    const expense = await createTransaction(0, { amountCents: 10_000 });
+    const item = await createItem({
+      purchaseDate: purchase,
+      purchasePriceCents: 10_000,
+      purchaseTransactionId: expense,
+      cost: { ...cost, refundCents: null },
+    });
+    await createTransaction(1, {
+      amountCents: 9_800,
+      date: NOW + 1,
+      categoryId: 'builtin-income-refund',
+      isRefund: true,
+      refundLinkedTxIds: [expense],
+    });
+    const service = new ItemService(db, { now: () => NOW });
+    expect(service.getById(item.id)?.cost.refundCents).toBe(0);
+    expect(
+      service.retire(item.id, {
+        closedDate: NOW,
+        expectedUpdatedAt: item.updatedAt,
+        expectedRefundCents: 0,
+      }),
+    ).toMatchObject({
+      heldDays: 10,
+      dailyCostCents: 1_050,
+      cost: { estimatedValueCents: 9_100, depreciatedCents: 900 },
+    });
+    const later = new ItemService(db, { now: () => NOW + 100 * 86_400_000 });
+    expect(later.getById(item.id)).toMatchObject({
+      heldDays: 10,
+      dailyCostCents: 70,
+      cost: { refundCents: 9_800, estimatedValueCents: 200, depreciatedCents: 0 },
+    });
+    expect(later.summary()).toMatchObject({ currentDailyCostCents: 0, dailyCostItems: 0 });
+  });
+
+  it('validates the whole configuration and rolls back rejected inserts and edits', async () => {
+    const item = await createItem({ purchasePriceCents: 10_000, purchaseDate: purchase, cost });
+    for (const invalid of [
+      { expectedUpdatedAt: null },
+      { method: 'unknown' },
+      { usefulLifeDays: 0 },
+      { usefulLifeDays: 36_501 },
+      { residualCents: 8_001 },
+      { repairCents: 0.1 },
+      { refundCents: 10_001 },
+      { repairCents: Number.MAX_SAFE_INTEGER },
+      { refundCents: -1 },
+      { repairCents: null },
+      { usefulLifeDays: 1.5 },
+      { method: 'none' },
+    ]) {
+      const result = await setCost(item, invalid);
+      expect(result.statusCode, result.body).toBe(400);
+    }
+    const failed = await app.inject({
+      method: 'POST',
+      url: '/api/v1/items',
+      headers: headers(),
+      payload: { name: 'bad', purchaseDate: purchase, purchasePriceCents: 1_000, cost },
+    });
+    expect(failed.statusCode, failed.body).toBe(400);
+    const edit = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/items/' + item.id,
+      headers: headers(),
+      payload: { purchasePriceCents: 100 },
+    });
+    expect(edit.statusCode, edit.body).toBe(400);
+    expect(new ItemService(db, { now: () => NOW }).list().items).toEqual([item]);
+    const noAuth = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/items/' + item.id + '/cost',
+      headers: CSRF,
+      payload: { ...cost, expectedUpdatedAt: item.updatedAt },
+    });
+    expect(noAuth.statusCode).toBe(401);
   });
 });
 

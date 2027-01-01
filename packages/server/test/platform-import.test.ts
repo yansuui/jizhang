@@ -55,6 +55,54 @@ afterEach(() => {
 });
 
 describe('importPlatformBills — WeChat UTF-8 CSV', () => {
+  it('preserves the exact cents in the preview, ledger and repeated import', () => {
+    const csv = [
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+      '2026-09-01,商户,示例,商品,支出,"￥90,071,992,547,409.90",零钱,支付成功,example-large',
+      '2026-09-02,商户,示例,商品,支出,90071992547409.92,零钱,支付成功,example-overflow',
+    ].join('\n');
+    const amountCents = Number.MAX_SAFE_INTEGER - 1;
+    const preview = service.importPlatformBills(csv, { dryRun: true });
+    expect(preview.rows[0]).toMatchObject({ amountCents, ignored: false });
+    expect(preview.rows[1]).toMatchObject({ ignored: true, ignoreReason: '金额无效' });
+    expect(liveTxnCount()).toBe(0);
+    expect(service.importPlatformBills(csv)).toMatchObject({ inserted: 1, expenseCents: amountCents });
+    expect(db.prepare('SELECT amount_cents FROM transactions').pluck().get()).toBe(amountCents);
+    expect(service.importPlatformBills(csv)).toMatchObject({ inserted: 0, skipped: 1 });
+  });
+
+  it('recognises a no-order bill stored under its former rounded ID without modifying it', () => {
+    const csv = [
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+      '2026-09-01,商户,示例,商品,支出,90071992547409.90,零钱,支付成功,/',
+    ].join('\n');
+    // The old parser hashed the rounded-up cent. Seed that same ID and historical amount.
+    const old = service.importPlatformBills(csv.replace('.90,', '.91,'));
+    expect(old.inserted).toBe(1);
+    const preview = service.importPlatformBills(csv, { dryRun: true });
+    expect(preview.warnings).toEqual([expect.stringContaining('旧版编号')]);
+    expect(preview.rows[0]).toMatchObject({
+      amountCents: Number.MAX_SAFE_INTEGER - 1,
+      alreadyExists: true,
+    });
+    expect(service.importPlatformBills(csv)).toMatchObject({ inserted: 0, skipped: 1 });
+    expect(db.prepare('SELECT amount_cents FROM transactions').pluck().all()).toEqual([Number.MAX_SAFE_INTEGER]);
+  });
+
+  it('rejects unsafe totals including explicitly selected neutral rows', () => {
+    const header = '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号';
+    const first = '2026-09-01,商户,示例,商品,支出,90071992547409.91,零钱,支付成功,example-first';
+    const second = '2026-09-02,商户,示例,商品,支出,0.02,零钱,支付成功,example-second';
+    const csv = [header, first, second].join('\n');
+    expect(() => service.importPlatformBills(csv, { dryRun: true })).toThrow(/合计/);
+    const neutral = csv.replace('支出,0.02', '/,0.02');
+    const { rows } = service.importPlatformBills(neutral, { dryRun: true });
+    expect(() => service.importPlatformBills(neutral, { selectedIds: rows.map((row) => row.id) }))
+      .toThrow(/合计/);
+    expect(liveTxnCount()).toBe(0);
+    expect(findAccountByName('微信')).toBeUndefined();
+  });
+
   it('never recreates or writes to a suspended platform account', () => {
     db.prepare("INSERT INTO accounts(id,name,type,disabled,updated_at) VALUES ('wallet','微信',4,1,1)").run();
     expect(() => service.importPlatformBills(wechatText, { source: 'auto' })).toThrow(/已停用/);
@@ -249,6 +297,22 @@ describe('importPlatformBills — Alipay GBK bytes', () => {
     expect(again.inserted).toBe(0);
     expect(again.skipped).toBe(3);
     expect(liveTxnCount()).toBe(3);
+  });
+
+  it('keeps the original cents for signed Alipay amounts and uses the direction column', () => {
+    const csv = [
+      '交易时间,交易分类,交易对方,商品说明,收/支,金额,交易状态,交易订单号',
+      '2026-09-01,其他,示例,商品,支出,(90071992547409.85),交易成功,example-alipay-expense',
+      '2026-09-02,其他,示例,商品,收入,-0.05,交易成功,example-alipay-income',
+    ].join('\n');
+    const expenseCents = Number.MAX_SAFE_INTEGER - 6;
+    expect(service.importPlatformBills(csv, { source: 'alipay' })).toMatchObject({
+      inserted: 2, expenseCents, incomeCents: 5,
+    });
+    expect(db.prepare('SELECT type, amount_cents FROM transactions ORDER BY type').all()).toEqual([
+      { type: 0, amount_cents: expenseCents },
+      { type: 1, amount_cents: 5 },
+    ]);
   });
 
   it('accepts already-decoded UTF-8 Alipay text', () => {

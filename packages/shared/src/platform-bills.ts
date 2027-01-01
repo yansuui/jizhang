@@ -10,7 +10,7 @@
  * `交易时间,交易类型,交易对方,商品,收/支,金额(元),...`. Neutral rows use
  * `收/支 = /` (WeChat) or `不计收支` (Alipay).
  */
-import { parseCsv, CsvLimitError, type ParseCsvLimits } from './csv.js';
+import { parseCsv, parseCsvAmountCents, CsvLimitError, type ParseCsvLimits } from './csv.js';
 import { TYPE_EXPENSE, TYPE_INCOME } from './types.js';
 
 export type PlatformBillSource = 'wechat' | 'alipay';
@@ -36,7 +36,7 @@ export interface ParsePlatformBillsLimits {
 }
 
 /** Machine-readable budget failure, so the caller can map it to a limit error. */
-export type PlatformBillsLimitKind = 'rows' | 'columns' | 'cell' | 'deadline';
+export type PlatformBillsLimitKind = 'rows' | 'columns' | 'cell' | 'deadline' | 'amount';
 
 export class PlatformBillsLimitError extends Error {
   readonly kind: PlatformBillsLimitKind;
@@ -72,6 +72,8 @@ export interface PlatformBillRow {
   readonly accountName: string;
   /** Stable transactions.id */
   readonly id: string;
+  /** Lookup only for no-order bills imported before exact decimal parsing. Never book this key. */
+  readonly previousIdentity?: { readonly id: string; readonly amountKey: number };
   /**
    * Additive source metadata (1-based physical data row, i.e. the row index inside the
    * parsed table). Absent on rows built by older callers; always set by
@@ -283,11 +285,7 @@ function parseAmountCents(raw: string): number | null {
   if (cleaned === '' || cleaned === '/' || cleaned === '-') return null;
   // Alipay/WeChat sometimes use parentheses for negatives — treat as abs amount + direction.
   const bare = cleaned.replace(/^\((.*)\)$/, '$1');
-  if (!/^-?\d+(\.\d{1,2})?$/.test(bare)) return null;
-  const yuan = Number(bare);
-  if (!Number.isFinite(yuan)) return null;
-  const cents = Math.round(Math.abs(yuan) * 100);
-  return Number.isSafeInteger(cents) ? cents : null;
+  return parseCsvAmountCents(bare.replace(/^-/, ''));
 }
 
 function parseDateLabel(raw: string): string | null {
@@ -607,11 +605,13 @@ export function parsePlatformBills(
       : categorizeExpense(`${note} ${sourceCategory} ${tradeType}`, sourceCategory);
 
     const orderId = orderIdRaw.replace(/\s+/g, '') !== '' ? orderIdRaw.replace(/\s+/g, '') : null;
-    const id =
-      orderId !== null && orderId !== '/'
-        ? `${source === 'wechat' ? 'wx' : 'ali'}-${orderId}`.slice(0, 64)
-        : `pb-${source}-${simpleHash(`${dateLabel}|${type}|${amount}|${note}`)}`;
-
+    const externalId = orderId === '/' ? null : orderId;
+    const fallbackId = (key: number) => `pb-${source}-${simpleHash(`${dateLabel}|${type}|${key}|${note}`)}`;
+    const id = externalId === null
+      ? fallbackId(amount)
+      : `${source === 'wechat' ? 'wx' : 'ali'}-${externalId}`.slice(0, 64);
+    // Reproduce the old numeric key only for deduplication. New IDs and amounts stay exact.
+    const oldKey = externalId === null ? Math.round((amount / 100) * 100) : amount;
     rows.push({
       dateLabel,
       type,
@@ -621,7 +621,7 @@ export function parsePlatformBills(
       counterparty,
       // `/` is the export's "no order id" placeholder, not an id: it must never participate in
       // identity, or every no-order row would share the literal ledger id `wx-/`.
-      externalId: orderId === '/' ? null : orderId,
+      externalId,
       rawDirection: direction,
       rawStatus: status,
       isRefund: isIncome && /退款/.test(`${tradeType} ${sourceCategory}`),
@@ -631,10 +631,13 @@ export function parsePlatformBills(
       categoryName,
       accountName,
       id,
+      ...(oldKey === amount ? {} : {
+        previousIdentity: { id: fallbackId(oldKey), amountKey: oldKey },
+      }),
       // Additive metadata for the merged-batch feature. `i` is the physical data-row index
       // inside the parsed table, which is the canonical origin the batch stores.
       sourceRow: i,
-      fullExternalId: orderId === '/' ? null : orderId,
+      fullExternalId: externalId,
       sourceTimestamp: normalizeSourceTimestamp(timeRaw),
     });
 
@@ -646,6 +649,9 @@ export function parsePlatformBills(
     if (dateTo === null || dateLabel > dateTo) dateTo = dateLabel;
   }
 
+  if (!Number.isSafeInteger(expenseCents) || !Number.isSafeInteger(incomeCents)) {
+    throw new PlatformBillsLimitError('amount', '文件收支合计超出安全整数范围，请拆分文件后重试。');
+  }
   const importable = rows.filter((r) => !r.ignored).length;
   return {
     source,

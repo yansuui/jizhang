@@ -294,6 +294,28 @@ function dateLabelToEpoch(label: string): number | null {
   return date.getTime();
 }
 
+// All rows carry nonnegative cents. Check both sides before SQLite SUM or JSON serialization.
+function batchAmounts(items: readonly MergedItem[], scope: 'batch' | 'selection') {
+  let expenseCents = 0;
+  let incomeCents = 0;
+  let refundIncomeCents = 0;
+  for (const item of items) {
+    if (item.type === 0) expenseCents += item.amountCents;
+    else {
+      incomeCents += item.amountCents;
+      if (item.isRefund) refundIncomeCents += item.amountCents;
+    }
+  }
+  if (!Number.isSafeInteger(expenseCents) || !Number.isSafeInteger(incomeCents)) {
+    throw new ImportBatchLimitError('本批账单收支合计超出安全整数范围，请拆分文件后重试。');
+  }
+  // Only the selection preview also returns an absolute total across both directions.
+  if (scope === 'selection' && !Number.isSafeInteger(expenseCents + incomeCents)) {
+    throw new ImportBatchLimitError('所选账单金额合计超出安全整数范围，请减少选择。');
+  }
+  return { expenseCents, incomeCents, refundIncomeCents };
+}
+
 function requireRequestId(value: unknown): string {
   if (typeof value !== 'string') throw new ImportBatchInvalidError('clientRequestId 必须是文本。');
   const id = value.trim();
@@ -1067,6 +1089,7 @@ export class ImportBatchService {
       throw new ImportBatchIdentityConflictError('检测到账单标识冲突，已拒绝整批导入以避免合并错误。');
     }
     this.requireSourceBudget(merge.items);
+    batchAmounts(merge.items, 'batch');
 
     const batchId = randomUUID();
     this.applySoftDuplicates(merge.items);
@@ -1584,6 +1607,7 @@ export class ImportBatchService {
     // passed creation could only fail much later, during the confirmation re-parse, which is both
     // confusing and the point at which the user believes the import is already reviewed.
     this.requireSourceBudget(merge.items);
+    batchAmounts(merge.items, 'batch');
     if (itemIdCollisions(merge.items).length > 0) {
       throw new ImportBatchIdentityConflictError('检测到账单标识冲突，已拒绝本次文件变更。');
     }
@@ -2475,9 +2499,7 @@ export class ImportBatchService {
       noteOverrides.set(itemId, note);
     }
 
-    let expenseCents = 0;
-    let incomeCents = 0;
-    let refundIncomeCents = 0;
+    const { expenseCents, incomeCents, refundIncomeCents } = batchAmounts(selected, 'selection');
     const countsBySuggestion = new Map<string, number>();
     for (const assignment of assignmentOf.values()) {
       if (assignment.suggestionId === null) continue;
@@ -2548,11 +2570,6 @@ export class ImportBatchService {
     const filesSelected = new Map<string, number>();
     for (const item of selected) {
       const assignment = assignmentOf.get(item.itemId)!;
-      if (item.type === 0) expenseCents += item.amountCents;
-      else {
-        incomeCents += item.amountCents;
-        if (item.isRefund) refundIncomeCents += item.amountCents;
-      }
       const firstSource = item.sources[0];
       if (firstSource !== undefined) filesSelected.set(firstSource.fileName, (filesSelected.get(firstSource.fileName) ?? 0) + 1);
       const categoryId = assignment.categoryId;
@@ -2844,8 +2861,7 @@ export class ImportBatchService {
              (id, type, amount_cents, category_id, account_id, date, note, tags_json, is_refund, deleted, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?)`,
         );
-        let expenseCents = 0;
-        let incomeCents = 0;
+        const { expenseCents, incomeCents } = batchAmounts(written, 'selection');
         const at = this.now();
         for (const item of written) {
           const categoryId = categoryIdByItem.get(item.itemId);
@@ -2870,8 +2886,6 @@ export class ImportBatchService {
           if (item.isRefund) {
             allocateRefundIncome(this.db, { transactionId: item.ledgerId, actorId: null, operationId: null, now: at, sourceCreated: true });
           }
-          if (item.type === 0) expenseCents += item.amountCents;
-          else incomeCents += item.amountCents;
         }
 
         const result: ImportBatchResultDto = {

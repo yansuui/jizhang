@@ -1,11 +1,12 @@
 /**
- * On-demand current-natural-month AI evaluation.
+ * On-demand monthly evaluation and evidence selection for natural-month reports.
  *
  * This service is deliberately read-only. It asks the existing statistics and budget
  * projections for aggregate facts, sends those facts to the configured provider, and
  * returns the facts beside a validated explanation. No provider response is persisted.
  */
 import type { Db } from '../db/index.js';
+import type { MonthlyReportService } from './monthly-report-service.js';
 import { AiConfigService } from './ai-config-service.js';
 import { AiProviderService } from './ai-provider-service.js';
 import {
@@ -223,6 +224,52 @@ export class MonthlyEvaluationService {
       budget,
     };
     return { period, facts };
+  }
+
+  /** The new report ranks evidence only. Keep the existing monthly-evaluation contract intact. */
+  async reviewReport(service: MonthlyReportService, body: Record<string, unknown>) {
+    const report = service.confirmed(body);
+    const { summary, changes, budget, peakDay, phase, comparable } = report;
+    const options: Record<string, Record<string, number>> = {};
+    const amount = (id: string, amountCents: number, deltaCents: number) => {
+      options[id] = { amountCents, ...(comparable ? { deltaCents } : {}) };
+    };
+    amount('income', summary.incomeCents, changes.income.deltaCents);
+    amount('expense', summary.expenseCents, changes.expense.deltaCents);
+    amount('surplus', summary.surplusCents, changes.surplus.deltaCents);
+    if (summary.refundIncomeCents) options.refund = { amountCents: summary.refundIncomeCents };
+    if (budget) options.budget = { limitCents: budget.limitCents, remainingCents: budget.remainingCents };
+    if (peakDay) options.peak = { amountCents: peakDay.expenseCents };
+    report.categoryChanges.forEach(({ amountCents, deltaCents }, i) => {
+      amount('category' + i, amountCents, deltaCents);
+    });
+    const stored = this.config.getStoredOrThrow();
+    let raw: unknown;
+    try {
+      raw = await this.provider.complete(stored, this.config.getSecretOrThrow(stored), {
+        input: '选出值得核对的月报重点。', categories: [], accounts: [], model: stored.model,
+        today: todayLabel(report.window.calculatedAt), feature: 'monthly-report',
+        facts: { phase, options },
+        responseSchema: {
+          type: 'object', required: ['picks'], additionalProperties: false,
+          properties: { picks: { type: 'array', minItems: 1, maxItems: 3, uniqueItems: true,
+            items: { type: 'string', enum: Object.keys(options) } } },
+        },
+      });
+    } catch (error) {
+      if (error instanceof AiResponseInvalidError) throw new AiEvaluationResponseInvalidError();
+      throw error;
+    }
+    const record = asRecord(raw);
+    const picks: unknown = record.picks;
+    if (Object.keys(record).length !== 1 || !Array.isArray(picks) || !picks.length || picks.length > 3 ||
+        new Set(picks).size !== picks.length ||
+        !picks.every((id: unknown): id is string => typeof id === 'string' && Object.hasOwn(options, id))) {
+      throw new AiEvaluationResponseInvalidError();
+    }
+    // Never keep a read transaction open across the provider call.
+    service.confirmed(body);
+    return { userId: report.userId, revision: report.revision, picks };
   }
 
   async evaluate(): Promise<AiMonthlyEvaluationResult> {

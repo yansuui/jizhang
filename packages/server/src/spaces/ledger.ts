@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { initializeDatabase, type Db } from '../db/index.js';
+import { runMigrations, seedDatabase, type Db } from '../db/index.js';
 import { MIGRATIONS } from '../db/migrate.js';
 import { AI_PROVIDER_SETTING_KEY } from '../services/ai-types.js';
 import { isFinancialOperationId } from '../services/financial-operation-store.js';
+
+// Space v1/v2 bundles require the exact pre-investment ledger schema. Only
+// advance this base together with an explicit space upgrade and recovery path.
+const SPACE_LEDGER_MIGRATIONS = MIGRATIONS.filter(migration => migration.version <= 33);
 
 export const SPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -21,7 +25,7 @@ export function spaceFile(id: string): string {
   return `spaces/${id}/jizhang.db`;
 }
 
-// Only new shared ledgers receive this schema. The ordinary ledger migration
+// Only shared ledgers receive this schema. The ordinary ledger migration
 // journal stays independent of the space schema version.
 const SPACE_SCHEMA = `
 CREATE TABLE space_meta (
@@ -72,6 +76,28 @@ CREATE TRIGGER space_audit_no_delete BEFORE DELETE ON space_audit
   BEGIN SELECT RAISE(ABORT, 'Space audit is append-only'); END;
 `;
 
+export const SPACE_SCHEMA_VERSION = 2;
+
+/** Called only for a new ledger or after verifying the complete v1 identity.
+ * Keep the original append-only audit as the common operation namespace. */
+export function upgradeSpace(db: Db): void {
+  db.exec(`
+    CREATE TABLE space_operations (
+      operation_id TEXT PRIMARY KEY NOT NULL REFERENCES space_audit(operation_id),
+      request_hash TEXT NOT NULL,
+      result_json TEXT NOT NULL CHECK (json_valid(result_json))
+    );
+    CREATE TABLE space_exports (
+      operation_id TEXT PRIMARY KEY NOT NULL REFERENCES space_audit(operation_id),
+      from_day TEXT NOT NULL,
+      to_day TEXT NOT NULL,
+      row_count INTEGER NOT NULL CHECK(row_count >= 0),
+      delivery TEXT NOT NULL CHECK(delivery IN ('started', 'finished', 'interrupted'))
+    );
+    UPDATE space_meta SET version = 2 WHERE singleton = 1 AND version = 1;
+  `);
+}
+
 // A durable revision coalesces index changes. Rebuilding the complete projection
 // at that revision also removes stale hints after a crash between the two commits.
 function installIndexTriggers(db: Db): void {
@@ -88,7 +114,11 @@ export function initializeSpace(db: Db, record: SpaceRecord, afterSeed?: () => v
   // Nested ledger migrations and seeding use savepoints. Even a crash during
   // seeding leaves either an empty reserved file or the complete, identified DB.
   db.transaction(() => {
-    initializeDatabase(db, null);
+    if (db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()) {
+      throw new Error('A new shared space requires an empty database.');
+    }
+    runMigrations(db, null, SPACE_LEDGER_MIGRATIONS);
+    seedDatabase(db);
     afterSeed?.();
     db.exec(SPACE_SCHEMA);
     installIndexTriggers(db);
@@ -103,10 +133,12 @@ export function initializeSpace(db: Db, record: SpaceRecord, afterSeed?: () => v
       (created_at, actor_id, grant_id, event, resource_id, role, operation_id)
       VALUES (?, ?, ?, 'created', ?, 'owner', ?)`,
     ).run(record.created_at, record.creator_id, grantId, record.space_id, record.operation_id);
+    upgradeSpace(db);
   }).immediate();
 }
 
 export interface SpaceStatus {
+  version: number;
   state: 'active' | 'frozen' | 'archived';
   index_revision: number;
   originalGrant: string;
@@ -147,15 +179,16 @@ export function verifySpace(
     .pluck()
     .all();
   if (
-    versions.length !== MIGRATIONS.length ||
-    versions.some((v, i) => v !== MIGRATIONS[i]?.version)
+    tables.has('investment_events') ||
+    versions.length !== SPACE_LEDGER_MIGRATIONS.length ||
+    versions.some((v, i) => v !== SPACE_LEDGER_MIGRATIONS[i]?.version)
   )
     throw new Error('Unsupported space ledger migration history.');
   const meta = db
     .prepare(
-      `SELECT m.state, m.index_revision, a.grant_id AS originalGrant
+      `SELECT m.version, m.state, m.index_revision, a.grant_id AS originalGrant
     FROM space_meta m JOIN space_audit a ON a.resource_id = m.space_id
-    WHERE m.singleton = 1 AND m.version = 1 AND m.space_id = ? AND m.name = ?
+    WHERE m.singleton = 1 AND m.version IN (1, 2) AND m.space_id = ? AND m.name = ?
     AND a.seq = 1 AND a.event = 'created' AND a.role = 'owner'
     AND a.actor_id = ? AND a.operation_id = ? AND a.created_at = ?`,
     )
@@ -176,6 +209,10 @@ export function verifySpace(
     meta.index_revision < record.indexed_revision
   )
     throw new Error('Space identity or revision does not match its directory entry.');
+  for (const table of ['space_operations', 'space_exports']) {
+    if (tables.has(table) !== (meta.version === SPACE_SCHEMA_VERSION))
+      throw new Error('Space schema and operation tables disagree.');
+  }
 
   const members = db.prepare('SELECT user_id, grant_id, role FROM space_members').all() as {
     user_id: string;
@@ -234,4 +271,32 @@ export function freezeRestoredSpace(db: Db, spaceId: string, now: number): void 
       VALUES (?, 'restored', ?)`,
     ).run(now, spaceId);
   }).immediate();
+}
+
+/** Called after identity verification, before publishing a projection. Disabling
+ * the only owner must never promote a different member, even temporarily. */
+export function revokeDisabled(db: Db, userId: string, now: number): void {
+  const owner = db
+    .prepare("SELECT 1 FROM space_members WHERE user_id = ? AND role = 'owner'")
+    .get(userId);
+  const all = owner ? 1 : 0;
+  db.prepare(
+    `INSERT INTO space_audit(created_at, grant_id, event, resource_id, role)
+      SELECT ?, grant_id, 'disable-revoke', user_id, role FROM space_members
+      WHERE ? OR user_id = ? ORDER BY user_id`,
+  ).run(now, all, userId);
+  db.prepare(
+    `INSERT INTO space_audit(created_at, event, resource_id)
+      SELECT ?, 'disable-invite', id FROM space_invites
+      WHERE state = 'pending' AND (? OR recipient_id = ?)`,
+  ).run(now, all, userId);
+  db.prepare(
+    `UPDATE space_transfers SET state = 'revoked' WHERE state = 'pending'
+    AND (? OR recipient_grant_id IN (SELECT grant_id FROM space_members WHERE user_id = ?))`,
+  ).run(all, userId);
+  db.prepare(
+    "UPDATE space_invites SET state = 'revoked' WHERE state = 'pending' AND (? OR recipient_id = ?)",
+  ).run(all, userId);
+  db.prepare('DELETE FROM space_members WHERE ? OR user_id = ?').run(all, userId);
+  if (owner) db.exec("UPDATE space_meta SET state = 'frozen' WHERE state = 'active'");
 }

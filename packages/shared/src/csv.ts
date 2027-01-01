@@ -34,6 +34,14 @@ export function encodeCsvField(value: string): string {
   return guarded;
 }
 
+/** Unsigned yuan from a bill file. Convert only the final integer, never a fractional yuan value. */
+export function parseCsvAmountCents(value: string): number | null {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+  if (!match) return null;
+  const cents = Number(match[1] + (match[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
 /** One CSV document from a header row plus data rows. Rows are joined with `\n`. */
 export type CsvRow = readonly string[];
 

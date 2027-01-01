@@ -2,8 +2,9 @@ import { createRouteServices, type TenantContextManager } from '../tenancy/conte
 /** Authenticated item inventory and photo routes. */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.js';
+import { requireUserId } from '../plugins/auth.js';
 import { ItemService } from '../services/item-service.js';
-import { NotFoundError, ValidationError } from '../services/transaction-service.js';
+import { ConflictError, NotFoundError, ValidationError } from '../services/transaction-service.js';
 
 export interface ItemRoutesOptions {
   readonly actorId?: string | undefined;
@@ -28,47 +29,54 @@ export async function registerItemRoutes(
   app: FastifyInstance,
   options: ItemRoutesOptions,
 ): Promise<void> {
-  const getServices = createRouteServices(app, options, (options, _lifecycle) => {
-    const service = new ItemService(
-      options.db,
-    options,
-    );
+  const getServices = createRouteServices(app, options, (scope) => ({
+    service: new ItemService(scope.db, scope),
+  }));
 
-    return { service, options };
-  });
+  function writer(request: FastifyRequest) {
+    const input = request.body;
+    if (
+      input &&
+      typeof input === 'object' &&
+      'expectedUserId' in input &&
+      input.expectedUserId !== requireUserId(request)
+    ) {
+      throw new ConflictError('账号已变化，请重新打开物品清单。');
+    }
+    return getServices(request).service;
+  }
 
-  app.get('/api/v1/items', async (request: FastifyRequest<{ Querystring: ItemListQuery }>, reply) =>
-    {
+  app.get(
+    '/api/v1/items',
+    async (request: FastifyRequest<{ Querystring: ItemListQuery }>, reply) => {
       const { service } = getServices(request);
       return reply.send(service.list(request.query));
     },
   );
 
-  app.get('/api/v1/items/summary', async (_request: FastifyRequest, reply) =>
-    {
-      const { service } = getServices(_request);
-      return reply.send(service.summary());
-    },
-  );
+  app.get('/api/v1/items/summary', async (request: FastifyRequest, reply) => {
+    const { service } = getServices(request);
+    return reply.send({ ...service.summary(), costVersion: 1, userId: requireUserId(request) });
+  });
 
-  app.get('/api/v1/items/:id', async (request: FastifyRequest<{ Params: ItemParams }>, reply) =>
-    {
-      const { service } = getServices(request);
-      return reply.send(service.getByIdOrThrow(request.params.id));
-    },
-  );
+  app.get('/api/v1/items/:id', async (request: FastifyRequest<{ Params: ItemParams }>, reply) => {
+    const { service } = getServices(request);
+    return reply.send(service.getByIdOrThrow(request.params.id));
+  });
 
-  app.post('/api/v1/items', async (request: FastifyRequest, reply) =>
-    {
-      const { service } = getServices(request);
-      return reply.status(201).send(service.create(request.body));
-    },
-  );
+  app.post('/api/v1/items', async (request: FastifyRequest, reply) => {
+    const item = writer(request).create(request.body, requireUserId(request));
+    return reply.status(201).send(item);
+  });
 
-  app.patch('/api/v1/items/:id', async (request: FastifyRequest<{ Params: ItemParams }>, reply) =>
-    {
-      const { service } = getServices(request);
-      return reply.send(service.update(request.params.id, request.body));
+  app.patch('/api/v1/items/:id', async (request: FastifyRequest<{ Params: ItemParams }>, reply) => {
+    return reply.send(writer(request).update(request.params.id, request.body));
+  });
+
+  app.put(
+    '/api/v1/items/:id/cost',
+    async (request: FastifyRequest<{ Params: ItemParams }>, reply) => {
+      return reply.send(writer(request).setCost(request.params.id, request.body));
     },
   );
 
@@ -83,19 +91,15 @@ export async function registerItemRoutes(
 
   app.post(
     '/api/v1/items/:id/sell',
-    async (request: FastifyRequest<{ Params: ItemParams }>, reply) =>
-      {
-      const { service } = getServices(request);
-      return reply.send(service.sell(request.params.id, request.body));
+    async (request: FastifyRequest<{ Params: ItemParams }>, reply) => {
+      return reply.send(writer(request).sell(request.params.id, request.body));
     },
   );
 
   app.post(
     '/api/v1/items/:id/retire',
-    async (request: FastifyRequest<{ Params: ItemParams }>, reply) =>
-      {
-      const { service } = getServices(request);
-      return reply.send(service.retire(request.params.id, request.body));
+    async (request: FastifyRequest<{ Params: ItemParams }>, reply) => {
+      return reply.send(writer(request).retire(request.params.id, request.body));
     },
   );
 

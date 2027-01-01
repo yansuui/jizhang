@@ -578,3 +578,29 @@ private struct LedgerBillCardEdit: Identifiable {
         .accessibilityIdentifier("bill-detail-modal")
     }
 }
+
+/// Reuse the actual bill and refund trail, without providing edit, delete or allocation actions.
+@MainActor struct LedgerReadOnlyBill: View {
+    let api: APIClient
+    let id: String
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var privacy = HomePrivacyStore.shared
+    @StateObject private var metadata = LedgerResource<LedgerMetadata>()
+
+    var body: some View {
+        Group {
+            if privacy.isBalanceHidden { Text("金额已隐藏") }
+            else if let value = metadata.value {
+                LedgerBillDetailCard(api: api, transactionID: id, metadata: value,
+                                     onClose: { dismiss() }, readOnly: true).padding(16)
+            } else if let error = metadata.error {
+                LedgerErrorView(message: error, showingPrevious: false) { Task { await load() } }
+            } else { LedgerLoadingView() }
+        }.task { await load() }.presentationDragIndicator(.visible)
+    }
+
+    private func load() async {
+        guard !privacy.isBalanceHidden else { return }
+        await metadata.load { try await LedgerMetadata.load(api: api) }
+    }
+}

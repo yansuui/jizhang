@@ -6,6 +6,7 @@
  * user to decide instead of the server guessing.
  */
 import { describe, expect, it } from 'vitest';
+import { parsePlatformBills } from '@jizhang/shared';
 import type { PlatformBillRow, PlatformBillSource } from '@jizhang/shared';
 import {
   canonicalJson,
@@ -250,6 +251,24 @@ describe('weak identity (no order id)', () => {
       { existingIds, ledgerNotesById: {} },
     );
     expect(again.items[0]!.existing).toBe(true);
+  });
+
+  it('checks the previous cent-based occurrence ID only for the identical file and row', () => {
+    const parsed = parsePlatformBills([
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号',
+      '2026-09-01,商户,示例,商品,支出,90071992547409.90,零钱,支付成功,/',
+    ].join('\n')).rows[0]!;
+    const current = input({ row: parsed, sourceRow: 1 });
+    const previous = identifyRow({
+      ...current, row: { ...parsed, amountCents: Number.MAX_SAFE_INTEGER },
+    });
+    const existingIds = new Set([previous.ledgerId]);
+    const result = mergeRows([current, { ...current, sourceRow: 2 }], { existingIds, ledgerNotesById: {} });
+    expect(result.items.find((r) => r.sourceRow === 1)).toMatchObject({
+      ledgerId: previous.ledgerId, existing: true, amountCents: Number.MAX_SAFE_INTEGER - 1,
+    });
+    expect(result.items.find((r) => r.sourceRow === 2)?.existing).toBe(false);
+    expect(identifyRow(current).ledgerId).not.toBe(previous.ledgerId);
   });
 
   it('does not merge distinct no-order occurrences that share a day, type and amount', () => {

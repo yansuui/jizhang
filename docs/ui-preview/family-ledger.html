@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>家庭共享账本 · 交互预览</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--back:#e9eee8;--paper:#f3f5f2;--card:#fff;--ink:#16231f;--soft:#50635b;--line:#dbe4dc;--chip:#e1f1e4;--green:#116143;--lime:#c6f27e;--rust:#a43b21;--danger:#ffede6}
+:root.dark{color-scheme:dark;--back:#101512;--paper:#18221d;--card:#24312a;--ink:#f3f9f4;--soft:#bdcfc1;--line:#3d5043;--chip:#2b4838;--green:#b7efb7;--rust:#ffb29a;--danger:#51362f}
+:root.large{font-size:135%}
+body{margin:0;background:var(--back);color:var(--ink);font:1rem/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC",sans-serif;overflow-wrap:anywhere}
+h1,h2,h3,p{margin:0}h1{font-size:1.65rem;letter-spacing:-.03em;line-height:1.3}h2{font-size:1.04rem}h3{font-size:.85rem;margin:1.18rem .5rem .4rem;color:var(--soft);font-weight:550}p{font-size:.86rem;color:var(--soft)}
+main{max-width:880px;margin:auto;display:grid;grid-template-columns:minmax(0,315px) minmax(0,405px);justify-content:center;align-items:start;gap:42px;padding:36px 16px}
+aside{padding:16px 0}aside p{margin:12px 0 20px}.brand{display:flex;gap:8px;align-items:center;color:var(--green);font-weight:650;font-size:.83rem;margin-bottom:20px}
+.brand svg{height:30px;width:30px;padding:4px;border-radius:10px;background:var(--lime);color:#193528}
+button{appearance:none;min-height:44px;padding:.6rem .8rem;border:0;border-radius:13px;background:var(--card);color:var(--green);font:inherit;font-weight:600;font-size:.92rem;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
+button:hover{filter:brightness(.95)}button:focus-visible{outline:3px solid var(--green);outline-offset:1px}
+button:disabled{opacity:.5;cursor:default}
+.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.controls button{font-size:.86rem}
+button[aria-pressed=true]{color:#17251f;background:var(--lime)}
+button.primary{color:#17251f;background:var(--lime)}button.warn{color:var(--rust);background:var(--danger)}
+button.muted{background:var(--paper);color:var(--soft)}
+.screen{background:var(--paper);border:1px solid var(--line);border-radius:32px;box-shadow:0 20px 55px #14261b14;overflow:hidden;min-height:690px}
+header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:5px;padding:11px 10px 6px;text-align:center;border-bottom:1px solid var(--line)}
+header button{background:transparent;padding:3px;font-size:.84rem;justify-self:start}header button:last-child{justify-self:end}
+#panel{padding:14px 15px 22px}#panel:focus{outline:0}
+.card{border-radius:18px;background:var(--card);padding:15px;display:grid;gap:10px;min-width:0}
+.card+.card{margin-top:10px}.top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.badge{border-radius:7px;padding:3px 8px;color:var(--green);background:var(--chip);font-size:.78rem;font-weight:600}
+.code{font:.75rem/1.5 ui-monospace,monospace;color:var(--soft);margin:2px 0;word-break:break-all}
+.chooser{display:block;text-align:left;font-size:1rem;padding:0;color:var(--ink)}
+.chooser span:last-child{color:var(--green);font-size:.86rem}
+.sub{margin:9px 5px;font-size:.8rem}
+.list{display:grid;gap:0;padding:3px 15px}
+.list>*{display:flex;align-items:center;justify-content:space-between;padding:13px 0;gap:10px;text-align:left;font-weight:500;color:var(--ink);border-radius:0;flex-wrap:wrap}
+.list>*+*{border-top:1px solid var(--line)}
+.list button:after{content:"›";color:var(--soft);font-size:1.2em}
+.money{font-size:1.65rem;font-weight:690;font-variant-numeric:tabular-nums}
+.amount{font-variant-numeric:tabular-nums;color:var(--rust);font-weight:600}
+.positive{color:var(--green)}
+.actions{display:grid;gap:8px;margin-top:15px}
+#empty{display:grid;justify-items:center;text-align:center;gap:12px;padding:50px 8px}
+#empty svg{width:62px;height:62px;background:var(--chip);color:var(--green);padding:17px;border-radius:50%}
+#message{font-weight:550;color:var(--green);margin-bottom:12px}
+#message:empty{display:none}
+@media(max-width:720px){
+ main{display:flex;flex-direction:column;padding:0;align-items:center;gap:0}
+ aside,.screen{width:100%;max-width:430px}
+ aside{padding:14px 15px}.brand{display:none}h1{font-size:1.12rem}aside p{margin:6px 0 10px;font-size:.78rem}
+ .controls{grid-template-columns:repeat(3,minmax(0,1fr))}.controls button{font-size:.8rem;padding:4px}
+ .screen{border-radius:20px 20px 0 0;border:none;min-height:65vh}
+}
+@media(max-width:360px){#panel{padding:12px}.card{padding:12px}header h2{font-size:.9rem}.money{font-size:1.4rem}}
+</style>
+</head>
+<body>
+<main>
+<aside>
+<div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5a2 2 0 0 1 2-2h14v14H6a2 2 0 0 0 0 4h14M9 8h6m-6 4h4"/></svg>记账 · 界面预览</div>
+<h1>家庭共享账本</h1>
+<p>固定示例，演示在线选择、记账和撤权。可试着在核对时断网，再重新连接。预览不会请求服务器、写入真实账单或分享文件。</p>
+<div class="controls">
+<button data-go="network" id="network">模拟断网</button>
+<button data-go="revoke" id="revoke">移除成员</button>
+<button data-go="lock">模拟锁屏</button>
+<button data-go="theme" id="theme" aria-pressed="false">深色</button>
+<button data-go="size" id="size" aria-pressed="false">大字号</button>
+<button data-go="reset">重置示例</button>
+</div>
+</aside>
+<section class="screen" aria-label="应用示意">
+<header><button id="back" data-go="back">关闭</button><h2 id="title">家庭共享账本</h2><button id="privacy" data-go="privacy">隐藏</button></header>
+<div id="panel" tabindex="-1"><p role="status" id="message"></p><div id="page"></div></div>
+</section>
+</main>
+<script>
+'use strict'
+const el = id => document.getElementById(id)
+const roles = ['所有者','只读成员','记账成员']
+const names = ['共同生活','共同生活','周末出行']
+const ids = ['10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000002','30000000-0000-4000-8000-000000000003']
+const titles = {list:'家庭共享账本',home:'家庭共享账本',invite:'加入共享账本',bills:'共享收支',review:'确认共享收支',members:'成员管理',audit:'审计与导出',export:'核对导出范围',private:'个人账本'}
+const lockIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v4"/></svg>'
+let state
+function reset(){
+  state = {page:'list',selected:null,online:true,hidden:false,locked:false,joined:false,invited:true,removed:false,posted:[false,false,false],exported:false}
+}
+function button(action,label,style=''){return '<button data-go="'+action+'" class="'+style+'">'+label+'</button>'}
+function card(content){return '<div class="card">'+content+'</div>'}
+function line(left,right){return '<div class="top"><span>'+left+'</span><span>'+right+'</span></div>'}
+function badge(label){return '<span class="badge">'+label+'</span>'}
+function sections(label,content){return '<h3>'+label+'</h3>'+content}
+function actions(content){return '<div class="actions">'+content+'</div>'}
+function description(id){
+  return line('<b>'+names[id]+'</b>',badge(roles[id]))+'<div class="code">账本编号 · '+ids[id]+'</div>'
+}
+function choose(id){
+  return card(button('select'+id,description(id)+'<span>打开共享账本 ›</span>','chooser'))
+}
+function returnToList(){state.selected=null;state.page='list'}
+function empty(title,content){return '<div id="empty">'+lockIcon+'<h2>'+title+'</h2>'+content+'</div>'}
+function render(message=''){
+  const s=state, id=s.selected, owner=id===0, viewer=id===1
+  const visible=s.online && !s.locked && !s.hidden
+  el('message').textContent=visible?message:''
+  el('network').textContent=s.online?'模拟断网':'重新连接'
+  el('revoke').disabled=s.removed||!visible||s.page==='private'
+  el('revoke').textContent=s.removed?'已移除':(viewer?'撤销我的权限':'移除只读成员')
+  el('privacy').textContent=s.hidden?'显示':'隐藏'
+  el('privacy').disabled=!s.online||s.locked
+  el('title').textContent=visible?titles[s.page]:'家庭共享账本'
+  el('back').textContent=s.page==='list'?'关闭':'返回'
+  let html=''
+  if(s.locked) html=empty('共享内容已锁定',button('unlock','模拟解锁','primary'))
+  else if(!s.online) html=empty('已断开连接','<p>已清除共享内容。重连后请重新选择，若刚提交过账单，请先核对记录。</p>'+button('network','重新连接','primary'))
+  else if(s.hidden) html=empty('已隐藏共享信息',button('privacy','显示金额和共享信息','primary'))
+  else if(s.page==='private') html=card('<h2>个人账本</h2><p>共享记录不会计入个人余额。</p>'+line('离线草稿','1 笔')+button('list','家庭共享账本','primary'))
+  else if(s.page==='list'){
+    html=sections('选择共享账本',choose(0)+(s.removed?'':choose(1))+(s.joined?choose(2):''))
+    html+='<p class="sub">同名账本请核对编号。离线或离开应用后，需重新选择。</p>'
+    if(s.invited) html+=sections('收到的邀请',card(description(2)+'<p>接受后可查看全部历史并新增收支。</p>'+button('invite','查看并加入','primary')+button('decline','拒绝邀请','muted')))
+    html+=actions(button('private','返回个人账本'))
+  }else if(s.page==='invite'){
+    html=card(description(2)+'<p>所有成员都能看到完整历史和共享备注。所有者可导出限定列的收支记录。退出后，已记账单仍会保留。</p>'+button('accept','加入共享账本','primary')+button('list','取消','muted'))
+  }else{
+    html=card(description(id)+(s.page==='home'?button('list','切换账本','muted'):''))
+    if(s.page==='home'){
+      html+=sections('账本工具','<div class="card list">'+button('bills','共享收支')+button('members',owner?'成员管理':'我的权限')+(owner?button('audit','审计与导出'):'')+'</div>')
+      html+='<p class="sub">收支和备注对全体成员可见。上次提交后若应用退出，请先核对记录，避免重复记账。</p>'
+      html+=actions(button('private','返回个人账本'))
+    }
+    if(s.page==='bills'){
+      const posted=s.posted[id]
+      html+=sections('共享账户与全部收支',card('<p>账户总余额</p><div class="money">'+(posted?'−¥12.34':'¥0.00')+'</div>'+line('收入','¥0.00')+line('支出',posted?'¥12.34':'¥0.00')))
+      html+=sections(posted?'全部记录 · 1 笔':'全部记录 · 0 笔',posted?card(line('餐饮 · 共同晚餐','<b class="amount">−¥12.34</b>')+'<p>现金 · 12 月 15 日 18:00</p>'):card('<p>还没有共享收支</p>'))
+      if(!viewer&&!posted) html+=actions(button('review','核对新增 · 示例晚餐','primary'))
+      if(viewer) html+='<p class="sub">你只能查看收支，无法写入或修改账目。</p>'
+    }
+    if(s.page==='review') html+=sections('即将新增',card(line('支出 · 餐饮','<b class="amount">¥12.34</b>')+'<p>现金 · 12 月 15 日 18:00（北京时间）</p><b>共同晚餐</b><p>确认后，所有成员均可查看这笔收支和备注。</p>')+actions(button('confirm','确认新增到「'+names[id]+'」','primary')+button('bills','取消')))
+    if(s.page==='members') html+=sections(owner?'成员管理':'我的权限',card(owner?'<b>定向邀请</b><p>邀请仅发给指定账号，7 天内有效。默认角色为只读成员。</p>':'<b>'+roles[id]+'</b><p>'+(viewer?'可以查看共享收支，无法写入或修改。':'可以查看和新增共享收支，更正或删除请联系所有者。')+'</p>'))
+    if(s.page==='audit') html+=sections('共享收支 CSV',card(line('开始日期','2026-12-01')+line('结束日期','2026-12-31')+button('export','核对导出范围','primary')))+sections('操作记录 · 北京时间',card((s.exported?'<p>导出收支 · 服务器已发送</p>':'')+(s.posted[0]?'<p>新增收支</p>':'')+'<p>创建账本</p>'))
+    if(s.page==='export') html+=sections('确认共享账本和范围',card('<b>2026-12-01 至 2026-12-31</b><p>北京时间，含首尾两天。</p><p>仅含账单编号、时间（毫秒）、收支类型、金额（分）、账户名称、分类名称。已保存到其他应用的副本无法撤回。</p>')+actions(button('share','模拟确认并核对交付','primary')+button('audit','返回修改')))
+  }
+  el('page').innerHTML=html
+  el('panel').focus({preventScroll:true})
+}
+document.addEventListener('click',event=>{
+  const target=event.target.closest('button[data-go]')
+  if(!target||target.disabled)return
+  const action=target.dataset.go,s=state
+  let message=''
+  if(action==='theme'||action==='size'){
+    const on=document.documentElement.classList.toggle(action==='theme'?'dark':'large')
+    target.setAttribute('aria-pressed',String(on));return
+  }
+  if(action==='reset')reset()
+  else if(action==='network'){s.online=!s.online;returnToList()}
+  else if(action==='lock'||action==='unlock'){s.locked=action==='lock';returnToList()}
+  else if(action==='privacy'){s.hidden=!s.hidden;returnToList()}
+  else if(action==='revoke'){s.removed=true;returnToList();message='只读成员已被移除，请重新选择账本。'}
+  else if(!s.online||s.locked||s.hidden)return
+  else if(action==='back'){
+    s.page=({list:'private',home:'list',private:'list',review:'bills',export:'audit',invite:'list'})[s.page]||'home'
+    if(s.page==='list')returnToList()
+  }else if(action.startsWith('select')){s.selected=Number(action.at(-1));s.page='home'}
+  else if(action==='list')returnToList()
+  else if(action==='private'){returnToList();s.page='private'}
+  else if(action==='accept'||action==='decline'){s.invited=false;s.joined=action==='accept';returnToList();message=s.joined?'已加入，请选择共享账本。':'已拒绝邀请。'}
+  else if(action==='confirm'){s.posted[s.selected]=true;s.page='bills';message='共享账单已新增。'}
+  else if(action==='share'){s.exported=true;s.page='audit';message='示例文件已核对。预览不会生成文件。'}
+  else s.page=action
+  render(message)
+})
+reset();render()
+</script>
+</body>
+</html>

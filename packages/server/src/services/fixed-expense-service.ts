@@ -77,18 +77,30 @@ export class FixedExpenseService {
 
   list(query: Record<string, unknown> = {}) {
     validate(Object.keys(query).length === 0);
+    return this.withBudget().fixed;
+  }
+
+  withBudget() {
     return this.db.transaction(() => {
       const calculatedAt = this.now();
       const clock = { now: () => calculatedAt };
       const today = dateOnly(calculatedAt);
-      const { month, from, to, usedCents, totalCents, configured } = new MonthlyBudgetService(this.db, clock).get();
+      const { budget, history } = new MonthlyBudgetService(this.db, clock).withHistory();
+      const { month, from, to, usedCents, totalCents, configured } = budget;
       const inMonth = (date: number) => date >= from && date < to;
       const snapshots = new Map<string, number>();
       const occupied = new Map<string, Set<number>>();
       let estimatedCents = 0;
       let actualCents = 0;
+      let pendingCents = 0;
+      let ungeneratedCents = 0;
+      let reviewCount = 0;
       const occurrences = this.occurrences(from, to).map(({ disabled, ...row }) => {
         if (inMonth(row.plannedDate)) {
+          // For budget suggestions replace confirmed estimates with real charges in their
+          // posting month. Unconfirmed amounts are kept separate from those actuals.
+          if (row.status === 'pending') pendingCents = safeCents(pendingCents + row.amountCents);
+          if (row.status === 'confirmed' && row.actualCents === null) reviewCount++;
           if (row.status !== 'ignored') {
             estimatedCents = safeCents(estimatedCents + row.amountCents);
             snapshots.set(row.ruleId, safeCents((snapshots.get(row.ruleId) ?? 0) + row.amountCents));
@@ -114,6 +126,7 @@ export class FixedExpenseService {
         const upcoming = future === null ? [] : dueDatesBetween(rule.frequency, rule.anchorDate, future, to - 1);
         const dates = [...due, ...upcoming].filter(date => inMonth(date) && !occupied.get(rule.id)?.has(date));
         const ungenerated = safeCents(dates.length * rule.amountCents);
+        ungeneratedCents = safeCents(ungeneratedCents + ungenerated);
         estimatedCents = safeCents(estimatedCents + ungenerated);
         const nextDate = due.includes(today) ? today : future;
         const reminderDays = this.reminderDays(rule.id);
@@ -124,8 +137,10 @@ export class FixedExpenseService {
           estimatedCents: safeCents(ungenerated + (snapshots.get(rule.id) ?? 0)),
         };
       });
-      return { userId: this.actorId, calculatedAt, month, from, to, estimatedCents, actualCents,
+      const fixed = { userId: this.actorId, calculatedAt, month, from, to, estimatedCents, actualCents,
         budgetUsedCents: usedCents, budgetTotalCents: configured ? totalCents : null, items, occurrences };
+      const commitments = { actualCents, pendingCents, ungeneratedCents, reviewCount };
+      return { budget, history, fixed, commitments };
     })();
   }
 

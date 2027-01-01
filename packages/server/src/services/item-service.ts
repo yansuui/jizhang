@@ -2,6 +2,16 @@
 import { dateOnly, TYPE_EXPENSE, TYPE_INCOME } from '@jizhang/shared';
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db/index.js';
+import { requireFinancialOperationId, runFinancialOperation } from './financial-operation-store.js';
+import {
+  ITEM_COST_SELECT,
+  itemCosts,
+  itemRefunds,
+  saveItemCost,
+  validateItemCostEdit,
+  type ItemCostDto,
+  type ItemCostRow,
+} from './item-cost.js';
 import {
   ConflictError,
   escapeLikePattern,
@@ -66,6 +76,7 @@ export interface ItemDto {
   readonly heldDays: number;
   readonly netCostCents: number | null;
   readonly dailyCostCents: number | null;
+  readonly cost: ItemCostDto;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -87,6 +98,7 @@ export interface ItemSummaryDto {
   readonly cumulativePurchaseCents: number;
   /** Current daily cost for active/idle items with known prices and non-zero holding time. */
   readonly currentDailyCostCents: number;
+  readonly dailyCostItems: number;
 }
 
 export interface ItemListQuery {
@@ -148,7 +160,12 @@ function optionalCents(value: unknown, field: string): number | null {
 }
 
 function requiredDate(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    !Number.isFinite(dateOnly(value))
+  ) {
     throw new ValidationError(field + ' must be a valid local-date epoch timestamp.');
   }
   return dateOnly(value);
@@ -186,19 +203,32 @@ function daysBetweenLocalDates(startDate: number, endDate: number): number {
   return Math.max(0, Math.round((endUtc - startUtc) / DAY_MS));
 }
 
-function rowToDto(row: ItemRow, now: number): ItemDto {
+const costFields = new Set([
+  'method',
+  'usefulLifeDays',
+  'residualCents',
+  'repairCents',
+  'refundCents',
+]);
+const costEditFields = new Set([
+  ...costFields,
+  'expectedUpdatedAt',
+  'expectedRefundCents',
+  'expectedUserId',
+  'purchasePriceCents',
+  'salePriceCents',
+]);
+
+type ProjectedItemRow = ItemRow & ItemCostRow;
+
+function rowToDto(
+  row: ProjectedItemRow,
+  now: number,
+  refunds: Map<string, number | null>,
+): ItemDto {
   const terminal = row.status === 'sold' || row.status === 'retired';
   const endDate = terminal ? (row.closed_date ?? now) : now;
   const heldDays = daysBetweenLocalDates(row.purchase_date, endDate);
-  let netCostCents: number | null = row.purchase_price_cents;
-  if (row.status === 'sold') {
-    netCostCents =
-      row.purchase_price_cents === null || row.sale_price_cents === null
-        ? null
-        : row.purchase_price_cents - row.sale_price_cents;
-  }
-  const dailyCostCents =
-    netCostCents === null || heldDays === 0 ? null : Math.round(netCostCents / heldDays);
 
   return {
     id: row.id,
@@ -216,11 +246,27 @@ function rowToDto(row: ItemRow, now: number): ItemDto {
     saleTransactionId: row.sale_transaction_id,
     photoUrl: row.has_photo === 1 ? '/api/v1/items/' + encodeURIComponent(row.id) + '/photo' : null,
     heldDays,
-    netCostCents,
-    dailyCostCents,
+    ...itemCosts(row, heldDays, row.status === 'sold' ? row.sale_price_cents : 0, refunds),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function nextItemVersion(row: ItemRow, now: number, input?: Record<string, unknown>): number {
+  if (input && hasOwn(input, 'expectedUpdatedAt')) {
+    const expected = input.expectedUpdatedAt;
+    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
+      throw new ValidationError('请提供有效的物品版本。');
+    }
+    if (expected !== row.updated_at) throw new ConflictError('物品已更新，请刷新后重试。');
+  }
+  return Math.max(now, row.updated_at + 1);
+}
+
+function addItemCents(left: number, right: number): number {
+  const sum = left + right;
+  if (!Number.isSafeInteger(sum)) throw new ValidationError('物品金额合计超出安全整数范围。');
+  return sum;
 }
 
 interface ImageDimensions {
@@ -350,6 +396,10 @@ export class ItemService {
   }
 
   list(query: ItemListQuery = {}): ItemListDto {
+    return this.db.transaction(() => this.listSnapshot(query))();
+  }
+
+  private listSnapshot(query: ItemListQuery): ItemListDto {
     const status =
       query.status === undefined || query.status === '' ? undefined : requireStatus(query.status);
     const category =
@@ -394,35 +444,56 @@ export class ItemService {
     ).total;
     const rows = this.db
       .prepare(
-        'SELECT i.*, EXISTS(SELECT 1 FROM asset_item_photos p WHERE p.item_id = i.id) AS has_photo ' +
+        'SELECT i.*, EXISTS(SELECT 1 FROM asset_item_photos p WHERE p.item_id = i.id) AS has_photo, ' +
+          ITEM_COST_SELECT +
           'FROM asset_items i WHERE ' +
           filter +
           ' ORDER BY i.purchase_date DESC, i.updated_at DESC, i.id LIMIT ? OFFSET ?',
       )
-      .all(...params, limit, offset) as ItemRow[];
+      .all(...params, limit, offset) as ProjectedItemRow[];
     const now = this.now();
-    return { items: rows.map((row) => rowToDto(row, now)), total, limit, offset };
+    const refunds = itemRefunds(this.db, rows, now);
+    return { items: rows.map((row) => rowToDto(row, now, refunds)), total, limit, offset };
   }
 
   summary(): ItemSummaryDto {
+    return this.db.transaction(() => this.summarySnapshot())();
+  }
+
+  private summarySnapshot(): ItemSummaryDto {
     const rows = this.db
-      .prepare('SELECT * FROM asset_items WHERE deleted = 0 ORDER BY id')
-      .all() as ItemRow[];
+      .prepare(
+        'SELECT i.*, ' + ITEM_COST_SELECT + 'FROM asset_items i WHERE i.deleted = 0 ORDER BY i.id',
+      )
+      .all() as ProjectedItemRow[];
     const now = this.now();
+    const refunds = itemRefunds(
+      this.db,
+      rows.filter((row) => row.closed_date === null),
+      now,
+    );
     let activeItems = 0;
     let idleItems = 0;
     let soldItems = 0;
     let retiredItems = 0;
     let cumulativePurchaseCents = 0;
     let currentDailyCostCents = 0;
+    let dailyCostItems = 0;
     for (const row of rows) {
       if (row.status === 'active') activeItems += 1;
       else if (row.status === 'idle') idleItems += 1;
       else if (row.status === 'sold') soldItems += 1;
       else retiredItems += 1;
-      if (row.purchase_price_cents !== null) cumulativePurchaseCents += row.purchase_price_cents;
+      cumulativePurchaseCents = addItemCents(
+        cumulativePurchaseCents,
+        row.purchase_price_cents ?? 0,
+      );
       if (row.status === 'active' || row.status === 'idle') {
-        currentDailyCostCents += rowToDto(row, now).dailyCostCents ?? 0;
+        const daily = rowToDto(row, now, refunds).dailyCostCents;
+        if (daily !== null) {
+          currentDailyCostCents = addItemCents(currentDailyCostCents, daily);
+          dailyCostItems += 1;
+        }
       }
     }
     return {
@@ -433,17 +504,23 @@ export class ItemService {
       retiredItems,
       cumulativePurchaseCents,
       currentDailyCostCents,
+      dailyCostItems,
     };
   }
 
   getById(id: string): ItemDto | undefined {
-    const row = this.db
-      .prepare(
-        'SELECT i.*, EXISTS(SELECT 1 FROM asset_item_photos p WHERE p.item_id = i.id) AS has_photo ' +
-          'FROM asset_items i WHERE i.id = ? AND i.deleted = 0',
-      )
-      .get(id) as ItemRow | undefined;
-    return row === undefined ? undefined : rowToDto(row, this.now());
+    return this.db.transaction(() => {
+      const row = this.db
+        .prepare(
+          'SELECT i.*, EXISTS(SELECT 1 FROM asset_item_photos p WHERE p.item_id = i.id) AS has_photo, ' +
+            ITEM_COST_SELECT +
+            'FROM asset_items i WHERE i.id = ? AND i.deleted = 0',
+        )
+        .get(id) as ProjectedItemRow | undefined;
+      if (row === undefined) return undefined;
+      const now = this.now();
+      return rowToDto(row, now, itemRefunds(this.db, [row], now));
+    })();
   }
 
   getByIdOrThrow(id: string): ItemDto {
@@ -452,8 +529,27 @@ export class ItemService {
     return item;
   }
 
-  create(raw: unknown): ItemDto {
+  create(raw: unknown, sessionUserId?: string): ItemDto {
     const input = recordOf(raw, '物品');
+    if (!hasOwn(input, 'operationId')) {
+      return this.db.transaction(() => this.createItem(input)).immediate();
+    }
+    if (!sessionUserId) throw new ValidationError('请通过登录会话创建物品。');
+    return runFinancialOperation(
+      this.db,
+      {
+        operationId: requireFinancialOperationId(input.operationId),
+        actorId: sessionUserId,
+        method: 'POST',
+        resource: '/api/v1/items',
+        canonicalPayload: input,
+        now: this.now(),
+      },
+      () => ({ statusCode: 201, response: this.createItem(input) }),
+    ).response;
+  }
+
+  private createItem(input: Record<string, unknown>): ItemDto {
     const name = requiredText(input.name, 'name', MAX_ITEM_NAME_LENGTH);
     const category =
       input.category === undefined || input.category === null || input.category === ''
@@ -472,7 +568,25 @@ export class ItemService {
       throw new ValidationError('新物品状态只能是使用中或闲置。');
     }
     const purchaseTransactionId = optionalId(input.purchaseTransactionId, 'purchaseTransactionId');
-    this.assertTransactionLink(purchaseTransactionId, 'purchase');
+    const original = this.assertTransactionLink(purchaseTransactionId, 'purchase');
+    if (
+      hasOwn(input, 'expectedPurchaseUpdatedAt') &&
+      (!original ||
+        original.updatedAt !== input.expectedPurchaseUpdatedAt ||
+        original.amountCents !== purchasePriceCents ||
+        dateOnly(original.date) !== purchaseDate)
+    ) {
+      throw new ConflictError('购入账单已变化，请重新选择。');
+    }
+
+    if (hasOwn(input, 'expectedPurchaseRefundCents')) {
+      const summary = original?.refundSummary;
+      const displayed =
+        summary?.remainingRefundableCents === null ? null : (summary?.attributedRefundCents ?? 0);
+      if (!original || input.expectedPurchaseRefundCents !== displayed) {
+        throw new ConflictError('购入账单的退款已变化，请重新选择。');
+      }
+    }
 
     const id = randomUUID();
     const now = this.now();
@@ -498,12 +612,71 @@ export class ItemService {
         now,
         now,
       );
-    return this.getByIdOrThrow(id);
+    if (hasOwn(input, 'cost')) {
+      const cost = recordOf(input.cost, '物品成本');
+      if (Object.keys(cost).some((key) => !costFields.has(key)))
+        throw new ValidationError('物品成本字段无效。');
+      saveItemCost(this.db, id, input.cost, purchaseTransactionId !== null, now);
+    }
+    const item = this.getByIdOrThrow(id);
+    if (hasOwn(input, 'cost')) validateItemCostEdit(item.purchasePriceCents, item.cost);
+    return item;
+  }
+
+  // Refund splits and another item sharing this purchase can change without bumping updated_at.
+  private checkRefund(row: ItemRow, input: Record<string, unknown>): void {
+    if (
+      hasOwn(input, 'expectedRefundCents') &&
+      input.expectedRefundCents !== this.getByIdOrThrow(row.id).cost.refundCents
+    ) {
+      throw new ConflictError('购入退款已变化，请刷新后重新核对。');
+    }
+  }
+
+  setCost(id: string, raw: unknown): ItemDto {
+    const input = recordOf(raw, '物品成本');
+    if (!hasOwn(input, 'expectedUpdatedAt')) throw new ValidationError('请提供物品版本。');
+    return this.db
+      .transaction(() => {
+        const row = this.requireLiveRow(id);
+        const version = nextItemVersion(row, this.now(), input);
+        this.checkRefund(row, input);
+        if (
+          Object.keys(input).some((key) => !costEditFields.has(key)) ||
+          (hasOwn(input, 'purchasePriceCents') && row.purchase_transaction_id !== null) ||
+          (hasOwn(input, 'salePriceCents') &&
+            (row.status !== 'sold' || row.sale_transaction_id !== null))
+        ) {
+          throw new ValidationError('成本设置只能更正未关联账单的购入金额和售出回收。');
+        }
+        const price = hasOwn(input, 'purchasePriceCents')
+          ? optionalCents(input.purchasePriceCents, 'purchasePriceCents')
+          : row.purchase_price_cents;
+        const proceeds = hasOwn(input, 'salePriceCents')
+          ? optionalCents(input.salePriceCents, 'salePriceCents')
+          : row.sale_price_cents;
+        saveItemCost(this.db, id, input, row.purchase_transaction_id !== null, version);
+        this.db
+          .prepare(
+            'UPDATE asset_items SET purchase_price_cents = ?, sale_price_cents = ?, updated_at = ? WHERE id = ?',
+          )
+          .run(price, proceeds, version, id);
+        const item = this.getByIdOrThrow(id);
+        validateItemCostEdit(item.purchasePriceCents, item.cost);
+        return item;
+      })
+      .immediate();
   }
 
   update(id: string, raw: unknown): ItemDto {
+    return this.db.transaction(() => this.updateItem(id, raw)).immediate();
+  }
+
+  private updateItem(id: string, raw: unknown): ItemDto {
     const input = recordOf(raw, '物品');
+    if (hasOwn(input, 'cost')) throw new ValidationError('请通过物品成本接口修改成本。');
     const current = this.requireLiveRow(id);
+    this.checkRefund(current, input);
     const name = hasOwn(input, 'name')
       ? requiredText(input.name, 'name', MAX_ITEM_NAME_LENGTH)
       : current.name;
@@ -533,6 +706,18 @@ export class ItemService {
       : current.purchase_transaction_id;
     if (purchaseTransactionId !== current.purchase_transaction_id) {
       this.assertTransactionLink(purchaseTransactionId, 'purchase');
+      const { cost } = this.getByIdOrThrow(id);
+      if (cost.refundSource === 'manual' && cost.refundCents !== 0) {
+        throw new ValidationError('关联购入账单前，请先清除手填退款。');
+      }
+      // Attaching/detaching a bill must not convert a derived amount into a manual one.
+      saveItemCost(
+        this.db,
+        id,
+        { ...cost, refundCents: purchaseTransactionId === null ? 0 : null },
+        purchaseTransactionId !== null,
+        nextItemVersion(current, this.now(), input),
+      );
     }
 
     let status = current.status;
@@ -558,7 +743,7 @@ export class ItemService {
       throw new ValidationError('购入日期不能晚于售出或退役日期。');
     }
 
-    const now = this.now();
+    const now = nextItemVersion(current, this.now(), input);
     this.db
       .prepare(
         'UPDATE asset_items SET name = ?, category = ?, brand = ?, model = ?, note = ?, ' +
@@ -582,13 +767,22 @@ export class ItemService {
         now,
         id,
       );
-    return this.getByIdOrThrow(id);
+    const item = this.getByIdOrThrow(id);
+    if (purchasePriceCents !== current.purchase_price_cents) {
+      validateItemCostEdit(item.purchasePriceCents, item.cost);
+    }
+    return item;
   }
 
   sell(id: string, raw: unknown): ItemDto {
+    return this.db.transaction(() => this.sellItem(id, raw)).immediate();
+  }
+
+  private sellItem(id: string, raw: unknown): ItemDto {
     const input = recordOf(raw, '售出信息');
     const current = this.requireLiveRow(id);
     this.assertOpenForClosure(current);
+    this.checkRefund(current, input);
     const closedDate = requiredDate(input.closedDate, 'closedDate');
     this.assertCloseDate(current.purchase_date, closedDate);
     const salePriceCents = optionalCents(input.salePriceCents, 'salePriceCents');
@@ -599,14 +793,26 @@ export class ItemService {
         'UPDATE asset_items SET status = ?, closed_date = ?, sale_price_cents = ?, ' +
           'sale_transaction_id = ?, updated_at = ? WHERE id = ? AND deleted = 0',
       )
-      .run('sold', closedDate, salePriceCents, saleTransactionId, this.now(), id);
+      .run(
+        'sold',
+        closedDate,
+        salePriceCents,
+        saleTransactionId,
+        nextItemVersion(current, this.now(), input),
+        id,
+      );
     return this.getByIdOrThrow(id);
   }
 
   retire(id: string, raw: unknown): ItemDto {
+    return this.db.transaction(() => this.retireItem(id, raw)).immediate();
+  }
+
+  private retireItem(id: string, raw: unknown): ItemDto {
     const input = recordOf(raw, '退役信息');
     const current = this.requireLiveRow(id);
     this.assertOpenForClosure(current);
+    this.checkRefund(current, input);
     const closedDate = requiredDate(input.closedDate, 'closedDate');
     this.assertCloseDate(current.purchase_date, closedDate);
     this.db
@@ -614,7 +820,7 @@ export class ItemService {
         'UPDATE asset_items SET status = ?, closed_date = ?, sale_price_cents = NULL, ' +
           'sale_transaction_id = NULL, updated_at = ? WHERE id = ? AND deleted = 0',
       )
-      .run('retired', closedDate, this.now(), id);
+      .run('retired', closedDate, nextItemVersion(current, this.now(), input), id);
     return this.getByIdOrThrow(id);
   }
 
@@ -627,10 +833,9 @@ export class ItemService {
   }
 
   putPhoto(id: string, mimeType: string, bytes: Buffer): void {
-    this.requireLiveRow(id);
     const validMimeType = validateItemPhotoBytes(mimeType, bytes);
-    const now = this.now();
     const write = this.db.transaction(() => {
+      const now = nextItemVersion(this.requireLiveRow(id), this.now());
       this.db
         .prepare(
           'INSERT INTO asset_item_photos (item_id, mime_type, image_bytes, updated_at) ' +
@@ -642,7 +847,7 @@ export class ItemService {
         .prepare('UPDATE asset_items SET updated_at = ? WHERE id = ? AND deleted = 0')
         .run(now, id);
     });
-    write();
+    write.immediate();
   }
 
   getPhoto(id: string): ItemPhoto | undefined {
@@ -654,14 +859,14 @@ export class ItemService {
   }
 
   removePhoto(id: string): void {
-    this.requireLiveRow(id);
     const remove = this.db.transaction(() => {
+      const now = nextItemVersion(this.requireLiveRow(id), this.now());
       this.db.prepare('DELETE FROM asset_item_photos WHERE item_id = ?').run(id);
       this.db
         .prepare('UPDATE asset_items SET updated_at = ? WHERE id = ? AND deleted = 0')
-        .run(this.now(), id);
+        .run(now, id);
     });
-    remove();
+    remove.immediate();
   }
 
   private requireLiveRow(id: string): ItemRow {
@@ -688,7 +893,7 @@ export class ItemService {
     }
   }
 
-  private assertTransactionLink(id: string | null, purpose: 'purchase' | 'sale'): void {
+  private assertTransactionLink(id: string | null, purpose: 'purchase' | 'sale') {
     if (id === null) return;
     const transaction = this.transactions.getById(id);
     if (transaction === undefined) {
@@ -703,6 +908,7 @@ export class ItemService {
         purpose === 'purchase' ? '购入账单必须是支出。' : '售出账单必须是收入。',
       );
     }
+    return transaction;
   }
 }
 

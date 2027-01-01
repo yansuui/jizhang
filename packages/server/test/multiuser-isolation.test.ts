@@ -192,6 +192,22 @@ describe('private account route ownership', () => {
     expect((await request(member, 'GET', path)).json().items).toHaveLength(1);
   });
 
+  it('isolates investment events, values, cash and receipts by authenticated user', async () => {
+    const path = '/api/v1/investments';
+    const account = (await request(member, 'GET', path)).json().accounts[0];
+    const input = { accountId: account.id, expectedUserId: memberId, expectedAccountUpdatedAt: account.updatedAt,
+      date: NOW, kind: 'buy', name: '示例组合', quantityMicros: 1000000, amountCents: 200, feeCents: 1,
+      priceCents: 0, operationId: randomUUID(), expectedRevision: 0 };
+    expect((await request(member, 'POST', path, input)).statusCode).toBe(201);
+    expect((await request(owner, 'POST', path, input)).statusCode).toBe(409);
+    expect((await request(owner, 'GET', path)).json()).toMatchObject({ userId: ownerId, items: [], revision: 0 });
+    expect((await request(owner, 'GET', '/api/v1/accounts/balances')).json().investmentValueCents).toBeUndefined();
+    expect((await request(member, 'GET', '/api/v1/accounts/balances')).json()).toMatchObject({
+      investmentValueCents: 201, items: [{ investmentCashCents: -201 }],
+    });
+    expect((await request(owner, 'GET', '/api/v1/financial-planning/operations/' + input.operationId)).statusCode).toBe(404);
+  });
+
   it('isolates loan positions, events and receipts by authenticated user', async () => {
     const path = '/api/v1/loans';
     const account = (await request(member, 'GET', path)).json().accounts[0];
@@ -246,6 +262,83 @@ describe('private account route ownership', () => {
     expect((await request(owner, 'GET', path)).json()).toMatchObject({ total: 1, revision: 0, settings: { enabled: true } });
     expect((await request(member, 'GET', path)).json()).toMatchObject({ total: 0, revision: 2, settings });
     expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(-100_000);
+  });
+
+  it('isolates budget recommendations, confirmations and receipts by login and private ledger', async () => {
+    const path = '/api/v1/budget/suggestions';
+    for (const index of [6, 7, 8]) {
+      const bill = { date: new Date(2026, index, 5).getTime(), type: 0, amountCents: 4321,
+        categoryId: 'builtin-expense-food', accountId: 'builtin-default-account' };
+      expect((await request(member, 'POST', '/api/v1/transactions', bill)).statusCode).toBe(201);
+    }
+    const page = (await request(member, 'GET', path)).json();
+    expect(page.options).toEqual([{ choice: 'mean', referenceCents: 4321, totalCents: 4321 }]);
+    expect((await request(owner, 'GET', path)).json().options).toEqual([]);
+    const scope = { expectedUserId: memberId, month: page.month, revision: page.revision };
+    const body = { ...scope, operationId: randomUUID(), choice: 'mean', expectedRevision: 0,
+      categoryTotalCents: 0, totalCents: 4321 };
+    expect((await request(member, 'PUT', path, body)).statusCode).toBe(200);
+    for (const expectedUserId of [memberId, ownerId]) {
+      expect((await request(owner, 'PUT', path, { ...body, expectedUserId })).statusCode).toBe(409);
+      expect((await request(owner, 'POST', '/api/v1/ai/budget-suggestions', { ...scope, expectedUserId })).statusCode).toBe(409);
+    }
+    expect((await request(owner, 'GET', '/api/v1/financial-planning/operations/' + body.operationId)).statusCode).toBe(404);
+    expect((await request(owner, 'GET', '/api/v1/budget/monthly')).json().revision).toBe(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('reads spending health from the current private ledger only, without AI or writes', async () => {
+    const month = '2026-10';
+    const path = '/api/v1/stats/spending-health?month=' + month;
+    await request(member, 'POST', '/api/v1/transactions', { date: NOW, type: 0, amountCents: 4321,
+      categoryId: 'builtin-expense-food', accountId: 'builtin-default-account' });
+    await request(member, 'PUT', '/api/v1/budget/monthly', { month, expectedRevision: 0, totalCents: 5000, categories: [] });
+    const data = (await request(member, 'GET', path)).json();
+    expect(data.userId).toBe(memberId);
+    expect(data.points.at(-1)).toMatchObject({ expenseCents: 4321, budget: { remainingCents: 679 },
+      liabilities: { changeCents: 4321 } });
+    const empty = (await request(owner, 'GET', path)).json();
+    expect(empty.userId).toBe(ownerId);
+    expect(empty.points.at(-1)).toMatchObject({ expenseCents: 0, budget: null, liabilities: { changeCents: 0 } });
+    expect((await request(owner, 'GET', path + '&userId=' + memberId)).statusCode).toBe(400);
+    expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(-4321);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('isolates monthly reports, budget deviations and selected evidence between personal ledgers', async () => {
+    const month = '2026-10';
+    const path = '/api/v1/stats/monthly-report?month=' + month;
+    await request(member, 'POST', '/api/v1/transactions', { date: NOW, type: 0, amountCents: 4321,
+      categoryId: 'builtin-expense-food', accountId: 'builtin-default-account' });
+    await request(member, 'PUT', '/api/v1/budget/monthly', { month, expectedRevision: 0, totalCents: 5000, categories: [] });
+    const report = (await request(member, 'GET', path)).json();
+    expect(report).toMatchObject({ userId: memberId, summary: { expenseCents: 4321 }, budget: { remainingCents: 679 } });
+    expect((await request(owner, 'GET', path)).json()).toMatchObject({ userId: ownerId, activeDays: 0, budget: null });
+    for (const expectedUserId of [ownerId, memberId]) {
+      const res = await request(owner, 'POST', '/api/v1/ai/monthly-report', { month, expectedUserId, revision: report.revision });
+      expect(res.statusCode).toBe(409);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('binds personal spending analysis, exact pages and AI confirmation to the session ledger', async () => {
+    const path = '/api/v1/stats/spending-habits';
+    const bill = { date: NOW, type: 0, amountCents: 4321, categoryId: 'builtin-expense-food', accountId: 'builtin-default-account' };
+    const id = (await request(member, 'POST', '/api/v1/transactions', bill)).json().id;
+    const report = (await request(member, 'GET', path + '?kind=month')).json();
+    const other = (await request(owner, 'GET', path + '?kind=month')).json();
+    expect(report).toMatchObject({ userId: memberId, total: { current: { amountCents: 4321 } } });
+    expect(other).toMatchObject({ userId: ownerId, total: { current: { count: 0 } } });
+    const page = path + '/entries?kind=month&group=all&side=current&at=' + NOW + '&revision=' + report.revision;
+    expect((await request(member, 'GET', page)).json().items[0].id).toBe(id);
+    expect((await request(owner, 'GET', page)).statusCode).toBe(409);
+    for (const expectedUserId of [memberId, ownerId]) {
+      const result = await request(owner, 'POST', '/api/v1/ai/spending-habits', {
+        expectedUserId, kind: 'month', at: NOW, revision: report.revision,
+      });
+      expect(result.statusCode).toBe(409);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('isolates annual coverage and net asset changes even with identical default account IDs', async () => {
@@ -561,6 +654,30 @@ describe('private account route ownership', () => {
     expect(check.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 0 });
     expect(check.prepare('SELECT actor_id FROM financial_fund_grant_revisions').get()).toEqual({ actor_id: memberId });
     closeDatabase(check);
+  });
+
+  it('isolates inventory cost settings, versions and creation receipts between users', async () => {
+    const root = '/api/v1/items';
+    const operationId = randomUUID();
+    const input = { expectedUserId: memberId, operationId, name: '示例相机', purchasePriceCents: 10_000,
+      purchaseDate: NOW - 10 * 86_400_000 };
+    expect((await request(owner, 'POST', root, input)).statusCode).toBe(409);
+    const created = await request(member, 'POST', root, input);
+    expect(created.statusCode).toBe(201);
+    const { id, updatedAt } = created.json();
+    const path = root + '/' + id + '/cost';
+    const cost = { expectedUserId: memberId, expectedUpdatedAt: updatedAt, expectedRefundCents: 0,
+      refundCents: 2_000, repairCents: 500, method: 'straightLine', usefulLifeDays: 100, residualCents: 1_000 };
+    expect((await request(member, 'PUT', path, { ...cost, expectedUserId: ownerId })).statusCode).toBe(409);
+    expect((await request(owner, 'PUT', path, { ...cost, expectedUserId: ownerId })).statusCode).toBe(404);
+    expect((await request(member, 'PUT', path, cost)).json()).toMatchObject({ dailyCostCents: 850 });
+    const receipt = '/api/v1/financial-planning/operations/' + operationId;
+    expect((await request(owner, 'GET', receipt)).statusCode).toBe(404);
+    expect((await request(member, 'GET', receipt)).json().response.id).toBe(id);
+    expect((await request(owner, 'GET', root + '/summary')).json())
+      .toMatchObject({ totalItems: 0, currentDailyCostCents: 0, userId: ownerId });
+    expect((await request(member, 'GET', root + '/summary')).json())
+      .toMatchObject({ totalItems: 1, currentDailyCostCents: 850, costVersion: 1, userId: memberId });
   });
 
   it('isolates item details and photo bytes as well as worker status/cancel/results, surviving app restart', async () => {

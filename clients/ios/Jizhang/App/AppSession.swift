@@ -163,6 +163,7 @@ final class AppSession: ObservableObject {
 
     func signOut() async {
         guard !isBusy, let client = api else { return }
+        client.endFamilySession()
         client.offlineBills?.deactivate()
         backgroundVerifyTask?.cancel()
         backgroundVerifyTask = nil

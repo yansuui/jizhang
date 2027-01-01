@@ -47,6 +47,24 @@ export class MonthlyBudgetService {
     return [{ categoryId: null, limitCents: config.totalCents }, ...config.categories];
   }
 
+  /** Compare a report's gross expenses to this month's limits without computing forecasts. */
+  deviations(month: string, report: ReturnType<StatsService['report']>) {
+    return this.compareLimits(this.read(this.month(month)), report);
+  }
+
+  private compareLimits(config: BudgetConfig, report: ReturnType<StatsService['report']>) {
+    if (!config.revision) return null;
+    const compare = (limitCents: number, usedCents: number) =>
+      ({ limitCents, usedCents, remainingCents: safeCents(limitCents - usedCents) });
+    const amounts = new Map(report.expenseCategories.map(item => [item.categoryId, item.amountCents]));
+    const lookup = this.db.prepare('SELECT name FROM categories WHERE id = ?');
+    const categories = config.categories.map(({ categoryId, limitCents }) => {
+      const row = lookup.get(categoryId) as { name: string } | undefined;
+      return { categoryId, name: row?.name ?? '历史分类', ...compare(limitCents, amounts.get(categoryId) ?? 0) };
+    });
+    return { revision: config.revision, ...compare(config.totalCents, report.summary.expenseCents), categories };
+  }
+
   save(input: Record<string, unknown>) {
     const month = this.month(input['month']);
     if (Object.keys(input).some((key) => !['month', 'expectedRevision', 'totalCents', 'categories', 'payDay'].includes(key))) {
@@ -90,6 +108,11 @@ export class MonthlyBudgetService {
   }
 
   get(value?: unknown) {
+    return this.withHistory(value).budget;
+  }
+
+  /** Keep the trend from the same read that supplied this month's gross expense. */
+  withHistory(value?: unknown) {
     const month = this.month(value);
     return this.db.transaction(() => {
       const config = this.read(month);
@@ -112,12 +135,9 @@ export class MonthlyBudgetService {
         };
       };
       const totals = metrics(config.totalCents, report.summary.expenseCents, 'total', '月预算');
-      const categories = config.categories.map((entry) => {
-        const actual = report.expenseCategories.find((item) => item.categoryId === entry.categoryId);
-        const category = this.db.prepare('SELECT name FROM categories WHERE id = ?').get(entry.categoryId) as { name: string } | undefined;
-        const name = category?.name ?? '历史分类';
-        return { ...entry, name, ...metrics(entry.limitCents, actual?.amountCents ?? 0, entry.categoryId, name) };
-      });
+      const categories = (this.compareLimits(config, report)?.categories ?? []).map(({ categoryId, name, limitCents, usedCents }) => ({
+        categoryId, name, limitCents, ...metrics(limitCents, usedCents, categoryId, name),
+      }));
       let daysUntilPayDay: number | null = null;
       if (config.payDay !== null && now >= from && now < to) {
         const today = new Date(now + 8 * 3_600_000);
@@ -128,7 +148,7 @@ export class MonthlyBudgetService {
         if (pay < startToday) pay = Date.UTC(year, index + 1, Math.min(config.payDay, new Date(Date.UTC(year, index + 2, 0)).getUTCDate()));
         daysUntilPayDay = Math.round((pay - startToday) / DAY);
       }
-      return {
+      const budget = {
         month, revision: config.revision, configured: config.revision > 0,
         totalCents: config.totalCents, payDay: config.payDay, daysUntilPayDay,
         from, to, daysRemaining, ...totals, categories,
@@ -136,6 +156,7 @@ export class MonthlyBudgetService {
         alerts: config.revision === 0 ? [] : alerts,
         basis: 'gross-expense' as const,
       };
+      return { budget, history: report.trend.items.filter(item => item.month < month).slice(-3) };
     })();
   }
 }

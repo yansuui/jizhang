@@ -74,7 +74,13 @@ import UIKit
 @MainActor struct LedgerItemsView: View {
     let api: APIClient
     @StateObject private var summary = LedgerResource<LedgerItemSummary>()
-    @StateObject private var store = LedgerReadListStore<LedgerItem>()
+    @StateObject private var store = LedgerReadListStore<LedgerItemRow>()
+    @ObservedObject private var privacy = HomePrivacyStore.shared
+    @Environment(\.jizhangAccountScope) private var scope
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var creating = false
+
+    private var editorUser: String? { summary.value?.editorUser(scope: scope, server: api.baseURL) }
 
     @State private var statusFilter: ItemFilter = .all
     @State private var displayMode: DisplayMode = .grid
@@ -111,8 +117,15 @@ import UIKit
         case stickers
     }
 
+    private var emptyHint: String {
+        if !store.items.isEmpty { return "可以切换上方状态标签查看其他物品。" }
+        if privacy.isBalanceHidden { return "先在首页显示金额，即可新增物品。" }
+        if editorUser == nil { return "请先更新服务端并刷新物品概览。" }
+        return "点右上角的加号登记购入金额，查看日均成本。"
+    }
+
     private var filteredItems: [LedgerItem] {
-        store.items.filter { statusFilter.matches($0.status) }
+        store.items.map(\.item).filter { statusFilter.matches($0.status) }
     }
 
     var body: some View {
@@ -136,7 +149,7 @@ import UIKit
                     if store.hasLoaded && filteredItems.isEmpty && !store.loading {
                         LedgerEmptyView(
                                 title: store.items.isEmpty ? "暂无物品" : "该状态下暂无物品",
-                                message: store.items.isEmpty ? "记录拥有的数码、装备或好物，即可查看日均成本。" : "可以切换上方状态标签查看其它物品。",
+                                message: emptyHint,
                                 symbol: "shippingbox"
                         )
                     } else if !filteredItems.isEmpty {
@@ -184,10 +197,26 @@ import UIKit
         .jizhangSoftScrollEdge()
         .navigationTitle("物品")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if editorUser != nil && !privacy.isBalanceHidden {
+                    Button { creating = true } label: { Image(systemName: "plus") }.accessibilityLabel("新增物品")
+                }
+            }
+        }
+        .sheet(isPresented: $creating) {
+            if let editorUser {
+                LedgerItemEditor(api: api, userID: editorUser, draft: LedgerItemDraft(action: .create),
+                                 metadata: store.metadata)
+            }
+        }
         .task { await loadSummary() }
         .task { await loadList() }
         .refreshable { await loadSummary(); await loadList() }
         .onReceive(api.$ledgerRevision.dropFirst()) { _ in
+            Task { await loadSummary(); await loadList() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             Task { await loadSummary(); await loadList() }
         }
     }
@@ -204,11 +233,14 @@ import UIKit
                     StatusBadgePill(title: "共 \(value.totalItems) 件", color: palette.accent)
                 }
 
-                HStack(spacing: 18) {
+                let layout = textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    : AnyLayout(HStackLayout(spacing: 18))
+                layout {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("累计购入金额").font(.caption).foregroundStyle(.secondary)
                         RollingMoneyText(
-                            text: LedgerFormat.money(value.cumulativePurchaseCents),
+                            text: HomePrivacyPresentation.money(value.cumulativePurchaseCents, hidden: privacy.isBalanceHidden),
                             font: .system(.title2, design: .rounded).weight(.bold),
                             color: .primary,
                             minimumScaleFactor: 0.75
@@ -219,7 +251,7 @@ import UIKit
                     VStack(alignment: .leading, spacing: 4) {
                         Text("当前每日成本").font(.caption).foregroundStyle(.secondary)
                         RollingMoneyText(
-                            text: LedgerFormat.money(value.currentDailyCostCents) + "/天",
+                            text: value.dailyText(hidden: privacy.isBalanceHidden),
                             font: .system(.title2, design: .rounded).weight(.bold),
                             color: palette.readableTint(palette.accent, minimumContrast: 4.5),
                             minimumScaleFactor: 0.75
@@ -230,16 +262,26 @@ import UIKit
 
                 Divider().opacity(0.6)
 
-                HStack(spacing: 10) {
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 10),
+                                    count: textSize.isAccessibilitySize ? 2 : 4)
+                LazyVGrid(columns: columns, spacing: 10) {
                     statusColumn(title: "在用", count: value.activeItems, total: totalCount, color: palette.itemStatusColor(.active))
                     statusColumn(title: "闲置", count: value.idleItems, total: totalCount, color: palette.itemStatusColor(.idle))
                     statusColumn(title: "售出", count: value.soldItems, total: totalCount, color: palette.itemStatusColor(.sold))
                     statusColumn(title: "退役", count: value.retiredItems, total: totalCount, color: palette.itemStatusColor(.retired))
                 }
 
-                Text("购入金额是物品记录统计，不是账户资产。每日成本由服务端按已知价格和持有时间计算。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                if let count = value.dailyCostItems, !privacy.isBalanceHidden {
+                    Text("在用和闲置共 \(value.activeItems + value.idleItems) 件，其中 \(count) 件计入当前每日成本。购入金额不计入账户资产。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if editorUser == nil {
+                    Text("请升级服务端并重新登录，再新增物品或设置折旧。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if privacy.isBalanceHidden {
+                    Text("金额已隐藏。新增物品或编辑成本前，请先在首页显示金额。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
         } else if summary.loading {
             LedgerLoadingView(title: "正在读取物品概览…")
@@ -306,11 +348,11 @@ import UIKit
     }
 
     private func itemCardGrid(palette: AppThemePalette) -> some View {
-        let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: textSize.isAccessibilitySize ? 1 : 2)
         return LazyVGrid(columns: columns, spacing: 12) {
             ForEach(filteredItems) { item in
                 NavigationLink {
-                    LedgerItemDetailView(api: api, itemID: item.id, metadata: store.metadata)
+                    LedgerItemDetailView(api: api, itemID: item.id, metadata: store.metadata, summary: summary)
                 } label: {
                     itemGridCard(item, palette: palette)
                 }
@@ -321,7 +363,6 @@ import UIKit
 
     private func itemGridCard(_ item: LedgerItem, palette: AppThemePalette) -> some View {
         let statusColor = palette.itemStatusColor(item.status)
-        let milestoneProgress = min(1.0, Double(max(0, item.heldDays)) / 365.0)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 ItemThumbnailView(api: api, item: item, size: 52, sticker: false)
@@ -334,23 +375,27 @@ import UIKit
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
-                Text(item.purchasePriceCents.map { LedgerFormat.money($0) } ?? "价格未知")
+                Text(privacy.isBalanceHidden ? "••••" : item.purchasePriceCents.map(LedgerFormat.wrappingMoney) ?? "价格未知")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .lineLimit(2).minimumScaleFactor(0.75)
                 Text("已持有 \(item.heldDays) 天").font(.caption2).foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.dailyCostCents.map { LedgerFormat.money($0) + "/天" } ?? "成本未知")
+                Text(item.dailyText(hidden: privacy.isBalanceHidden))
                     .font(.system(.subheadline, design: .rounded).weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(palette.readableTint(palette.accent, minimumContrast: 4.5))
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.75)
 
-                CursorProgressBar(progress: milestoneProgress, tint: statusColor, height: 5.5, showCursor: true)
+                if !privacy.isBalanceHidden, let lifetime = item.cost?.usefulLifeDays {
+                    CursorProgressBar(progress: min(1, Double(item.heldDays) / Double(lifetime)),
+                                      tint: statusColor, height: 5.5, showCursor: true)
+                        .accessibilityLabel("已持有 \(item.heldDays) 天，预计使用 \(lifetime) 天")
+                }
 
                 Text(item.category.isEmpty ? "未分类" : item.category)
                     .font(.caption2)
@@ -369,15 +414,11 @@ import UIKit
     }
 
     private func stickerShowcaseGrid(palette: AppThemePalette) -> some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12)
-        ]
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: textSize.isAccessibilitySize ? 1 : 3)
         return LazyVGrid(columns: columns, spacing: 18) {
             ForEach(filteredItems) { item in
                 NavigationLink {
-                    LedgerItemDetailView(api: api, itemID: item.id, metadata: store.metadata)
+                    LedgerItemDetailView(api: api, itemID: item.id, metadata: store.metadata, summary: summary)
                 } label: {
                     stickerTile(item, palette: palette)
                 }
@@ -406,11 +447,11 @@ import UIKit
                 Text(item.status.title)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(palette.readableTint(statusColor, on: palette.elevatedRow, minimumContrast: 4.5))
-                Text(item.dailyCostCents.map { LedgerFormat.money($0) + "/天" } ?? "成本未知")
+                Text(item.dailyText(hidden: privacy.isBalanceHidden))
                     .font(.caption2.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(palette.readableTint(palette.accent, on: palette.elevatedRow, minimumContrast: 4.5))
-                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .lineLimit(2).minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 5)
@@ -419,7 +460,15 @@ import UIKit
         }
     }
 
-    private func loadSummary() async { await summary.load { try await api.request("/items/summary") } }
+    private func loadSummary() async {
+        await summary.load {
+            let result: LedgerItemSummary = try await api.request("/items/summary")
+            if let id = result.userId, scope != api.baseURL.absoluteString + "|" + id {
+                throw LedgerDataError.invalidResponse
+            }
+            return result
+        }
+    }
     private func loadList() async { await store.reload(api: api, path: "/items", paginated: true, needsMetadata: true) }
 }
 
@@ -513,6 +562,10 @@ private struct StickerCutoutImage: View {
     let api: APIClient
     let itemID: String
     let metadata: LedgerMetadata
+    @ObservedObject var summary: LedgerResource<LedgerItemSummary>
+    @ObservedObject private var privacy = HomePrivacyStore.shared
+    @Environment(\.jizhangAccountScope) private var scope
+    @State private var editing: LedgerItemDraft?
     @StateObject private var resource = LedgerResource<LedgerItem>()
     @State private var selectedBill: LedgerBillSelection?
 
@@ -539,12 +592,12 @@ private struct StickerCutoutImage: View {
                                     Text(item.name).font(.title3.weight(.bold)).multilineTextAlignment(.center)
                                     StatusBadgePill(title: item.status.title, color: statusColor)
                                     RollingMoneyText(
-                                        text: item.dailyCostCents.map { LedgerFormat.money($0) + "/天" } ?? "暂不可计算",
+                                        text: item.dailyText(hidden: privacy.isBalanceHidden),
                                         font: .system(size: 30, weight: .bold, design: .rounded),
                                         color: palette.readableTint(palette.accent, minimumContrast: 4.5),
                                         minimumScaleFactor: 0.75
                                     )
-                                    Text("总价：" + (item.purchasePriceCents.map { LedgerFormat.money($0) } ?? "未记录") + " · 已用 \(item.heldDays) 天")
+                                    Text("持有 \(item.heldDays) 天")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .monospacedDigit()
@@ -553,27 +606,9 @@ private struct StickerCutoutImage: View {
                             .frame(maxWidth: .infinity)
                         }
 
-                        LedgerCard {
-                            LedgerSectionHeading(title: "持有与成本")
-                            HStack(spacing: 12) {
-                                LedgerMetric(title: "购入金额", value: item.purchasePriceCents.map { LedgerFormat.money($0) } ?? "未记录")
-                                LedgerMetric(title: "持有天数", value: "\(item.heldDays) 天")
-                                LedgerMetric(title: "净成本", value: item.netCostCents.map { LedgerFormat.money($0) } ?? "未知", tint: palette.readableTint(palette.accent, minimumContrast: 4.5))
-                            }
-                            CursorProgressBar(
-                                progress: min(1.0, Double(max(0, item.heldDays)) / 365.0),
-                                tint: statusColor,
-                                height: 7,
-                                showCursor: true
-                            )
-                            Divider().opacity(0.6)
-                            LedgerFieldRow(title: "购入日期", value: LedgerFormat.date(item.purchaseDate))
-                            if let date = item.closedDate {
-                                LedgerFieldRow(title: "结束日期", value: LedgerFormat.date(date))
-                            }
-                            if let cents = item.salePriceCents {
-                                LedgerFieldRow(title: "售出金额", value: LedgerFormat.money(cents))
-                            }
+                        LedgerItemCostCard(item: item, hidden: privacy.isBalanceHidden,
+                                           editable: editorUser != nil && !resource.loading && resource.error == nil) { action in
+                            editing = LedgerItemDraft(action: action, item: item)
                         }
 
                         LedgerCard {
@@ -581,10 +616,10 @@ private struct StickerCutoutImage: View {
                             LedgerFieldRow(title: "分类", value: item.category.isEmpty ? "未分类" : item.category)
                             if !item.brand.isEmpty { LedgerFieldRow(title: "品牌", value: item.brand) }
                             if !item.model.isEmpty { LedgerFieldRow(title: "型号", value: item.model) }
-                            if !item.note.isEmpty { LedgerFieldRow(title: "备注", value: item.note) }
+                            if !privacy.isBalanceHidden && !item.note.isEmpty { LedgerFieldRow(title: "备注", value: item.note) }
                         }
 
-                        if item.purchaseTransactionId != nil || item.saleTransactionId != nil {
+                        if !privacy.isBalanceHidden, item.purchaseTransactionId != nil || item.saleTransactionId != nil {
                             LedgerCard {
                                 LedgerSectionHeading(title: "关联账单")
                                 VStack(spacing: 8) {
@@ -652,8 +687,18 @@ private struct StickerCutoutImage: View {
         .task { await load() }
         .refreshable { await load() }
         .onReceive(api.$ledgerRevision.dropFirst()) { _ in Task { await load() } }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            Task { await load() }
+        }
         .sheet(item: $selectedBill) { bill in
-            LedgerBillDetailSheet(api: api, transactionID: bill.id, metadata: metadata)
+            if !privacy.isBalanceHidden {
+                LedgerBillDetailSheet(api: api, transactionID: bill.id, metadata: metadata)
+            }
+        }
+        .sheet(item: $editing) { draft in
+            if let editorUser {
+                LedgerItemEditor(api: api, userID: editorUser, draft: draft, metadata: metadata)
+            }
         }
     }
 
@@ -674,5 +719,12 @@ private struct StickerCutoutImage: View {
         .background(palette.elevatedRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func load() async { await resource.load { try await api.request("/items/" + LedgerURL.segment(itemID)) } }
+    private var editorUser: String? { summary.value?.editorUser(scope: scope, server: api.baseURL) }
+
+    private func load() async {
+        await resource.load {
+            let item: LedgerItem = try await api.request("/items/" + LedgerURL.segment(itemID))
+            return try item.validated(for: itemID)
+        }
+    }
 }

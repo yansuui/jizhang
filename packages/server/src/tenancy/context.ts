@@ -5,6 +5,12 @@ import { closeDatabase, initializeDatabase, openDatabase, type Db } from '../db/
 import type { IdentityStore } from '../identity/store.js';
 import { requireUserId, UnauthorizedError } from '../plugins/auth.js';
 
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    ledgerScope?: 'identity' | 'personal' | 'space';
+  }
+}
+
 export interface TenantLifecycle {
   onClose(close: () => Promise<void> | void): void;
   whileBusy(check: () => boolean): void;
@@ -185,6 +191,10 @@ export function registerTenantHooks(app: FastifyInstance, tenants: TenantContext
   // A socket can disappear while an awaited provider call is still using the DB.
   // Release only after BOTH the handler and its response/stream have finished.
   app.addHook('onRoute', (route) => {
+    // Auth/admin routes were installed before this hook. All existing business
+    // routes default to personal. Only trusted route configuration selects storage.
+    if (route.config?.ledgerScope && route.config.ledgerScope !== 'personal') return;
+    route.config = { ...route.config, ledgerScope: 'personal' };
     const handler = route.handler;
     route.handler = async function (request, reply) {
       try { return await handler.call(this, request, reply); }
@@ -192,8 +202,7 @@ export function registerTenantHooks(app: FastifyInstance, tenants: TenantContext
     };
   });
   app.addHook('preHandler', async (request, reply) => {
-    const pathname = request.url.split('?', 1)[0] ?? '';
-    if (request.routeOptions.url === undefined || !pathname.startsWith('/api/v1/') || pathname === '/api/v1/health' || pathname.startsWith('/api/v1/auth/') || pathname.startsWith('/api/v1/admin/')) return;
+    if (request.routeOptions.config?.ledgerScope !== 'personal') return;
     const release = await tenants.lease(request);
     reply.raw.once('finish', release);
     reply.raw.once('close', release);

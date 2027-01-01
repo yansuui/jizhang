@@ -23,6 +23,13 @@ import { AiConfigService } from '../services/ai-config-service.js';
 import { AiProviderService } from '../services/ai-provider-service.js';
 import type { AiProviderConfigInput } from '../services/ai-types.js';
 import { AiSpendingOperationNotFoundError, AiSpendingRunNotFoundError } from '../services/ai-types.js';
+import { requireUserId } from '../plugins/auth.js';
+import { ValidationError } from '../services/transaction-errors.js';
+import { recommendBudget } from '../services/ai-budget-suggestions.js';
+import { BudgetSuggestionService } from '../services/budget-suggestion-service.js';
+import { analyzeSpendingHabits } from '../services/ai-spending-habits.js';
+import { MonthlyReportService } from '../services/monthly-report-service.js';
+import { SpendingHabitsService } from '../services/spending-habits-service.js';
 import { MonthlyEvaluationService } from '../services/monthly-evaluation-service.js';
 import { AiTransactionService } from '../services/ai-transaction-service.js';
 import { AiBillOcrService } from '../services/ai-bill-ocr-service.js';
@@ -109,6 +116,31 @@ export async function registerAiRoutes(
       return reply.send(await billOcr.parse(bodyRecord(request)));
     },
   );
+
+  app.post<{ Querystring: Record<string, unknown> }>('/api/v1/ai/spending-habits', async (request, reply) => {
+    if (Object.keys(request.query).length) throw new ValidationError('请在正文中提交报表范围。');
+    const { options, config, provider } = getServices(request);
+    const service = new SpendingHabitsService(options.db, requireUserId(request), options.now);
+    return reply.header('Cache-Control', 'no-store').send(
+      await analyzeSpendingHabits(service, config, provider, bodyRecord(request)),
+    );
+  });
+
+  app.post<{ Querystring: Record<string, unknown> }>('/api/v1/ai/budget-suggestions', async (request, reply) => {
+    if (Object.keys(request.query).length) throw new ValidationError('请在正文中确认本月预算建议。');
+    const { options, config, provider } = getServices(request);
+    const service = new BudgetSuggestionService(options.db, requireUserId(request), options.now);
+    return reply.header('Cache-Control', 'no-store').send(
+      await recommendBudget(service, config, provider, bodyRecord(request)),
+    );
+  });
+
+  app.post<{ Querystring: Record<string, unknown> }>('/api/v1/ai/monthly-report', async (request, reply) => {
+    if (Object.keys(request.query).length) throw new ValidationError('请在正文中提交月报范围。');
+    const { options, monthly } = getServices(request);
+    const service = new MonthlyReportService(options.db, requireUserId(request), options.now);
+    return reply.header('Cache-Control', 'no-store').send(await monthly.reviewReport(service, bodyRecord(request)));
+  });
 
   app.post('/api/v1/ai/monthly-evaluation', async (_request, reply: FastifyReply) => {
       const { monthly } = getServices(_request);
