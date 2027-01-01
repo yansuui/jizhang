@@ -1020,6 +1020,7 @@ extension XCTestCase {
     /// A child controller keeps the requested viewport even when the simulator resizes its scene window.
     @MainActor
     func captureJizhangPreview<Content: View>(_ name: String, ready: XCTestExpectation? = nil,
+                                            bottomReady: XCTestExpectation? = nil,
                                             wrapsInNavigationStack: Bool = true,
                                             size: CGSize = CGSize(width: 375, height: 812),
                                             appearance: UIUserInterfaceStyle = .unspecified,
@@ -1041,6 +1042,7 @@ extension XCTestCase {
                 if wrapsInNavigationStack { NavigationStack { content() } }
                 else { content() }
             }
+                .environment(\.scenePhase, .active)
                 .environment(\.horizontalSizeClass, .compact)
                 .environment(\.verticalSizeClass, size.width > size.height ? .compact : .regular)
                 .tint(Color(uiColor: AppThemePreset.lime.dynamicAccentUIColor))
@@ -1069,11 +1071,11 @@ extension XCTestCase {
             add(attachment)
         }
         attach(name)
-        guard captureBottom else { return }
+        guard captureBottom || bottomReady != nil else { return }
 
         func verticalList(in view: UIView) -> UIScrollView? {
             if let scroll = view as? UIScrollView, scroll.isScrollEnabled, scroll.bounds.height > 0,
-               scroll.contentSize.height > scroll.bounds.inset(by: scroll.adjustedContentInset).height {
+               bottomReady != nil || scroll.contentSize.height > scroll.bounds.inset(by: scroll.adjustedContentInset).height {
                 return scroll
             }
             for child in view.subviews {
@@ -1083,14 +1085,27 @@ extension XCTestCase {
         }
         let list = try XCTUnwrap(verticalList(in: controller.view), "Expected scrollable content in \(name)")
         let start = list.contentOffset.y
-        // List replaces offscreen row estimates as the footer comes into view.
-        for _ in 0..<8 {
-            let end = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
-            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: end), animated: false)
-            try await Task.sleep(for: .milliseconds(100))
-            controller.view.layoutIfNeeded()
-            if abs(list.bounds.maxY - list.adjustedContentInset.bottom - list.contentSize.height) <= 1 { break }
+        @MainActor func scrollToEnd() async throws {
+            // List replaces offscreen row estimates as the footer comes into view.
+            for _ in 0..<8 {
+                let end = max(-list.adjustedContentInset.top,
+                              list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+                list.setContentOffset(CGPoint(x: list.contentOffset.x, y: end), animated: false)
+                try await Task.sleep(for: .milliseconds(100))
+                controller.view.layoutIfNeeded()
+                if abs(list.bounds.maxY - list.adjustedContentInset.bottom - list.contentSize.height) <= 1 { break }
+            }
         }
+        try await scrollToEnd()
+        if let bottomReady {
+            // A lazy List section can start its fixture request only after scrolling into view.
+            await fulfillment(of: [bottomReady], timeout: 10)
+            try await Task.sleep(for: .milliseconds(500))
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            try await scrollToEnd()
+        }
+        guard captureBottom else { return }
         XCTAssertGreaterThan(list.contentOffset.y, start, name)
         XCTAssertEqual(list.bounds.maxY - list.adjustedContentInset.bottom, list.contentSize.height, accuracy: 1, name)
         attach(name + "-bottom")
@@ -1166,6 +1181,27 @@ private final class ScreenPreviewProtocol: URLProtocol {
 
 extension LedgerLoanTests {
     @MainActor func testLoansAt375PointsWithPrivacyAndLargeText() async throws {
+        var page = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(Self.page.utf8)) as? [String: Any])
+        let original = try XCTUnwrap((page["items"] as? [[String: Any]])?.first)
+        let count = 8
+        page["items"] = (0..<count).map { index in
+            var loan = original
+            let id = "preview-loan-\(index)"
+            loan["id"] = id
+            loan["counterparty"] = "示例联系人 \(index + 1)"
+            loan["repayments"] = (original["repayments"] as? [[String: Any]])?.map { originalPayment in
+                var payment = originalPayment
+                payment["id"] = "preview-repayment-\(index)"
+                payment["loanId"] = id
+                payment["interestTransactionId"] = "preview-interest-\(index)"
+                return payment
+            }
+            return loan
+        }
+        page["payableCents"] = 70_000 * count
+        let preview = try JSONSerialization.data(withJSONObject: page)
+        XCTAssertTrue(try JSONDecoder().decode(LedgerLoanBook.self, from: preview).valid)
+        let payload = String(decoding: preview, as: UTF8.self)
         let api = try api()
         let privacy = HomePrivacyStore.shared
         let previous = privacy.isBalanceHidden
@@ -1177,7 +1213,7 @@ extension LedgerLoanTests {
                 XCTAssertEqual(request.httpMethod, "GET")
                 XCTAssertEqual(request.url?.path, "/api/v1/loans")
                 ready.fulfill()
-                return try Self.respond(request, Self.page)
+                return try Self.respond(request, payload)
             }
             try await captureJizhangPreview(hidden ? "loans-private-large-dark" : "loans-375",
                                             ready: ready, appearance: hidden ? .dark : .light, captureBottom: hidden) {
@@ -1191,6 +1227,25 @@ extension LedgerLoanTests {
 
 extension LedgerInstallmentTests {
     @MainActor func testInstallmentsAt375PointsWithPrivacyAndLargeText() async throws {
+        var page = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(Self.page.utf8)) as? [String: Any])
+        let original = try XCTUnwrap((page["items"] as? [[String: Any]])?.first)
+        page["items"] = (0..<8).map { index in
+            var plan = original
+            let id = "preview-plan-\(index)"
+            plan["id"] = id
+            plan["purchaseId"] = "preview-purchase-\(index)"
+            plan["payments"] = (original["payments"] as? [[String: Any]])?.map { originalPayment in
+                var payment = originalPayment
+                payment["planId"] = id
+                payment["transferId"] = "preview-transfer-\(index)"
+                payment["feeTransactionId"] = "preview-fee-\(index)"
+                return payment
+            }
+            return plan
+        }
+        let preview = try JSONSerialization.data(withJSONObject: page)
+        XCTAssertTrue(try JSONDecoder().decode(LedgerInstallmentBook.self, from: preview).valid)
+        let payload = String(decoding: preview, as: UTF8.self)
         let api = try api()
         let privacy = HomePrivacyStore.shared
         let previous = privacy.isBalanceHidden
@@ -1202,7 +1257,7 @@ extension LedgerInstallmentTests {
                 XCTAssertEqual(request.httpMethod, "GET")
                 XCTAssertEqual(request.url?.path, "/api/v1/installments")
                 ready.fulfill()
-                return try Self.respond(request, Self.page)
+                return try Self.respond(request, payload)
             }
             try await captureJizhangPreview(hidden ? "installments-private-large-dark" : "installments-375",
                                             ready: ready, appearance: hidden ? .dark : .light, captureBottom: hidden) {
@@ -1222,19 +1277,21 @@ extension SavingsGoalTests {
         defer { privacy.isBalanceHidden = previous; api.invalidate() }
         for hidden in [false, true] {
             privacy.isBalanceHidden = hidden
-            let ready = expectation(description: "Savings history")
+            let ready = expectation(description: "Savings overview")
+            let historyReady = expectation(description: "Savings history after scrolling")
             CoreMockURLProtocol.setHandler { request in
                 XCTAssertEqual(request.httpMethod, "GET")
                 if request.url?.path == "/api/v1/financial-goals" {
+                    ready.fulfill()
                     return try Self.respond(request, Self.page)
                 }
                 XCTAssertEqual(request.url?.path, "/api/v1/financial-goals/entries")
                 XCTAssertTrue(request.url?.query?.contains("goal=reserve") == true)
-                ready.fulfill()
+                historyReady.fulfill()
                 return try Self.respond(request, Self.entries)
             }
             try await captureJizhangPreview(hidden ? "savings-private-large-dark" : "savings-375", ready: ready,
-                                            appearance: hidden ? .dark : .light, captureBottom: hidden) {
+                                            bottomReady: historyReady, appearance: hidden ? .dark : .light, captureBottom: hidden) {
                 SavingsGoalView(api: api).environment(\.dynamicTypeSize, hidden ? .accessibility1 : .large)
             }
         }
