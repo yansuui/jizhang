@@ -91,6 +91,53 @@ describe('private account route ownership', () => {
     expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(0);
   });
 
+  it('replays an offline create without undoing deletion or double-counting a restored bill', async () => {
+    const options = (await request(member, 'GET', '/api/v1/offline/bill-options')).json();
+    const account = options.accounts[0];
+    const category = options.categories.find((item: { id: string }) => item.id === 'builtin-expense-food');
+    const payload = {
+      operationId: randomUUID(), expectedUserId: memberId, accountId: account.id, categoryId: category.id,
+      expectedAccountUpdatedAt: account.updatedAt, expectedCategoryUpdatedAt: category.updatedAt,
+      type: 0, amountCents: 1234, date: NOW, note: '', tags: [], fundPurpose: null, isRefund: false, refundLinkedTxIds: [],
+    };
+    const url = '/api/v1/offline/transactions';
+    const created = await request(member, 'POST', url, payload);
+    expect(created.statusCode).toBe(201);
+    const { id } = created.json();
+    const detail = '/api/v1/transactions/' + id;
+    const restore = '/api/v1/trash/' + id + '/restore';
+    const receipt = '/api/v1/financial-planning/operations/' + payload.operationId;
+
+    async function checkLedger(session: string, visible: boolean) {
+      const expenseCents = visible ? payload.amountCents : 0;
+      const entries = await request(session, 'GET', '/api/v1/ledger-entries');
+      expect(entries.json()).toMatchObject({
+        total: visible ? 1 : 0, items: visible ? [{ id }] : [], summary: { expenseCents },
+      });
+      const report = await request(session, 'GET', '/api/v1/stats/report?kind=month&month=2026-10');
+      expect(report.json().summary).toMatchObject({ expenseCents, incomeCents: 0 });
+      const balances = await request(session, 'GET', '/api/v1/accounts/balances');
+      expect(balances.json().totalBalanceCents).toBe(visible ? -payload.amountCents : 0);
+    }
+
+    await checkLedger(member, true);
+    expect((await request(member, 'DELETE', detail)).statusCode).toBe(204);
+    await checkLedger(member, false);
+    expect((await request(owner, 'GET', receipt)).statusCode).toBe(404);
+    expect((await request(owner, 'POST', restore)).statusCode).toBe(404);
+    expect((await request(owner, 'POST', url, payload)).statusCode).toBe(409);
+    await checkLedger(owner, false);
+
+    // A retry returns the original receipt. Only an explicit restore may bring the bill back.
+    expect((await request(member, 'GET', receipt)).json().response).toEqual(created.json());
+    expect((await request(member, 'POST', url, payload)).json()).toEqual(created.json());
+    await checkLedger(member, false);
+    expect((await request(member, 'POST', restore)).statusCode).toBe(200);
+    expect((await request(member, 'POST', url, payload)).json()).toEqual(created.json());
+    await checkLedger(member, true);
+    expect((await request(owner, 'GET', detail)).statusCode).toBe(404);
+  });
+
   it('isolates offline edits, source snapshots and receipts between accounts', async () => {
     const options = (await request(member, 'GET', '/api/v1/offline/bill-options')).json();
     const category = options.categories.find((item: { id: string }) => item.id === 'builtin-income-other');
