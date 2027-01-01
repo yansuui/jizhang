@@ -55,6 +55,45 @@ import SwiftUI
     private var canAct: Bool { !hidden && store.writable && (month == nil || month == store.list?.first.month) }
 
     var body: some View {
+        alertList
+            .task(id: (month ?? "current") + ":" + String(api.ledgerRevision)) { await reload() }
+            .refreshable { await reload() }
+            .onChange(of: phase) { _, value in
+                if value == .background { ignoring = nil; bill = nil }
+                if value == .active { Task { await reload() } }
+            }
+            .onChange(of: hidden) { _, value in
+                if value { editor = nil; ignoring = nil; bill = nil }
+            }
+            .sheet(item: $editor) { selected in
+                SpendingAlertEditor(page: selected.page) { change in submit(change) }
+            }
+            .sheet(item: $bill) { selected in
+                LedgerReadOnlyBill(api: api, id: selected.id).id(api.identity)
+            }
+            .confirmationDialog("忽略这条提醒？", isPresented: ignoreConfirmationPresented,
+                                titleVisibility: .visible, presenting: ignoring) { (change: SpendingAlertWrite) in
+                ignoreConfirmationActions(change)
+            } message: { (_: SpendingAlertWrite) in
+                Text("只隐藏这条提醒。原账单和账户余额保持不变。")
+            }
+    }
+
+    private var ignoreConfirmationPresented: Binding<Bool> {
+        Binding<Bool>(
+            get: { ignoring != nil },
+            set: { isPresented in
+                if !isPresented { ignoring = nil }
+            }
+        )
+    }
+
+    @ViewBuilder private func ignoreConfirmationActions(_ change: SpendingAlertWrite) -> some View {
+        Button("确认忽略") { _ = submit(change) }.disabled(!canAct)
+        Button("取消", role: .cancel) {}
+    }
+
+    private var alertList: some View {
         let palette = preset.palette(for: colorScheme)
         List {
             overview
@@ -81,27 +120,6 @@ import SwiftUI
                 .disabled(!canAct).accessibilityIdentifier("spendingAlerts.settings")
             }
         }
-        .task(id: (month ?? "current") + ":" + String(api.ledgerRevision)) { await reload() }
-        .refreshable { await reload() }
-        .onChange(of: phase) { _, value in
-            if value == .background { ignoring = nil; bill = nil }
-            if value == .active { Task { await reload() } }
-        }
-        .onChange(of: hidden) { _, value in
-            if value { editor = nil; ignoring = nil; bill = nil }
-        }
-        .sheet(item: $editor) { selected in
-            SpendingAlertEditor(page: selected.page) { change in submit(change) }
-        }
-        .sheet(item: $bill) { selected in
-            LedgerReadOnlyBill(api: api, id: selected.id).id(api.identity)
-        }
-        .confirmationDialog("忽略这条提醒？", isPresented: Binding(
-            get: { ignoring != nil }, set: { if !$0 { ignoring = nil } }
-        ), titleVisibility: .visible, presenting: ignoring) { change in
-            Button("确认忽略") { _ = submit(change) }.disabled(!canAct)
-            Button("取消", role: .cancel) {}
-        } message: { Text("只隐藏这条提醒。原账单和账户余额保持不变。") }
     }
 
     private func reload() async { await store.load(month: month, scope: scope) }

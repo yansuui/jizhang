@@ -77,8 +77,11 @@ describe('spending alerts', () => {
   });
 
   it('distinguishes CSV replay from two distinct date-only purchases and links both originals', async () => {
-    const original = spend(2_500, start, { note: '只在原单显示' });
-    const second = spend(2_500, start + 60_000);
+    // CSV uses the deployment's local calendar; stay inside December in both UTC and Beijing.
+    const purchaseDate = new Date(2026, 11, 2, 12).getTime();
+    const importedDate = new Date(2026, 11, 2).getTime();
+    const original = spend(2_500, purchaseDate, { note: '只在原单显示' });
+    const second = spend(2_500, purchaseDate + 60_000);
     const csv = new PortabilityService(db, { dataDir: '.' });
     const data = csv.exportTransactionsCsv();
     db.prepare('DELETE FROM transactions').run();
@@ -86,7 +89,7 @@ describe('spending alerts', () => {
     const page = await list();
     // The regular CSV format preserves dates, not times. Equal timestamps are ordered by bill ID.
     expect(page.items).toMatchObject([{ kind: 'duplicate', amountCents: 2_500, baselineCents: null,
-      transactions: [original.id, second.id].sort().map(id => ({ id, date: start })) }]);
+      transactions: [original.id, second.id].sort().map(id => ({ id, date: importedDate })) }]);
     expect(JSON.stringify(page)).not.toContain('只在原单显示');
     for (const source of page.items[0].transactions) {
       const bill = (await get('/api/v1/transactions/' + source.id)).json();
