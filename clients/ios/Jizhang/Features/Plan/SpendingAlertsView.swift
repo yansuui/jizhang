@@ -95,7 +95,7 @@ import SwiftUI
 
     private var alertList: some View {
         let palette = preset.palette(for: colorScheme)
-        List {
+        return List {
             overview
             if let message = store.error {
                 Section {
