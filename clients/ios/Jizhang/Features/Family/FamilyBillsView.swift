@@ -87,7 +87,7 @@ import SwiftUI
                 if visible { store.acknowledgeReview(ticket) }
             }
             Button("取消", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("这笔操作仍可能已生效。结束后将清除本次查询编号，不会重新提交。")
         }
     }
