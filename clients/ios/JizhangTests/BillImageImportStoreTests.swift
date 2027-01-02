@@ -116,6 +116,26 @@ final class BillImageImportStoreTests: XCTestCase {
         }
     }
 
+    func testPaymentCaptureChecksEachVoucherIndependentlyAndAlwaysBlocksSensitiveScreens() {
+        let payment = "微 信 | 支 付 凭 证\n￥12.50\n收款方 | 示例商户\n申请退款"
+        let refund = "退款 | 到账通知\n退款金额 | ￥5.00"
+        let transfer = "转 账 | 通 知\n￥15.00"
+        XCTAssertNoThrow(try PaymentCapture.validate([payment, refund, transfer].joined(separator: "\n")))
+        XCTAssertThrowsError(try PaymentCapture.validate([refund, transfer].joined(separator: "\n")))
+        XCTAssertThrowsError(try PaymentCapture.validate([payment, refund, "支 付 | 密 码"].joined(separator: "\n"))) {
+            XCTAssertEqual($0 as? PaymentCaptureError, .sensitive)
+        }
+        XCTAssertThrowsError(try PaymentCapture.validate("账单\n示例商铺 | -9.00\n12月19日 07:45 | 支付失败"))
+        XCTAssertThrowsError(try PaymentCapture.validate("微信支付\n支付凭证\n￥9.00\n收款方 | 示例商铺\n交易失败"))
+        XCTAssertNoThrow(try PaymentCapture.validate("账单\n示例商铺 | -9.00\n12月19日 07:45 | 微信支付"))
+        XCTAssertTrue(PaymentCapture.hasSpecialPayment("转 账 | 通 知"))
+        XCTAssertFalse(PaymentCapture.hasSpecialPayment(payment))
+        let pending = payment.replacingOccurrences(of: "申请退款", with: "已申请退款")
+        XCTAssertTrue(PaymentCapture.hasSpecialPayment(pending))
+        XCTAssertThrowsError(try PaymentCapture.validate(pending))
+        XCTAssertThrowsError(try PaymentCapture.validate([pending, transfer].joined(separator: "\n")))
+    }
+
     func testPaymentCaptureReviewsSeveralRowsWithoutSharingAnAccountOrSavingAutomatically() async throws {
         let suite = "payment-test-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

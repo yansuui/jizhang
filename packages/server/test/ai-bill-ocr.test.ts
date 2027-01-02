@@ -277,6 +277,79 @@ describe('POST /api/v1/ai/bill-ocr/parse', () => {
     expect(items[1]).toMatchObject({ note: '示例餐厅', amountCents: 2360, date: Date.parse('2026-12-21T12:00:00+08:00') });
   });
 
+  it('keeps a date with its own row when Vision puts a payment method beside it and the next amount above its merchant', async () => {
+    await configureProvider();
+    const { items } = await parseScreens([
+      '微 信 | 支 付 账 单', '示例餐厅 | -18.00', '今天 11:30 | 微信零钱',
+      '-30.00', '示例书店', '12月20日 10:15 | 储蓄卡',
+      '示例小店 | 5.20', '昨天 08:01 | 微信零钱',
+      '示例商铺 | -9.00', '12月19日 07:45 | 支付失败',
+    ].join('\n'), '账单\n示例餐厅 | -18.00\n今天 11:30');
+    expect(items.map((i) => [i.note, i.amountCents, i.type, i.date])).toEqual([
+      ['示例餐厅', 1800, 0, Date.parse('2026-12-22T11:30:00+08:00')],
+      ['示例书店', 3000, 0, Date.parse('2026-12-20T10:15:00+08:00')],
+      ['示例小店', 520, null, Date.parse('2026-12-21T08:01:00+08:00')],
+      ['示例餐厅', 1800, 0, Date.parse('2026-12-22T11:30:00+08:00')],
+    ]);
+    expect(items.every((i) => i.accountId === null && !i.defaultSelected)).toBe(true);
+    expect(items[3]?.duplicateInBatch?.matchedCandidateId).toBe(items[0]?.candidateId);
+  });
+
+  it('separates consecutive vouchers with split headings and ignores intervening refund and transfer messages', async () => {
+    await configureProvider();
+    const { items } = await parseScreens([
+      '微 信 | 支 付 凭 证', '￥12.50', '收款方 | 示例商户', '付款时间 | 2026年12月20日 10:15', '申请退款',
+      '退款 | 到账通知', '退款金额 | ￥5.00',
+      '转 账 | 通 知', '￥15.00', '交易时间 | 2026年12月21日 09:00',
+      '微 信 | 支 付 凭 证', '￥20.50', '收款方 | 示例商户乙', '付款时间 | 15:00',
+    ].join('\n'));
+    expect(items).toMatchObject([
+      { note: '示例商户', amountCents: 1250, date: Date.parse('2026-12-20T10:15:00+08:00') },
+      { note: '示例商户乙', amountCents: 2050, date: null, defaultSelected: false },
+    ]);
+  });
+
+  it('does not turn a failed list row or transfer notice into a payment when the model returns one', async () => {
+    await configureProvider();
+    fetchResponder = () => chatJson({ items: [{
+      type: 'expense', amountYuan: '9.00', note: '示例商铺', date: '2026-12-19 07:45',
+      categoryId: 'builtin-expense-food', accountId: 'builtin-default-account',
+    }] });
+    const { items } = await parseScreens(
+      '账单\n示例商铺 | -9.00\n12月19日 07:45 | 支付失败',
+      '微信支付\n转 账 | 通 知\n￥9.00\n交易时间 | 2026年12月19日 07:45',
+      '微信支付\n支付凭证\n￥9.00\n收款方 | 示例商铺\n交易关闭',
+    );
+    expect(items).toEqual([]);
+  });
+
+  it('retains the clock when date and time are in separate columns, including a third status column', async () => {
+    await configureProvider();
+    const { items } = await parseScreens(
+      '账单\n示例餐厅 | -9.00\n12月20日 | 08:15:16\n示例书店 | -6.00\n12月19日 | 15:27 | 微信零钱',
+    );
+    expect(items.map((i) => i.date)).toEqual([
+      Date.parse('2026-12-20T08:15:16+08:00'),
+      Date.parse('2026-12-19T15:27:00+08:00'),
+    ]);
+  });
+
+  it('keeps refunds and transfers in the status column separate from ordinary payments', async () => {
+    await configureProvider();
+    const { items } = await parseScreens([
+      '微信支付账单', '示例餐厅 | -8.00', '今天 08:00 | 已全额退款',
+      '示例餐厅 | +8.00', '今天 09:00 | 退款到账',
+      '示例商户 | -12.00', '今天 09:30 | 转账成功',
+      '示例小店 | +1.00', '今天 09:45 | 退款',
+      '示例书店 | -9.50', '今天 10:00',
+    ].join('\n'), '微信支付\n支付凭证\n￥19.00\n收款方 | 示例餐厅\n已申请退款');
+    expect(items).toMatchObject([
+      { note: '示例餐厅', amountCents: 800, type: 1, isRefundCandidate: true, defaultSelected: false },
+      { note: '示例小店', amountCents: 100, type: 1, isRefundCandidate: true, defaultSelected: false },
+      { note: '示例书店', amountCents: 950, type: 0, isRefundCandidate: false },
+    ]);
+  });
+
   it('reads a title-cropped voucher even when the displayed payment card made the source hint bank', async () => {
     await configureProvider();
     const response = await app.inject({

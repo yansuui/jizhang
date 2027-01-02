@@ -410,8 +410,8 @@ final class BillImageImportStore: ObservableObject {
                 if reviewItems.isEmpty, let first = response.items.first {
                     throw first.note.contains("转账") ? PaymentCaptureError.transfer : PaymentCaptureError.refund
                 }
-                let text = payloads[0].ocrText.replacingOccurrences(of: "申请退款", with: "")
-                skippedSpecialPayments = reviewItems.count < response.items.count || text.contains("转账") || text.contains("退款")
+                skippedSpecialPayments = reviewItems.count < response.items.count ||
+                    PaymentCapture.hasSpecialPayment(payloads[0].ocrText)
             }
             metadata = loadedMeta.forBillReview
             imageResults = response.imageResults

@@ -37,17 +37,29 @@ struct PaymentCapture: Identifiable, Equatable {
         if starts.count > 1 {
             for (start, end) in zip(starts, starts.dropFirst() + [lines.count]) {
                 let card = lines[start..<end].joined()
-                if !card.contains("退款") && !card.contains("转账") && hasPaymentResult(card) { return }
+                if !hasSpecialPayment(card) && hasPaymentResult(card) { return }
             }
         }
         if ["转账成功", "转账给", "转账详情", "转账时间", "转账金额", "向对方转账", "已转账", "转账说明",
             "转账凭证", "转账通知"].contains(where: text.contains) {
             throw PaymentCaptureError.transfer
         }
-        if ["退款成功", "已退款", "退款到账", "退款详情", "退款金额", "退款凭证"].contains(where: text.contains) {
+        if refundMarkers.contains(where: text.contains) {
             throw PaymentCaptureError.refund
         }
         guard hasPaymentResult(text) else { throw PaymentCaptureError.unrecognized }
+    }
+
+    private static let refundMarkers = ["退款成功", "已退款", "已全额退款", "已部分退款", "已申请退款",
+                                        "退款中", "退款到账", "退款详情", "退款金额", "退款凭证"]
+    private static let incompletePayment = ["待支付", "待付款", "支付失败", "付款失败", "交易失败",
+                                            "交易关闭", "已取消", "已撤销", "确认支付"]
+
+    static func hasSpecialPayment(_ text: String) -> Bool {
+        let content = text.filter { !$0.isWhitespace && $0 != "|" && $0 != "｜" }
+        // Check statuses first: 已申请退款 is a real status, 申请退款 alone is a button.
+        return content.contains("转账") || refundMarkers.contains(where: content.contains)
+            || content.replacingOccurrences(of: "申请退款", with: "").contains("退款")
     }
 
     private static func hasBillRow(_ lines: [String]) -> Bool {
@@ -76,9 +88,12 @@ struct PaymentCapture: Identifiable, Equatable {
             } else if index > 0 && (name.isEmpty || dateCaption) {
                 name = lines[index - 1]
             }
+            let caption = amountFirst ? below : next
+            let row = hasDate(caption) ? name + caption : name
             guard name.contains(where: \.isLetter),
-                  !["微信支付", "账单", "支出", "收入", "合计", "余额", "优惠", "退款", "转账", "还款", "提现",
-                    "待支付", "待付款", "支付失败", "付款失败", "交易关闭"].contains(where: name.contains) else { continue }
+                  !["微信支付", "账单", "支出", "收入", "合计", "余额", "优惠"].contains(where: name.contains),
+                  !["退款", "转账", "还款", "提现"].contains(where: row.contains),
+                  !incompletePayment.contains(where: row.contains) else { continue }
             return true
         }
         return false
@@ -90,7 +105,7 @@ struct PaymentCapture: Identifiable, Equatable {
                        "支付凭证", "付款凭证", "支付通知", "商户消费", "收款成功", "收款凭证"]
         let wechatResult = text.contains("微信支付") && ["完成", "查看详情", "交易对象", "支付时间", "商户名称"]
             .contains(where: text.contains)
-        return !["待支付", "待付款", "支付失败", "付款失败", "交易关闭", "确认支付"].contains(where: text.contains)
+        return !incompletePayment.contains(where: text.contains)
             && (markers.contains(where: text.contains) || wechatResult)
             && text.range(of: #"¥\d|\d元|\d\.\d{1,2}|(?:支付金额|实付金额|付款金额):?\d"#,
                           options: .regularExpression) != nil

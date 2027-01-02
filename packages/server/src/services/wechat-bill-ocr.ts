@@ -16,10 +16,37 @@ const VOUCHER = /^(?:微信)?(?:支付凭证|付款凭证|收款凭证|支付通
 const SPECIAL_MESSAGE = /^(?:微信)?(?:退款凭证|退款到账通知|转账凭证|转账通知)/;
 const SUMMARY = /^(?:本月|\d{1,2}月 *|今日|今天|本周|总|累计|全部)?(?:支出|收入)|合计|汇总|总计|结余|余额|额度|笔数|优惠|抵扣|立减|积分|原价|订单金额|商品金额/;
 const EXCLUDED = /转账|提现|零钱充值|信用卡还款|零钱通(?:转入|转出)|理财(?:申购|赎回)|工资发放|交易关闭|交易失败|支付失败|付款失败|待支付|待付款|已取消|已撤销/;
+const REFUND_STATUS = /已(?:全额|部分|申请)?退款|退款(?:中|金额|成功|到账|凭证|详情)/;
 const MONEY = /^(?:¥ *)?(\d{1,3}(?:,\d{3})+|\d{1,14})(?: *\. *(\d{1,2}))? *元?$/;
 const LIST_MONEY = /(?:¥ *)?([+-]) *((?:¥ *)?(?:\d{1,3}(?:,\d{3})+|\d{1,14}) *\. *\d{1,2} *元?)$/;
 const UNSIGNED_COLUMN = / ((?:¥ *)?(?:\d{1,3}(?:,\d{3})+|\d{1,14}) *\. *\d{2} *元?)$/;
 const WHEN = /^(?:(今天|昨天|前天)|(?:(\d{4})[年/.-])?(\d{1,2})[月/.-](\d{1,2})日?)(?:[ T]*(\d{1,2}:\d{2}(?::\d{2})?))?$/;
+
+interface OcrLine {
+  readonly text: string;
+  /** List content without a method or status beside the transaction time. */
+  readonly caption: string;
+}
+
+function normalizeLine(line: string): OcrLine {
+  const columns = line.split('|').map((part) => part.trim().replace(/[ \t]+/g, ' ')
+    .replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, '')).filter(Boolean);
+  const text = columns.join(' ');
+  // Only collapse column gaps inside a recognized heading. Keep the boundary
+  // between field labels and values, and between merchants and amounts.
+  const heading = text.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, '');
+  const isHeading = heading === '微信支付' || LIST_HEADER.test(heading) ||
+    VOUCHER.test(heading) || SPECIAL_MESSAGE.test(heading);
+  // The date and clock may themselves occupy two columns. Drop only a
+  // trailing label, never the clock or a right-aligned transaction amount.
+  const prefix = columns.slice(0, -1).join(' ');
+  const last = columns.at(-1) ?? '';
+  const hasDetail = WHEN.test(prefix) && /^\p{L}/u.test(last) && !WHEN.test(last);
+  return {
+    text: isHeading ? heading : text,
+    caption: hasDetail ? prefix : text,
+  };
+}
 
 function cents(value: string): number | null {
   const parts = MONEY.exec(value);
@@ -53,13 +80,15 @@ function merchant(value: string): boolean {
     !/^(?:微信支付|微信$|完成|查看|返回|(?:支付|付款|交易|收款)(?:时间|金额|方式|单号)|实付|商户单号|订单号|账单详情|服务通知|更多服务|零钱$|\d{4}年)/.test(value);
 }
 
-function listRows(lines: string[], today: string, header: boolean): WechatBillRow[] {
+function listRows(lines: OcrLine[], today: string, header: boolean) {
   const rows: WechatBillRow[] = [];
+  const rejected = new Set<OcrLine>();
   let period: { year: string; month: number } | undefined;
-  for (const [i, line] of lines.entries()) {
+  for (const [i, entry] of lines.entries()) {
+    const line = entry.text;
     const month = /^(\d{4})年(\d{1,2})月(?!\d)/.exec(line);
     if (month) period = { year: month[1]!, month: Number(month[2]) };
-    const next = lines[i + 1] ?? '';
+    const next = lines[i + 1]?.caption ?? '';
     // A faint minus can disappear. Require both list and date evidence before
     // accepting an unsigned amount, and leave the direction for manual review.
     const signed = LIST_MONEY.exec(line);
@@ -72,24 +101,32 @@ function listRows(lines: string[], today: string, header: boolean): WechatBillRo
     // of its own, or next to the smaller time caption below the merchant.
     const left = line.slice(0, money.index).trim();
     const caption = dateLabel(left, today, period);
-    let note = left && !caption ? left : lines[i - 1] ?? '';
-    let below = next;
-    if (!left && !merchant(note) && merchant(next) && dateLabel(lines[i + 2] ?? '', today, period)) {
+    let note = left && !caption ? left : lines[i - 1]?.caption ?? '';
+    let below = lines[i + 1];
+    if (!left && !merchant(note) && merchant(next) && dateLabel(lines[i + 2]?.caption ?? '', today, period)) {
       // The top of a large amount can be above its merchant's Vision box.
       note = next;
-      below = lines[i + 2]!;
+      below = lines[i + 2];
     }
     const inline = / (今天|昨天|前天|\d{1,4}[年月/.-]\d.*)$/.exec(note);
     const inlineDate = inline && dateLabel(inline[0], today, period);
     if (inline && inlineDate) note = note.slice(0, inline.index);
-    if (!merchant(note) || EXCLUDED.test(note) || LIST_MONEY.test(note)) continue;
+    if (!merchant(note) || LIST_MONEY.test(note)) continue;
     const type = signed ? (signed[1] === '-' ? TYPE_EXPENSE : TYPE_INCOME) : null;
-    const isRefundCandidate = /退款|退回/.test(note);
-    if (isRefundCandidate && type !== TYPE_INCOME) continue;
-    const date = caption ?? inlineDate ?? dateLabel(below, today, period);
+    let date = caption ?? inlineDate;
+    let status = '';
+    if (!date && below) {
+      date = dateLabel(below.caption, today, period);
+      if (date) status = below.text;
+    }
+    const isRefundCandidate = /退款|退回/.test(note) || REFUND_STATUS.test(status) || / (退款|退回)$/.test(status);
+    if (EXCLUDED.test(note) || EXCLUDED.test(status) || (isRefundCandidate && type !== TYPE_INCOME)) {
+      rejected.add(entry);
+      continue;
+    }
     rows.push({ type, amountCents, note, date, isRefundCandidate });
   }
-  return rows;
+  return { rows, rejected };
 }
 
 /** Read only within this card. A field's value can be in the next Vision box. */
@@ -100,7 +137,6 @@ function field(lines: string[], label: RegExp): string {
 }
 
 function voucher(lines: string[], today: string): WechatBillRow | null {
-  if (lines.some((line) => EXCLUDED.test(line) || /已退款|退款(?:金额|成功|到账|凭证|详情)|确认支付/.test(line))) return null;
   const income = lines.some((line) => /收款凭证|收款成功/.test(line));
   // Do not turn an explicitly positive amount on an expense card into a debit.
   const unsigned = (value: string) => value.replace(income ? /^(¥ *)?\+ */ : /^(¥ *)?- */, '$1');
@@ -135,10 +171,9 @@ function voucher(lines: string[], today: string): WechatBillRow | null {
 }
 
 export function wechatBillRows(text: string, source: AiBillOcrSourceHint, today: string) {
-  const lines = text.normalize('NFKC').replace(/[−﹣]/g, '-').split(/\r\n?|\n/)
-    .map((line) => line.replace(/[ \t]+/g, ' ').replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, '')
-      .replace(/[ |]+/g, ' ').trim())
-    .filter(Boolean);
+  const layout = text.normalize('NFKC').replace(/[−﹣]/g, '-').split(/\r\n?|\n/)
+    .map(normalizeLine).filter((line) => line.text);
+  const lines = layout.map((line) => line.text);
   const wechat = lines.some((line) => /微信(?:支付|收款|账单)/.test(line));
   const croppedVoucher = lines.some((line) => /^(支付|付款)凭证/.test(line)) &&
     lines.some((line) => /^(收款方|交易对象|查看账单详情)/.test(line));
@@ -148,13 +183,13 @@ export function wechatBillRows(text: string, source: AiBillOcrSourceHint, today:
   const header = lines.some((line) => LIST_HEADER.test(line));
   const starts = lines.flatMap((line, i) => VOUCHER.test(line) || SPECIAL_MESSAGE.test(line) ? [i] : []);
   if (header || starts.length === 0) {
-    const rows = listRows(lines, today, header);
+    const { rows, rejected } = listRows(layout, today, header);
     if (rows.length && (header || wechat || source === 'wechat' || rows.some((r) => r.date))) {
       return { rows, cropped: !header && !wechat };
     }
     if (header && !starts.length) {
-      const amounts = lines.filter((line) => /\d\.\d{2}/.test(line) && !WHEN.test(line));
-      if (amounts.length && amounts.every((line) => SUMMARY.test(line) || EXCLUDED.test(line))) {
+      const amounts = layout.filter((line) => /\d\.\d{2}/.test(line.text) && !WHEN.test(line.caption));
+      if (amounts.length && amounts.every((line) => rejected.has(line) || SUMMARY.test(line.text) || EXCLUDED.test(line.text))) {
         return { rows: [], cropped: false };
       }
     }
@@ -169,9 +204,17 @@ export function wechatBillRows(text: string, source: AiBillOcrSourceHint, today:
   }
   if (!starts.length) return null;
   const rows: WechatBillRow[] = [];
+  let rejected = 0;
   for (const [i, start] of starts.entries()) {
-    const row = voucher(lines.slice(start, starts[i + 1]), today);
+    const card = lines.slice(start, starts[i + 1]);
+    if (card.some((line) => EXCLUDED.test(line) || REFUND_STATUS.test(line) || line.includes('确认支付'))) {
+      rejected++;
+      continue;
+    }
+    const row = voucher(card, today);
     if (row) rows.push(row);
   }
-  return rows.length ? { rows, cropped: false } : null;
+  // Explicit exclusions are authoritative. Only fall back to the model when
+  // the layout is inconclusive, e.g. a cropped card without a readable price.
+  return rows.length || rejected === starts.length ? { rows, cropped: false } : null;
 }
