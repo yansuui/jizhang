@@ -6,6 +6,7 @@ import Combine
 struct LedgerEntriesQuery: Hashable {
     enum Filter: String, CaseIterable {
         case all, cashflow, income, expense, salary, ordinary, refund, transfer
+        case standaloneIncome, categorizedIncome, incomeExcludingRefunds, netConsumption, fixedExpense
         var title: String {
             switch self {
             case .all: return "全部流水"
@@ -16,6 +17,11 @@ struct LedgerEntriesQuery: Hashable {
             case .ordinary: return "普通收入"
             case .refund: return "退款"
             case .transfer: return "转账"
+            case .standaloneIncome: return "独立登记的收入"
+            case .categorizedIncome: return "收入分类合计"
+            case .incomeExcludingRefunds: return "不含退款收入"
+            case .netConsumption: return "净消费"
+            case .fixedExpense: return "已核对固定支出"
             }
         }
     }
@@ -28,12 +34,27 @@ struct LedgerEntriesQuery: Hashable {
         scope = LedgerBillQuery(accountId: bills.accountId, from: bills.from, to: bills.to)
     }
 
+    init(window: LedgerStatsWindow, account: String?, filter: Filter) {
+        self.init(bills: LedgerBillQuery(accountId: account, from: window.from, to: window.to), filter: filter)
+    }
+
     func path(offset: Int = 0, limit: Int = 50) -> String {
         var values = [("kind", filter.rawValue), ("limit", String(limit)), ("offset", String(offset))]
         if let account = scope.accountId { values.append(("accountId", account)) }
         if let from = scope.from { values.append(("from", String(from))) }
         if let to = scope.to { values.append(("to", String(to))) }
         return LedgerURL.path("/ledger-entries", values)
+    }
+}
+
+extension LedgerTrendPoint {
+    func ledgerQuery(_ filter: LedgerEntriesQuery.Filter) -> LedgerEntriesQuery? {
+        guard (0..<253_402_300_800_000).contains(monthStart),
+              LedgerFormat.dayKey(monthStart) == month + "-01" else { return nil }
+        let date = Date(timeIntervalSince1970: Double(monthStart) / 1000)
+        let bills = LedgerBillDates.monthQuery(containing: date)
+        guard bills.from == monthStart else { return nil }
+        return LedgerEntriesQuery(bills: bills, filter: filter)
     }
 }
 
@@ -95,8 +116,17 @@ struct LedgerEntry: Decodable, Identifiable {
         let scope = query.scope
         if let from = scope.from, date < from { return false }
         if let to = scope.to, date >= to { return false }
-        guard query.filter == .all || query.filter == kind || (query.filter == .cashflow && direction != nil) ||
-            (query.filter == .income && direction == .income) else { return false }
+        switch query.filter {
+        case .all: break
+        case .cashflow: guard direction != nil else { return false }
+        case .income: guard direction == .income else { return false }
+        case .standaloneIncome: guard id.source == .salary else { return false }
+        case .categorizedIncome: guard id.source == .transaction, direction == .income else { return false }
+        case .incomeExcludingRefunds: guard kind == .ordinary || kind == .salary else { return false }
+        case .netConsumption: guard kind == .expense || kind == .refund else { return false }
+        case .fixedExpense: guard kind == .expense else { return false }
+        default: guard query.filter == kind else { return false }
+        }
         guard let account = scope.accountId else { return true }
         switch destination {
         case .bill(_, let id), .salary(let id): return id == account
@@ -119,6 +149,33 @@ struct LedgerEntriesPage: Decodable {
         let expenseCents: Int64
         let surplusCents: Int64
         let transferCents: Int64
+        var netConsumptionCents: Int64?
+
+        func amount(for filter: LedgerEntriesQuery.Filter) -> Int64? {
+            switch filter {
+            case .all, .cashflow: return surplusCents
+            case .netConsumption: return netConsumptionCents
+            case .expense, .fixedExpense: return expenseCents
+            case .transfer: return transferCents
+            default: return incomeCents
+            }
+        }
+
+        func matches(_ filter: LedgerEntriesQuery.Filter) -> Bool {
+            if filter != .all && filter != .transfer && transferCents != 0 { return false }
+            if let netConsumptionCents, netConsumptionCents != expenseCents - refundIncomeCents { return false }
+            switch filter {
+            case .all, .cashflow: return true
+            case .transfer: return incomeCents == 0 && expenseCents == 0
+            case .expense, .fixedExpense: return incomeCents == 0
+            case .netConsumption: return netConsumptionCents != nil && incomeCents == refundIncomeCents
+            case .salary, .standaloneIncome: return expenseCents == 0 && incomeCents == salaryIncomeCents
+            case .refund: return expenseCents == 0 && incomeCents == refundIncomeCents
+            case .incomeExcludingRefunds: return expenseCents == 0 && refundIncomeCents == 0
+            case .ordinary: return expenseCents == 0 && refundIncomeCents == 0 && salaryIncomeCents == 0
+            case .income, .categorizedIncome: return expenseCents == 0
+            }
+        }
     }
     let items: [LedgerEntry]
     let total: Int
@@ -127,16 +184,29 @@ struct LedgerEntriesPage: Decodable {
     let revision: String
     let summary: Summary
 
+    /// Compare the server's full result with the original link, never a partial page or a new filter.
+    func changeNotice(query: LedgerEntriesQuery, original: LedgerEntriesQuery,
+                      expectedCents: Int64?, expectedCount: Int?) -> String? {
+        guard query == original else { return nil }
+        if let expectedCount, total != expectedCount {
+            return "已核对原单笔数与月报不同，请返回刷新后核对。"
+        }
+        if let expectedCents, summary.amount(for: query.filter) != expectedCents {
+            return "最新合计与入口摘要不同，请返回刷新后核对。"
+        }
+        return nil
+    }
+
     func validate(query: LedgerEntriesQuery, offset expected: Int, limit pageSize: Int) throws {
         guard limit == pageSize, offset == expected, total >= offset, offset >= 0,
               items.count == min(pageSize, total - offset), !revision.isEmpty,
               Set(items.map(\.id)).count == items.count, items.allSatisfy({ $0.matches(query) }),
               zip(items, items.dropFirst()).allSatisfy({ $0.0.precedes($0.1) }),
               summary.incomeCents >= 0, summary.expenseCents >= 0, summary.transferCents >= 0,
-              query.filter != .cashflow || summary.transferCents == 0,
               summary.salaryIncomeCents >= 0, summary.refundIncomeCents >= 0,
               summary.salaryIncomeCents <= summary.incomeCents - summary.refundIncomeCents,
-              summary.surplusCents == summary.incomeCents - summary.expenseCents
+              summary.surplusCents == summary.incomeCents - summary.expenseCents,
+              summary.matches(query.filter)
         else { throw LedgerDataError.invalidResponse }
     }
 }
@@ -175,6 +245,12 @@ struct LedgerEntriesPage: Decodable {
             let page: LedgerEntriesPage
             do {
                 page = try await api.request(query.path(limit: pageSize))
+            } catch let failure as APIError where failure.status == 400 &&
+                [.standaloneIncome, .categorizedIncome, .incomeExcludingRefunds, .netConsumption, .fixedExpense].contains(query.filter) {
+                if generation == ticket && !Task.isCancelled {
+                    error = "服务端未接受此筛选，请检查日期、账户和服务端版本。可切回全部收支核对。"
+                }
+                return
             } catch let failure as APIError where failure.status == 404 {
                 if generation == ticket && !Task.isCancelled {
                     error = "请升级服务端以查看统一流水。普通账单、工资记录和账户转账仍可分别查看。"

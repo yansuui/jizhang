@@ -251,7 +251,17 @@ private struct StatisticsReadKey: Equatable {
     private func summaryCard(_ report: LedgerStatisticsReport, palette: AppThemePalette) -> some View {
         let totals = report.summary
         return HeroOverviewCard {
-            LedgerSectionHeading(title: report.window.label, subtitle: "收支结余")
+            HStack {
+                LedgerSectionHeading(title: report.window.label, subtitle: "收支结余")
+                NavigationLink {
+                    let query = LedgerEntriesQuery(window: report.window, account: report.accountId, filter: .cashflow)
+                    LedgerEntriesView(api: api, query: query, expectedCents: totals.surplusCents).id(api.identity)
+                } label: {
+                    Label("查明细", systemImage: "list.bullet.rectangle").frame(minHeight: 44)
+                }
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: false)
+            }
             moneyText(totals.surplusCents, font: .system(.largeTitle, design: .rounded).weight(.bold),
                       color: totals.surplusCents < 0 ? palette.readableTint(palette.expenseTint, minimumContrast: 4.5) : .primary)
             amountPair(firstTitle: "收入", firstCents: totals.incomeCents, firstTint: palette.incomeTint,

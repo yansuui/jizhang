@@ -7,7 +7,7 @@ enum JizhangTab: Hashable, CaseIterable {
 }
 
 enum HomeDestination: Hashable {
-    case profile, statistics, items
+    case profile, statistics, items, offlineBills, offlineTransfers
 }
 
 /// Parses `jizhang://<tab>`. An unknown scheme, host or path returns nil, so a malformed URL can

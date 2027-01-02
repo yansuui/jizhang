@@ -59,8 +59,11 @@ private struct FixedExpenseTotals: View {
     @State private var bill: LedgerBillSelection?
     @State private var skipping: FixedExpenseRule?
 
-    init(api: APIClient) {
+    private let pendingScope: LedgerMonthlyReport.PendingScope?
+
+    init(api: APIClient, pendingScope: LedgerMonthlyReport.PendingScope? = nil) {
         self.api = api
+        self.pendingScope = pendingScope
         _store = StateObject(wrappedValue: FixedExpenseStore(api: api))
     }
 
@@ -74,20 +77,28 @@ private struct FixedExpenseTotals: View {
                 Section {
                     Text(notice)
                     Button(store.pending == nil ? "重新读取" : "核对回执") { Task { await store.load() } }
-                    if store.canRetry {
+                    if store.canRetry && pendingScope == nil {
                         Button("用原编号重试") { Task { await store.load(retry: true) } }
                     }
                 }.disabled(store.busy).jizhangThemedRow()
             }
             if let book = store.book {
-                overview(book)
-                pendingSection(book)
-                rulesSection(book)
-                historySection(book)
+                if let scope = pendingScope {
+                    if hidden || scope.userId != book.userId {
+                        Text("请返回月报，确认当前账号并显示金额。").jizhangThemedRow()
+                    } else {
+                        pendingSection(book)
+                    }
+                } else {
+                    overview(book)
+                    pendingSection(book)
+                    rulesSection(book)
+                    historySection(book)
+                }
             }
         }
         .jizhangThemedList()
-        .navigationTitle(FixedExpenseBook.title)
+        .navigationTitle(pendingScope == nil ? FixedExpenseBook.title : "固定支出待核对")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: api.ledgerRevision) { await store.load() }
         .refreshable { await store.load() }
@@ -134,12 +145,24 @@ private struct FixedExpenseTotals: View {
     }
 
     @ViewBuilder private func pendingSection(_ book: FixedExpenseBook) -> some View {
-        if book.due || !book.pending.isEmpty {
+        let rows = pendingScope?.pending(in: book) ?? book.pending
+        if pendingScope != nil || book.due || !rows.isEmpty {
             Section {
-                if book.due {
+                if let scope = pendingScope {
+                    Text(LedgerFormat.monthDisplay(scope.month) + (scope.accountId == nil ? " · 全部账户" : " · 所选账户"))
+                        .font(.subheadline.weight(.semibold))
+                    if rows.isEmpty {
+                        Text("该月已无待核对项。")
+                    } else if rows.count != scope.count {
+                        Text("待核对数量已变化，请以最新列表为准。").font(.footnote)
+                    }
+                    if store.pending != nil {
+                        Text("还有操作待核对回执，请前往「计划 → 固定支出与订阅」处理。").font(.footnote)
+                    }
+                } else if book.due {
                     Button("生成到期支出待确认项") { submit(.generate) }.disabled(hidden || !store.writable)
                 }
-                ForEach(book.pending) { item in
+                ForEach(rows) { item in
                     Button { review = item } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             occurrenceLabel(item)
@@ -151,7 +174,9 @@ private struct FixedExpenseTotals: View {
             } header: {
                 Text("到期待核对")
             } footer: {
-                Text("每条规则最多补最近 12 期。生成不入账。已导入的扣款可直接关联，避免重复记录。")
+                Text(pendingScope == nil
+                     ? "每条规则最多补最近 12 期。生成不入账。已导入的扣款可直接关联，避免重复记录。"
+                     : "按计划日期列出本月已生成的待确认项。先核对原单，已入账的扣款可以直接关联。")
             }.jizhangThemedRow()
         }
     }

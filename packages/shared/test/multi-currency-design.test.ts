@@ -1,4 +1,3 @@
-// Executable examples for docs/multi-currency.md only. No exported or persisted money model.
 import { describe, expect, it } from 'vitest';
 import { computeAccountBalances, computeBalanceSheet } from '../src/account-balance.js';
 import { formatCents } from '../src/budget-engine.js';
@@ -8,134 +7,26 @@ import { loanMovement, loanPositions } from '../src/loans.js';
 import { computeNetAssetHistory } from '../src/net-asset-history.js';
 import { TYPE_EXPENSE, TYPE_INCOME } from '../src/types.js';
 
-const scale = { CNY: 2, USD: 2, JPY: 0, KWD: 3 } as const;
-type Currency = keyof typeof scale;
-type Money = Readonly<{ currency: Currency; minor: number }>;
-type Quote = Readonly<{
-  from: Currency;
-  to: Currency;
-  day: string;
-  source: 'manual' | 'statement';
-  value: string;
-}>;
+import {
+  CURRENCY_SCALE as scale,
+  currencyMoney as money,
+  decimalUnits as digits,
+  parseCurrencyAmount as original,
+  sumCurrency as sum,
+  convertToCny as base,
+  consolidatedCny as consolidated,
+  currencyReport as report,
+  currencyTransfer as transfer,
+  type ExchangeQuote as Quote,
+  type CurrencyBill as Bill,
+  type QuoteVersion as Version,
+} from '../src/currency.js';
 
 const first = Date.parse('2026-01-31T23:59:59.999+08:00');
 const next = first + 1;
 const beijing = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
 const jan: Quote = { from: 'USD', to: 'CNY', day: '2026-01-31', source: 'manual', value: '7.10' };
 const feb: Quote = { ...jan, day: '2026-02-01', value: '7.30' };
-
-function money(currency: Currency, minor: bigint | number): Money {
-  if (!Number.isSafeInteger(Number(minor))) throw new RangeError('unsafe minor units');
-  return { currency, minor: Number(minor) };
-}
-
-// Parse unsigned decimal text without ever converting the fractional part to a JS number.
-function digits(text: unknown, places: number): bigint {
-  if (typeof text !== 'string') throw new RangeError('expected decimal text');
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(text);
-  const fraction = match?.[2] ?? '';
-  if (!match || fraction.length > places) throw new RangeError('invalid precision');
-  return BigInt(match[1] + fraction.padEnd(places, '0'));
-}
-
-function original(code: string, text: string): Money {
-  if (!Object.hasOwn(scale, code)) throw new RangeError('unsupported currency');
-  const currency = code as Currency;
-  return money(currency, digits(text, scale[currency]));
-}
-
-function sum(currency: Currency, rows: readonly Money[]): Money {
-  let total = 0n;
-  for (const row of rows) {
-    if (row.currency !== currency) throw new RangeError('mixed currencies');
-    total += BigInt(row.minor);
-  }
-  return money(currency, total);
-}
-
-function base(row: Money, at: number, quote?: Quote): Money | null {
-  if (row.currency === 'CNY' || row.minor === 0) return money('CNY', row.minor);
-  if (!quote) return null;
-  const midnight = Date.parse(quote.day + 'T00:00:00Z');
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(quote.day) ||
-    !Number.isFinite(midnight) ||
-    new Date(midnight).toISOString().slice(0, 10) !== quote.day
-  ) {
-    throw new RangeError('invalid quote day');
-  }
-  if (quote.from !== row.currency || quote.to !== 'CNY') throw new RangeError('wrong pair');
-  const rate = digits(quote.value, 12);
-  if (rate === 0n) throw new RangeError('zero rate');
-  if (quote.day !== beijing.format(at)) return null;
-  const numerator = BigInt(Math.abs(row.minor)) * rate * 10n ** BigInt(scale.CNY);
-  const denominator = 10n ** BigInt(12 + scale[row.currency]);
-  const rounded =
-    numerator / denominator + (2n * (numerator % denominator) >= denominator ? 1n : 0n);
-  return money('CNY', row.minor < 0 ? -rounded : rounded);
-}
-
-function consolidated(rows: readonly (Money | null)[]): Money | null {
-  const priced = rows.filter((row): row is Money => row !== null);
-  return priced.length === rows.length ? sum('CNY', priced) : null;
-}
-
-// A locked quote and an unpriced bill must both survive a change to the current daily rate.
-type QuoteRef = Readonly<{ id: string; revision: number }>;
-type Version = Quote & QuoteRef & { billId: string | null };
-type Bill = Readonly<{ id: string; amount: Money; at: number; ref: QuoteRef | null }>;
-
-function report(bills: readonly Bill[], versions: readonly Version[]) {
-  const missing = new Map<string, number>();
-  const groups = new Map<Currency, Money[]>();
-  const values = bills.map(({ id, amount, at, ref }) => {
-    const group = groups.get(amount.currency) ?? [];
-    group.push(amount);
-    groups.set(amount.currency, group);
-
-    const quote = ref && versions.find((v) => v.id === ref.id && v.revision === ref.revision);
-    if (
-      ref &&
-      (!quote || quote.day !== beijing.format(at) || (quote.billId !== null && quote.billId !== id))
-    ) {
-      throw new RangeError('invalid quote reference');
-    }
-    const value = base(amount, at, quote ?? undefined);
-    if (value === null) {
-      const key = [amount.currency, 'CNY', beijing.format(at)].join('/');
-      missing.set(key, (missing.get(key) ?? 0) + 1);
-    }
-    return value;
-  });
-  return {
-    total: consolidated(values),
-    originals: [...groups].map(([currency, rows]) => sum(currency, rows)),
-    missing: Object.fromEntries(missing),
-  };
-}
-
-// Different accounts. Principal legs are gross amounts. Charge exactly one explicit fee.
-function transfer(
-  sent: Money,
-  received: Money,
-  fee?: { side: 'sender' | 'receiver'; cost: Money },
-) {
-  if (sent.minor <= 0 || received.minor <= 0) throw new RangeError('invalid principal');
-  if (sent.currency === received.currency && sent.minor !== received.minor) {
-    throw new RangeError('unequal principal');
-  }
-  if (fee && fee.cost.minor <= 0) throw new RangeError('invalid fee');
-  const charge = (side: 'sender' | 'receiver') =>
-    fee?.side === side ? [money(fee.cost.currency, -fee.cost.minor)] : [];
-  const credit = sum(received.currency, [received, ...charge('receiver')]);
-  if (credit.minor <= 0) throw new RangeError('no net credit');
-  return {
-    debit: sum(sent.currency, [money(sent.currency, -sent.minor), ...charge('sender')]),
-    credit,
-    expenses: fee ? [fee.cost] : [],
-  };
-}
 
 describe('P3-06 · 原币精度与折算', () => {
   it('按原币精度读入，拒绝超精度、浮点型最小单位和不安全整数', () => {

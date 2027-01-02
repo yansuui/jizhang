@@ -156,6 +156,16 @@ export function ledgerFlowCents(txn: AccountFlowTransaction): number {
   return incomeContribution(txn) - expenseContribution(txn);
 }
 
+function checkedCents(value: number | bigint): number {
+  const cents = typeof value === 'bigint' ? Number(value) : value;
+  if (!Number.isSafeInteger(cents)) throw new RangeError('账户金额超出安全整数范围。');
+  return cents;
+}
+
+function exactCents(value: number): bigint {
+  return BigInt(checkedCents(value));
+}
+
 /**
  * Computes one `AccountFlow` per entry in `accounts`, in the order given.
  *
@@ -171,25 +181,16 @@ export function ledgerFlowCents(txn: AccountFlowTransaction): number {
  * account's balance silently ignore money that really left it.
  */
 export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[] {
-  interface Bucket {
-    income: number;
-    expense: number;
-    salary: number;
-    adjustment: number;
-    transferIn: number;
-    transferOut: number;
-  }
-
-  const empty = (): Bucket => ({
-    income: 0,
-    expense: 0,
-    salary: 0,
-    adjustment: 0,
-    transferIn: 0,
-    transferOut: 0,
+  const empty = () => ({
+    income: 0n,
+    expense: 0n,
+    salary: 0n,
+    adjustment: 0n,
+    transferIn: 0n,
+    transferOut: 0n,
   });
 
-  const buckets = new Map<string, Bucket>();
+  const buckets = new Map<string, ReturnType<typeof empty>>();
   for (const account of input.accounts) {
     buckets.set(account.id, empty());
   }
@@ -197,20 +198,20 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
   for (const txn of input.transactions) {
     const bucket = buckets.get(txn.accountId);
     if (bucket === undefined) continue;
-    bucket.income += incomeContribution(txn);
-    bucket.expense += expenseContribution(txn);
+    bucket.income += exactCents(incomeContribution(txn));
+    bucket.expense += exactCents(expenseContribution(txn));
   }
 
   for (const salary of input.salaries) {
     const bucket = buckets.get(salary.accountId);
     if (bucket === undefined) continue;
-    bucket.salary += salary.amountCents;
+    bucket.salary += exactCents(salary.amountCents);
   }
 
   for (const adjustment of input.adjustments ?? []) {
     const bucket = buckets.get(adjustment.accountId);
     if (bucket === undefined) continue;
-    bucket.adjustment += adjustment.amountCents;
+    bucket.adjustment += exactCents(adjustment.amountCents);
   }
 
   for (const transfer of input.transfers ?? []) {
@@ -219,21 +220,20 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
     for (const accountId of [transfer.fromAccountId, transfer.toAccountId]) {
       const bucket = buckets.get(accountId);
       if (bucket === undefined) continue;
-      const flow = transferFlowCents(transfer, accountId);
-      if (flow > 0) bucket.transferIn += flow;
-      else if (flow < 0) bucket.transferOut += -flow;
+      const flow = exactCents(transferFlowCents(transfer, accountId));
+      if (flow > 0n) bucket.transferIn += flow;
+      else if (flow < 0n) bucket.transferOut += -flow;
     }
   }
 
   const investments = new Map<string, bigint>();
   for (const { accountId, amountCents } of input.investmentChanges ?? []) {
-    investments.set(accountId, (investments.get(accountId) ?? 0n) + BigInt(amountCents));
+    investments.set(accountId, (investments.get(accountId) ?? 0n) + exactCents(amountCents));
   }
-  const exact = investments.size || input.loanMovements?.length;
   const principal = new Map<string, bigint>();
   for (const movement of input.loanMovements ?? []) {
     for (const id of [movement.fromAccountId, movement.toAccountId]) {
-      principal.set(id, (principal.get(id) ?? 0n) + BigInt(transferFlowCents(movement, id)));
+      principal.set(id, (principal.get(id) ?? 0n) + exactCents(transferFlowCents(movement, id)));
     }
   }
 
@@ -242,33 +242,25 @@ export function computeAccountBalances(input: AccountBalanceInput): AccountFlow[
     // The fallback is an all-zero bucket — exactly what an account with no flows holds — so
     // it cannot change an answer the way substituting a different value would.
     const bucket = buckets.get(account.id) ?? empty();
-    const loanPrincipalCents = Number(principal.get(account.id) ?? 0n);
-    // A large opening balance plus income can cross the safe range before
-    // a loan offsets them. Keep the intermediate sum exact as in net asset history.
-    const investmentCashCents = Number(investments.get(account.id) ?? 0n);
-    const parts = [account.initialBalanceCents, bucket.income, bucket.salary, bucket.adjustment,
-      bucket.transferIn, -bucket.expense, -bucket.transferOut, loanPrincipalCents, investmentCashCents];
-    if (exact && !parts.every(Number.isSafeInteger)) {
-      throw new RangeError('账户金额超出安全整数范围。');
-    }
-    const balanceCents = exact
-      ? Number(parts.reduce((sum, amount) => sum + BigInt(amount), 0n))
-      : parts.reduce((sum, amount) => sum + amount, 0);
-    if (exact && !Number.isSafeInteger(balanceCents)) {
-      throw new RangeError('账户余额超出安全整数范围。');
-    }
+    const loan = principal.get(account.id);
+    const investment = investments.get(account.id);
+    // Intermediate sums can leave the safe range even when the final balance
+    // and every displayed component are safe. This also applies to plain cash.
+    const balance = exactCents(account.initialBalanceCents) + bucket.income + bucket.salary +
+      bucket.adjustment + bucket.transferIn - bucket.expense - bucket.transferOut +
+      (loan ?? 0n) + (investment ?? 0n);
     return {
       accountId: account.id,
       initialBalanceCents: account.initialBalanceCents,
-      incomeCents: bucket.income,
-      expenseCents: bucket.expense,
-      salaryCents: bucket.salary,
-      adjustmentCents: bucket.adjustment,
-      transferInCents: bucket.transferIn,
-      transferOutCents: bucket.transferOut,
-      ...(principal.has(account.id) && { loanPrincipalCents }),
-      ...(investments.has(account.id) && { investmentCashCents }),
-      balanceCents,
+      incomeCents: checkedCents(bucket.income),
+      expenseCents: checkedCents(bucket.expense),
+      salaryCents: checkedCents(bucket.salary),
+      adjustmentCents: checkedCents(bucket.adjustment),
+      transferInCents: checkedCents(bucket.transferIn),
+      transferOutCents: checkedCents(bucket.transferOut),
+      ...(loan !== undefined && { loanPrincipalCents: checkedCents(loan) }),
+      ...(investment !== undefined && { investmentCashCents: checkedCents(investment) }),
+      balanceCents: checkedCents(balance),
     };
   });
 }
@@ -308,13 +300,18 @@ export interface BalanceSheet {
  * the home screen can never disagree with the rows printed under them.
  */
 export function computeBalanceSheet(items: readonly AccountFlow[]): BalanceSheet {
-  let assetsCents = 0;
-  let liabilitiesCents = 0;
+  let assets = 0n;
+  let liabilities = 0n;
   for (const item of items) {
-    if (item.balanceCents > 0) assetsCents += item.balanceCents;
-    else if (item.balanceCents < 0) liabilitiesCents += -item.balanceCents;
+    const value = exactCents(item.balanceCents);
+    if (value > 0n) assets += value;
+    else if (value < 0n) liabilities -= value;
   }
-  return { assetsCents, liabilitiesCents, netCents: assetsCents - liabilitiesCents };
+  return {
+    assetsCents: checkedCents(assets),
+    liabilitiesCents: checkedCents(liabilities),
+    netCents: checkedCents(assets - liabilities),
+  };
 }
 
 /**

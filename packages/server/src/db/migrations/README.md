@@ -4,6 +4,8 @@
 
 当前账本迁移列表以 [`../migrate.ts`](../migrate.ts) 的 `MIGRATIONS` 为准，已登记到 **034**。项目现状见 [PROJECT.md](../../../../../PROJECT.md)，升级与完整恢复见 [DEPLOY.md](../../../../../DEPLOY.md)。
 
+[候选 035](./035-currency-foundation.ts) 只在[多币种隔离演练](../../../../../docs/multi-currency.md#currency-rehearsal)中显式执行，尚未加入 `MIGRATIONS`。不能作为正式升级版本或共享空间迁移使用。后续登记新版本前需一并核对候选编号及适用基线。
+
 ## 编写规则
 
 1. **保留已发布迁移。** 不编辑、删除、重排或重编号已发布条目，新增编号并追加到 `MIGRATIONS`。优先采用追加表、索引和带默认值的列，保留旧记录。代码回退仍需单独验证版本兼容性。

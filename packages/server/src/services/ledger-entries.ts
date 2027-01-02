@@ -5,7 +5,10 @@ import { ReportTotals, safeCents } from './report-totals.js';
 import { ValidationError } from './transaction-errors.js';
 import { salaryTransactionPredicate } from './salary-classification.js';
 
-const kinds = ['all', 'cashflow', 'expense', 'income', 'ordinary', 'refund', 'salary', 'transfer'];
+const kinds = [
+  'all', 'cashflow', 'expense', 'income', 'ordinary', 'refund', 'salary', 'transfer',
+  'standaloneIncome', 'categorizedIncome', 'incomeExcludingRefunds', 'netConsumption', 'fixedExpense',
+];
 const filters = new Set(['kind', 'accountId', 'from', 'to', 'limit', 'offset']);
 const dailyFilters = new Set(['accountId', 'from', 'to', 'timeZone']);
 
@@ -128,16 +131,57 @@ export function listLedgerEntries(db: Db, query: Record<string, unknown>) {
   if (to !== undefined) { where.push('date < ?'); params.push(to); }
   if (kind === 'income') {
     where.push("kind IN ('ordinary', 'refund', 'salary')");
+  } else if (kind === 'standaloneIncome') {
+    where.push("source = 'salary'");
+  } else if (kind === 'categorizedIncome') {
+    // A salary-category bill belongs to the income ranking, a standalone record does not.
+    where.push("source = 'transaction' AND kind IN ('ordinary', 'refund', 'salary')");
+  } else if (kind === 'incomeExcludingRefunds') {
+    where.push("kind IN ('ordinary', 'salary')");
+  } else if (kind === 'fixedExpense') {
+    // Match on the real expense and account. Membership never multiplies a payment.
+    where.push("source = 'transaction' AND kind = 'expense' AND (id, accountId) IN " +
+      "(SELECT transaction_id, account_id FROM recurring_occurrences WHERE type=0 AND deleted=0 AND status='confirmed')");
+  } else if (kind === 'netConsumption') {
+    where.push("kind IN ('expense', 'refund')");
   } else if (kind !== 'all' && kind !== 'cashflow') {
     where.push('kind = ?');
     params.push(kind);
   }
 
-  // A single SQLite read snapshot supplies totals, revision and rows. Keep only the requested
-  // page in JS. Hash even off-page changes with identical counts, timestamps and amounts.
   const predicate = where.length ? 'WHERE ' + where.join(' AND ') : '';
-  const rows = db.prepare(`SELECT * FROM (${kind === 'cashflow' ? cashflow : entries}) ${predicate}
-    ORDER BY date DESC, source ASC, id ASC`).iterate(...params) as IterableIterator<Entry>;
+  const sql = `SELECT * FROM (${kind === 'cashflow' ? cashflow : entries}) ${predicate}
+    ORDER BY date DESC, source ASC, id ASC`;
+  const scan = () => scanLedger(db, sql, params, offset, limit);
+  // An enclosing write transaction may roll back. Never publish its uncommitted snapshot.
+  if (db.inTransaction) return scan();
+
+  const key = JSON.stringify([kind, account, from, to]);
+  return db.transaction(() => {
+    // Read both counters and the page inside one SQLite snapshot. data_version covers other
+    // connections only, total_changes covers this one (including equal-value writes).
+    const version = db.pragma('main.data_version', { simple: true });
+    const { writes } = db.prepare('SELECT total_changes() AS writes').get() as { writes: number };
+    const last = lastScope.get(db);
+    if (last && last.key === key && last.version === version && last.writes === writes) {
+      const items = db.prepare(sql + ' LIMIT ? OFFSET ?').all(...params, limit, offset) as Entry[];
+      return { items, total: last.total, offset, limit, revision: last.revision, summary: { ...last.summary } };
+    }
+    const result = scan();
+    const { total, revision, summary } = result;
+    lastScope.set(db, { key, version, writes, total, revision, summary: { ...summary } });
+    return result;
+  }).deferred();
+}
+
+// One aggregate per live connection. No page contents, notes or shared global account keys.
+const lastScope = new WeakMap<Db, {
+  key: string; version: unknown; writes: number;
+  total: number; revision: string; summary: ReturnType<typeof scanLedger>['summary'];
+}>();
+
+function scanLedger(db: Db, sql: string, params: (string | number)[], offset: number, limit: number) {
+  const rows = db.prepare(sql).iterate(...params) as IterableIterator<Entry>;
   const hash = createHash('sha256');
   const items: Entry[] = [];
   const sums = new ReportTotals();
@@ -152,6 +196,7 @@ export function listLedgerEntries(db: Db, query: Record<string, unknown>) {
   }
   return {
     items, total, offset, limit, revision: hash.digest('hex'),
-    summary: { ...sums, surplusCents: sums.surplusCents, transferCents },
+    summary: { ...sums, surplusCents: sums.surplusCents, transferCents,
+      netConsumptionCents: safeCents(sums.expenseCents - sums.refundIncomeCents) },
   };
 }

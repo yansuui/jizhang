@@ -41,8 +41,9 @@ import SwiftUI
                 monthPicker
                 if let report = store.visible(month: month, account: account, scope: scope) {
                     overview(report)
-                    if report.canReview { review(report) }
                     budgetSection(report)
+                    fixedExpenseSection(report)
+                    if report.canReview { review(report) }
                     if report.activeDays > 0 { comparison(report) }
                 } else if let error = store.error {
                     LedgerErrorView(message: error, showingPrevious: false) { Task { await refresh() } }
@@ -115,6 +116,17 @@ import SwiftUI
         }.monospacedDigit().fixedSize(horizontal: false, vertical: true)
     }
 
+    private func detail(_ report: LedgerMonthlyReport, _ filter: LedgerEntriesQuery.Filter,
+                        _ name: String, _ amount: Int64? = nil, count: Int? = nil) -> some View {
+        NavigationLink {
+            LedgerEntriesView(api: api, query: report.ledgerQuery(filter), expectedCents: amount,
+                              expectedCount: count).id(api.identity)
+        } label: {
+            if let amount { metric(name, amount) } else { Text(name) }
+        }
+        .accessibilityHint("查看本月对应明细")
+    }
+
     private func overview(_ report: LedgerMonthlyReport) -> some View {
         let summary = report.summary
         return Section {
@@ -126,26 +138,44 @@ import SwiftUI
                 Label("该月暂无收支记录", systemImage: "calendar")
                 Text("可切换月份，或补记后下拉刷新。转账不计入收支。").font(.footnote)
             } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("月结余 · 有收支的日期共 \(report.activeDays) 天").font(.subheadline).foregroundStyle(.secondary)
-                    Text(LedgerFormat.wrappingMoney(summary.surplusCents))
-                        .font(.system(.title, design: .rounded).bold()).monospacedDigit()
-                }
-                metric("总收入", summary.incomeCents)
-                metric("原始支出", summary.expenseCents)
-                if let parts = summary.breakdown {
-                    DisclosureGroup("收入构成与净消费") {
-                        metric("普通收入", parts.ordinaryIncomeCents)
-                        metric("工资", parts.salaryIncomeCents)
-                        metric("到账退款", parts.refundIncomeCents)
-                        metric("不含退款收入", parts.incomeExcludingRefundsCents)
-                        metric("净消费", parts.netConsumptionCents)
+                NavigationLink {
+                    LedgerEntriesView(api: api, query: report.ledgerQuery(.cashflow), expectedCents: summary.surplusCents)
+                        .id(api.identity)
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("月结余 · 有收支的日期共 \(report.activeDays) 天").font(.subheadline).foregroundStyle(.secondary)
+                        Text(LedgerFormat.wrappingMoney(summary.surplusCents))
+                            .font(.system(.title, design: .rounded).bold()).monospacedDigit()
                     }
                 }
-                if let peak = report.peakDay { metric(peak.day + " 支出最高", peak.expenseCents) }
+                detail(report, .income, "总收入", summary.incomeCents)
+                detail(report, .expense, "原始支出", summary.expenseCents)
+                if let parts = summary.breakdown {
+                    DisclosureGroup("收入构成与净消费") {
+                        detail(report, .ordinary, "普通收入", parts.ordinaryIncomeCents)
+                        detail(report, .salary, "工资", parts.salaryIncomeCents)
+                        detail(report, .refund, "到账退款", parts.refundIncomeCents)
+                        detail(report, .incomeExcludingRefunds, "不含退款收入", parts.incomeExcludingRefundsCents)
+                        detail(report, .netConsumption, "净消费", parts.netConsumptionCents)
+                    }
+                }
+                DisclosureGroup("为什么收入和分类合计不同？") {
+                    detail(report, .categorizedIncome, "收入分类合计", summary.categorizedIncomeCents)
+                    detail(report, .standaloneIncome, "独立登记的收入")
+                    Text("分类只统计收入账单，含到账退款和工资分类。独立登记的收入也计入总收入。每笔只计算一次。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let peak = report.peakDay, let query = report.peakQuery {
+                    NavigationLink {
+                        LedgerEntriesView(api: api, query: query, expectedCents: peak.expenseCents).id(api.identity)
+                    } label: {
+                        metric(peak.day + " 支出最高", peak.expenseCents)
+                    }
+                }
             }
+            detail(report, .transfer, "查看本月转账")
         } footer: {
-            Text("收入含到账退款，结余为总收入减原始支出。净消费为原始支出减到账退款。")
+            Text("到账退款计入收入，转账不计入收支。结余为总收入减原始支出，净消费为原始支出减到账退款。")
         }.jizhangThemedRow().privacySensitive()
     }
 
@@ -171,16 +201,20 @@ import SwiftUI
         Section("月度预算 · 按原始支出核对") {
             if let budget = report.budget {
                 metric("预算", budget.limitCents)
-                metric("已用", budget.usedCents)
+                detail(report, .expense, "已用", budget.usedCents)
                 Text(LedgerMonthlyReport.Budget.deviation(budget.remainingCents)).font(.headline)
                 if !budget.categories.isEmpty {
                     DisclosureGroup("分类限额") {
                         ForEach(budget.categories) { item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.name).font(.headline)
-                                Text("已用 " + LedgerFormat.wrappingMoney(item.usedCents) + " / " + LedgerFormat.wrappingMoney(item.limitCents))
-                                Text(LedgerMonthlyReport.Budget.deviation(item.remainingCents))
-                            }.font(.subheadline).monospacedDigit()
+                            NavigationLink {
+                                BillsView(api: api, initialQuery: report.expenseQuery(categoryId: item.id)).id(api.identity)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.name).font(.headline)
+                                    Text("已用 " + LedgerFormat.wrappingMoney(item.usedCents) + " / " + LedgerFormat.wrappingMoney(item.limitCents))
+                                    Text(LedgerMonthlyReport.Budget.deviation(item.remainingCents))
+                                }.font(.subheadline).monospacedDigit()
+                            }.accessibilityHint("核对该分类的本月支出")
                         }
                     }
                 }
@@ -189,6 +223,48 @@ import SwiftUI
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }.jizhangThemedRow().privacySensitive()
+    }
+
+    private func fixedExpenseSection(_ report: LedgerMonthlyReport) -> some View {
+        Section {
+            if let fixed = report.fixedExpenses {
+                if let scope = report.pendingScope {
+                    NavigationLink {
+                        FixedExpensesView(api: api, pendingScope: scope).id(api.identity)
+                    } label: {
+                        Label("待核对 \(scope.count) 笔", systemImage: "calendar.badge.clock")
+                    }
+                } else {
+                    Text("本月已生成的固定支出没有待确认项。").font(.subheadline)
+                }
+                if fixed.postedCount > 0 {
+                    detail(report, .fixedExpense, "查看已核对原单 · \(fixed.postedCount) 笔", count: fixed.postedCount)
+                }
+                if fixed.missingCount > 0 {
+                    Label("有 \(fixed.missingCount) 笔关联支出已删除或变更，请核对账单和回收站。",
+                          systemImage: "exclamationmark.triangle").font(.footnote)
+                }
+            } else {
+                Text("请升级服务端以核对当月固定支出。").font(.footnote)
+            }
+        } header: {
+            Text("月末核对 · 固定支出")
+        } footer: {
+            Text("待核对项按计划日期列出，不占预算。原单按实际扣款日期统计。尚未生成的到期项目可在「计划」中查看。")
+        }.jizhangThemedRow().privacySensitive()
+    }
+
+    private func changeLink(_ report: LedgerMonthlyReport, item: LedgerMonthlyReport.CategoryChange,
+                            previous: Bool) -> some View {
+        let amount = previous ? item.previousCents : item.amountCents
+        let title = (previous ? "上月 " : "本月 ") + LedgerFormat.wrappingMoney(amount)
+        return NavigationLink {
+            BillsView(api: api, initialQuery: report.expenseQuery(categoryId: item.id, previous: previous)).id(api.identity)
+        } label: {
+            Label(title, systemImage: "list.bullet").frame(minHeight: 44)
+        }
+        .font(.subheadline)
+        .accessibilityHint("查看该月分类支出")
     }
 
     private func comparison(_ report: LedgerMonthlyReport) -> some View {
@@ -205,10 +281,9 @@ import SwiftUI
                 if !report.categoryChanges.isEmpty {
                     Text("支出变化最大的分类 · 最多三项").font(.footnote).foregroundStyle(.secondary)
                     ForEach(report.categoryChanges) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).font(.headline)
-                            Text("上月 " + LedgerFormat.wrappingMoney(item.previousCents) + " · 本月 " + LedgerFormat.wrappingMoney(item.amountCents))
-                                .font(.subheadline).foregroundStyle(.secondary)
+                        DisclosureGroup(item.title) {
+                            changeLink(report, item: item, previous: false)
+                            changeLink(report, item: item, previous: true)
                         }.monospacedDigit()
                     }
                 }

@@ -3,6 +3,9 @@ import SwiftUI
 @MainActor struct LedgerEntriesView: View {
     @ObservedObject var api: APIClient
     @State private var query: LedgerEntriesQuery
+    private let originalQuery: LedgerEntriesQuery
+    private let expectedCents: Int64?
+    private let expectedCount: Int?
     @StateObject private var store = LedgerEntriesStore()
     @ObservedObject private var privacy = HomePrivacyStore.shared
     @EnvironmentObject private var transfers: LedgerTransferMutation
@@ -10,13 +13,17 @@ import SwiftUI
     @Environment(\.colorScheme) private var scheme
     @State private var choosingDates = false
     @State private var selectedBill: LedgerBillSelection?
+    @State private var readOnlyBill: LedgerBillSelection?
 
     init(api: APIClient, bills: LedgerBillQuery) {
         self.init(api: api, query: LedgerEntriesQuery(bills: bills))
     }
 
-    init(api: APIClient, query: LedgerEntriesQuery) {
+    init(api: APIClient, query: LedgerEntriesQuery, expectedCents: Int64? = nil, expectedCount: Int? = nil) {
         self.api = api
+        self.originalQuery = query
+        self.expectedCents = expectedCents
+        self.expectedCount = expectedCount
         _query = State(initialValue: query)
     }
 
@@ -76,6 +83,9 @@ import SwiftUI
             }
         }
         .ledgerBillDetail(api: api, selection: $selectedBill, metadata: store.metadata)
+        .sheet(item: $readOnlyBill) { selected in
+            LedgerReadOnlyBill(api: api, id: selected.id).id(api.identity)
+        }
         .sheet(isPresented: $choosingDates) { LedgerBillDateFilter(query: $query.scope) }
         .task(id: key) { await store.reload(api: api, query: query, force: false) }
         .refreshable { await store.reload(api: api, query: query) }
@@ -106,14 +116,39 @@ import SwiftUI
             }
             .jizhangThemedRow()
         } footer: {
-            Text("全部收入含工资、普通收入和退款。转账按转出或转入账户筛选，不计入收支。")
+            Text(filterExplanation)
+        }
+    }
+
+    private var filterExplanation: String {
+        switch query.filter {
+        case .standaloneIncome, .categorizedIncome, .salary, .income:
+            return "总收入包含独立登记的收入和收入账单。分类合计只统计收入账单，含工资分类和到账退款。工资明细同时包含两种来源。"
+        case .fixedExpense:
+            return "仅列出已关联的有效支出，按实际扣款日期核对。每笔已包含在原始支出中。"
+        case .refund, .netConsumption:
+            return "净消费为原始支出减到账退款。退款按到账日期和收款账户计一次，跨月退款不改写原支出。"
+        case .incomeExcludingRefunds, .ordinary:
+            return "不含退款收入包括普通收入和工资。普通收入不含工资及退款。"
+        default:
+            return "全部收支包括收入和支出。转账按转出或转入账户筛选，只在全部流水和转账中列出。"
         }
     }
 
     private func totals(_ page: LedgerEntriesPage) -> some View {
         let summary = page.summary
         return Section("筛选合计 · \(page.total) 笔") {
-            if query.filter != .transfer {
+            if !privacy.isBalanceHidden,
+               let notice = page.changeNotice(query: query, original: originalQuery,
+                                              expectedCents: expectedCents, expectedCount: expectedCount) {
+                Label(notice, systemImage: "arrow.clockwise")
+                    .font(.footnote).jizhangThemedRow()
+            }
+            if query.filter == .netConsumption, let net = summary.netConsumptionCents {
+                total("原始支出", cents: summary.expenseCents, color: palette.expenseTint)
+                total("到账退款", cents: summary.refundIncomeCents, color: palette.incomeTint)
+                total("净消费", cents: net)
+            } else if query.filter != .transfer {
                 total("收入", cents: summary.incomeCents, color: palette.incomeTint)
                 total("支出", cents: summary.expenseCents, color: palette.expenseTint)
                 total("结余", cents: summary.surplusCents)
@@ -138,7 +173,10 @@ import SwiftUI
         let label = LedgerEntryRow(entry: entry, metadata: store.metadata, hidden: privacy.isBalanceHidden)
         switch entry.destination {
         case .bill:
-            Button { selectedBill = LedgerBillSelection(id: entry.id.record) } label: { label }
+            Button {
+                let selection = LedgerBillSelection(id: entry.id.record)
+                if query.filter == .fixedExpense { readOnlyBill = selection } else { selectedBill = selection }
+            } label: { label }
                 .buttonStyle(.plain)
         case .salary:
             NavigationLink {
@@ -166,10 +204,11 @@ private struct LedgerEntryRow: View {
             let category = metadata.categories.first { $0.id == id }
             let icon = LedgerCategoryVisuals.symbol(icon: category?.icon, type: entry.direction ?? .expense,
                                                     categoryName: category?.name, isRefund: entry.kind == .refund)
-            let title = entry.kind == .refund ? "退款" : entry.kind.title + " · " + metadata.categoryName(id)
+            let title = entry.kind == .salary ? "工资 · 收入账单"
+                : entry.kind == .refund ? "退款" : entry.kind.title + " · " + metadata.categoryName(id)
             return (icon, title, metadata.accountName(account))
         case .salary(let account):
-            return ("banknote.fill", "工资", metadata.accountName(account))
+            return ("banknote.fill", "工资 · 独立登记", metadata.accountName(account))
         case .transfer(let item):
             let route = metadata.accountName(item.fromAccountId) + " → " + metadata.accountName(item.toAccountId)
             return ("arrow.left.arrow.right", "转账", route)

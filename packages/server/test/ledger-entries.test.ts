@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -6,6 +9,7 @@ import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { closeDatabase, initializeDatabase, type Db } from '../src/db/index.js';
 import { AuthService } from '../src/services/auth-service.js';
+import { listLedgerEntries } from '../src/services/ledger-entries.js';
 import { SESSION_COOKIE } from '../src/plugins/auth.js';
 
 const now = Date.UTC(2026, 11, 15, 4);
@@ -144,6 +148,41 @@ it('counts shared refunds once, leaves salary out of category rankings and trans
   expect(await get('ledger-entries?kind=transfer')).toMatchObject({ total: 0, summary: { transferCents: 0 } });
 });
 
+it('drills into monthly totals by income source and keeps refunds in their receiving scope', async () => {
+  const standalone = await salary();
+  const scoped = '&from=' + (now - 1) + '&to=' + (now + 1) + '&accountId=' + account;
+  const income = { type: 1, accountId: account, date: now };
+  const categorized = await create('transactions', {
+    ...income, amountCents: 100, categoryId: 'builtin-income-salary',
+  });
+  await create('transactions', { ...income, amountCents: 1200, categoryId: 'builtin-income-other' });
+  const expense = await create('transactions', {
+    type: 0, date: now - 1, accountId: account, categoryId: 'builtin-expense-food', amountCents: 6000,
+  });
+  const refund = await create('transactions', {
+    ...income, amountCents: 3000, categoryId: 'builtin-income-refund', isRefund: true, refundLinkedTxIds: [expense.id],
+  });
+  const other = await create('accounts', { name: '备用', type: 1, initialBalanceCents: 0 });
+  await create('transfers', { amountCents: 1000, date: now, fromAccountId: account, toAccountId: other.id });
+  await create('transactions', { ...income, accountId: other.id, amountCents: 99, categoryId: 'builtin-income-other' });
+  const { summary } = await get('stats/monthly-report?month=2026-12&accountId=' + account);
+  const page = (kind: string) => get('ledger-entries?kind=' + kind + scoped);
+  const separate = await page('standaloneIncome');
+  expect(separate).toMatchObject({ total: 1, items: [{ id: standalone.id }], summary: { incomeCents: 800_000 } });
+  const ranked = await page('categorizedIncome');
+  expect(ranked).toMatchObject({ total: 3, summary: { incomeCents: summary.categorizedIncomeCents, salaryIncomeCents: 100 } });
+  expect(ranked.items).toContainEqual(expect.objectContaining({ id: categorized.id, source: 'transaction' }));
+  expect(ranked.summary.incomeCents + separate.summary.incomeCents).toBe(summary.incomeCents);
+  expect(await page('incomeExcludingRefunds')).toMatchObject({
+    total: 3, summary: { incomeCents: summary.incomeExcludingRefundsCents, salaryIncomeCents: 800_100, refundIncomeCents: 0 },
+  });
+  expect(await page('netConsumption')).toMatchObject({ total: 2, items: [{ id: refund.id }, { id: expense.id }],
+    summary: { transferCents: 0, netConsumptionCents: summary.netConsumptionCents, expenseCents: 6000, refundIncomeCents: 3000 } });
+  expect(await get('ledger-entries?kind=netConsumption&from=' + now)).toMatchObject({
+    total: 1, items: [{ id: refund.id }], summary: { netConsumptionCents: -3000, expenseCents: 0 },
+  });
+});
+
 it('attributes a linked refund to its receipt month and receiving account, including after restore', async () => {
   const receiving = await create('accounts', { name: '退款账户', type: 1, initialBalanceCents: 0 });
   const expense = await create('transactions', {
@@ -160,6 +199,11 @@ it('attributes a linked refund to its receipt month and receiving account, inclu
   const previous = { incomeCents: 0, refundIncomeCents: 0, netConsumptionCents: 10_000, surplusCents: -10_000 };
   const path = 'stats/report?kind=month&month=2026-12';
   const report = await get(path);
+  const net = 'ledger-entries?kind=netConsumption&from=' + report.window.from + '&to=' + report.window.to;
+  expect(await get(net + '&accountId=' + receiving.id)).toMatchObject({
+    total: 1, items: [{ id: refund.id }], summary: { netConsumptionCents: -3000 },
+  });
+  expect(await get(net + '&accountId=' + account)).toMatchObject({ total: 0, summary: { netConsumptionCents: 0 } });
   expect(report.summary).toMatchObject({ ...current, expenseCents: 0 });
   expect(report.previous).toMatchObject({ ...previous, expenseCents: 10_000 });
   const points = [{ ...previous, netExpenseCents: 10_000 }, { ...current, netExpenseCents: 0 }];
@@ -266,4 +310,78 @@ it('guards the route, rejects ambiguous scopes and refuses unsafe cent totals', 
   }
   expect((await app.inject({ method: 'GET', url, headers: { cookie } })).statusCode).toBe(400);
   expect((await app.inject({ method: 'GET', url: daily, headers: { cookie } })).statusCode).toBe(400);
+});
+
+it('limits subsequent reads to the page, isolates scopes and never caches an uncommitted summary', () => {
+  const statements: string[] = [];
+  const ledger = new Database(':memory:', { verbose: sql => statements.push(String(sql)) });
+  try {
+    initializeDatabase(ledger, null);
+    ledger.prepare("INSERT INTO salary_records (id, date, updated_at, amount_cents) VALUES ('s', ?, ?, 500)").run(now, now);
+    ledger.prepare(`INSERT INTO transactions (id, date, updated_at, type, amount_cents, account_id, category_id)
+      VALUES ('a', ?, ?, 0, 10, ?, 'builtin-expense-food')`).run(now, now, account);
+    const first = listLedgerEntries(ledger, { limit: '1' });
+    first.summary.incomeCents = 0; // a caller cannot mutate the next response
+    statements.length = 0;
+    const next = listLedgerEntries(ledger, { offset: '1', limit: '2', kind: 'all' });
+    expect(next).toMatchObject({ revision: first.revision, total: 2, items: [{ id: 'a' }],
+      summary: { incomeCents: 500, expenseCents: 10 } });
+    expect(statements.filter(sql => sql.includes('FROM transactions'))).toEqual([expect.stringMatching(/LIMIT 2(?:\.0)? OFFSET 1(?:\.0)?$/)]);
+    expect(listLedgerEntries(db, {}).total).toBe(0);
+    expect(listLedgerEntries(ledger, { accountId: 'other' }).total).toBe(0);
+    expect(listLedgerEntries(ledger, { accountId: account, from: String(now) }).total).toBe(2);
+    expect(listLedgerEntries(ledger, { accountId: account, from: String(now + 1) }).total).toBe(0);
+    expect(listLedgerEntries(ledger, { to: String(now) }).total).toBe(0);
+    expect(listLedgerEntries(ledger, { kind: 'expense' }).total).toBe(1);
+    expect(listLedgerEntries(ledger, { kind: 'salary' }).summary.incomeCents).toBe(500);
+
+    expect(ledger.transaction(() => {
+      ledger.exec('UPDATE salary_records SET amount_cents = 100');
+      expect(listLedgerEntries(ledger, { kind: 'salary' }).summary.incomeCents).toBe(100);
+      throw new Error('test rollback');
+    })).toThrow('test rollback');
+    expect(listLedgerEntries(ledger, { kind: 'salary' }).summary.incomeCents).toBe(500);
+  } finally {
+    ledger.close();
+  }
+});
+
+it('invalidates the same scope after off-page writes to each source and another connection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-pages-'));
+  const path = join(dir, 'ledger.sqlite');
+  const reader = new Database(path);
+  const writer = new Database(path);
+  try {
+    reader.pragma('journal_mode = WAL');
+    initializeDatabase(reader, null);
+    reader.exec(`
+      INSERT INTO salary_records (id, date, updated_at, amount_cents) VALUES ('s', 1, 1, 120);
+      INSERT INTO transactions (id, date, updated_at, type, amount_cents, account_id, category_id)
+        VALUES ('a', 3, 1, 0, 100, 'builtin-default-account', 'builtin-expense-food'),
+               ('b', 2, 1, 1, 50, 'builtin-default-account', 'builtin-income-other');
+      INSERT INTO transfers (id, date, updated_at, from_account_id, to_account_id, amount_cents)
+        VALUES ('t', 1, 1, 'builtin-default-account', 'other', 10);
+    `);
+    const page = () => listLedgerEntries(reader, { limit: '1' });
+    let previous = page();
+    for (const table of ['transactions', 'salary_records', 'transfers']) {
+      reader.exec(`UPDATE ${table} SET note = '核对' WHERE date < 3`);
+      const after = page();
+      expect(after.items).toEqual(previous.items);
+      expect(after.summary).toEqual(previous.summary);
+      expect(after.revision).not.toBe(previous.revision);
+      previous = after;
+    }
+    writer.exec("UPDATE transactions SET deleted = 1 WHERE id = 'b'");
+    expect(page()).toMatchObject({ total: 3, summary: { incomeCents: 120 } });
+    writer.exec("UPDATE transactions SET deleted = 0 WHERE id = 'b'");
+    expect(page()).toEqual(previous);
+    writer.exec("UPDATE categories SET name = '工资' WHERE id = 'builtin-income-other'");
+    expect(page()).toMatchObject({ summary: { salaryIncomeCents: 170 } });
+    expect(page().revision).not.toBe(previous.revision);
+  } finally {
+    writer.close();
+    reader.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

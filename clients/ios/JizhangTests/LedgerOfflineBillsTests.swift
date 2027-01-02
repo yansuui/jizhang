@@ -82,7 +82,43 @@ class LedgerBillTestCase: XCTestCase {
     }
 }
 
+final class LedgerPendingSummaryTests: XCTestCase {
+    func testOnlyUnfinishedOperationsContributeAndReviewComesFirst() {
+        XCTAssertNil(LedgerPendingSummary(bills: [.posted]).detail)
+        XCTAssertNil(LedgerPendingSummary(transfers: [.posted], pendingQueued: nil).detail)
+        let bills = LedgerPendingSummary(bills: [.draft, .queued, .failed, .uncertain, .posted, .draft])
+        XCTAssertEqual(bills.detail, "需核对 2 笔 · 待同步 1 笔 · 本机草稿 2 笔")
+        let queue = LedgerPendingSummary(transfers: [.draft, .failed, .posted], pendingQueued: true)
+        XCTAssertEqual(queue.detail, "需核对 1 笔 · 待同步 1 笔 · 本机草稿 1 笔")
+        XCTAssertEqual(LedgerPendingSummary(transfers: [], pendingQueued: false).detail, "需核对 1 笔")
+    }
+}
+
 final class LedgerOfflineBillsTests: LedgerBillTestCase {
+    @MainActor func testHomePendingFollowsJournalWithoutAWriteOrARevisionChange() async throws {
+        let first = try api()
+        let journal = try XCTUnwrap(first.offlineBills)
+        XCTAssertNil(journal.homePending(api: first).bills)
+        let draft = await editor(first)
+        XCTAssertTrue(draft.saveDraft(api: first))
+        XCTAssertEqual(journal.homePending(api: first).bills, "本机草稿 1 笔")
+        XCTAssertNil(journal.homePending(api: first).transfers)
+        XCTAssertEqual(first.ledgerRevision, 0)
+        let other = try api(user: "other")
+        defer { other.invalidate() }
+        XCTAssertNil(journal.homePending(api: other).bills)
+        XCTAssertNil(other.offlineBills?.homePending(api: other).bills)
+        first.invalidate()
+        XCTAssertNil(journal.homePending(api: first).bills)
+        let reopened = try api()
+        defer { reopened.invalidate() }
+        let restored = try XCTUnwrap(reopened.offlineBills)
+        XCTAssertEqual(restored.homePending(api: reopened).bills, "本机草稿 1 笔")
+        try restored.remove(XCTUnwrap(restored.items.first).id, api: reopened)
+        XCTAssertNil(restored.homePending(api: reopened).bills)
+        XCTAssertEqual(reopened.ledgerRevision, 0)
+    }
+
     @MainActor func testDraftSurvivesOfflineRestartButReconnectDoesNotConfirmIt() async throws {
         let api = try api()
         let editor = await editor(api)
@@ -342,6 +378,7 @@ final class LedgerOfflineBillsTests: LedgerBillTestCase {
         CoreMockURLProtocol.setHandler { _ in XCTFail("本机记录不可读时不能发请求"); throw URLError(.badServerResponse) }
         let bills = try XCTUnwrap(reopened.offlineBills)
         XCTAssertTrue(bills.storageUnavailable)
+        XCTAssertEqual(bills.homePending(api: reopened).bills, "本机记录暂时无法读取，需核对")
         await bills.resume(api: reopened)
         XCTAssertEqual(try Data(contentsOf: file), unreadable)
         try data.write(to: file)

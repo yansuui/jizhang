@@ -3,6 +3,31 @@ import Foundation
 struct LedgerMonthlyReport: Decodable {
     enum Phase: String, Decodable { case open, closed, future }
 
+    struct FixedExpenses: Decodable {
+        let pendingCount: Int
+        let missingCount: Int
+        let postedCount: Int
+    }
+
+    struct PendingScope {
+        let userId: String
+        let month: String
+        let accountId: String?
+        let window: LedgerStatsWindow
+        let count: Int
+
+        func contains(plannedDate: Int64, account: String) -> Bool {
+            (accountId == nil || accountId == account) && (window.from..<window.to).contains(plannedDate)
+        }
+
+        func pending(in book: FixedExpenseBook) -> [FixedExpenseOccurrence] {
+            guard book.userId == userId else { return [] }
+            return book.occurrences.filter {
+                $0.status == .pending && contains(plannedDate: $0.plannedDate, account: $0.accountId)
+            }
+        }
+    }
+
     struct Peak: Decodable {
         let day: String
         let expenseCents: Int64
@@ -45,9 +70,34 @@ struct LedgerMonthlyReport: Decodable {
     let activeDays: Int
     let peakDay: Peak?
     let budget: Budget?
+    let fixedExpenses: FixedExpenses?
     let categoryChanges: [CategoryChange]
 
     var canReview: Bool { activeDays > 0 && phase != .future }
+
+    func ledgerQuery(_ filter: LedgerEntriesQuery.Filter) -> LedgerEntriesQuery {
+        LedgerEntriesQuery(window: window, account: accountId, filter: filter)
+    }
+
+    var pendingScope: PendingScope? {
+        guard let fixedExpenses, fixedExpenses.pendingCount > 0 else { return nil }
+        return PendingScope(userId: userId, month: month, accountId: accountId, window: window,
+                            count: fixedExpenses.pendingCount)
+    }
+
+    func expenseQuery(categoryId: String, previous: Bool = false) -> LedgerBillQuery {
+        let range = previous ? previousWindow : window
+        return LedgerBillQuery(type: LedgerBillKind.expense.rawValue, accountId: accountId,
+                               categoryId: categoryId, from: range.from, to: range.to)
+    }
+
+    var peakQuery: LedgerEntriesQuery? {
+        guard let day = peakDay?.day, let number = Int(day.suffix(2)), (1...31).contains(number) else { return nil }
+        let start = window.from + Int64(number - 1) * 86_400_000
+        guard start < window.to, LedgerFormat.dayKey(start) == day else { return nil }
+        return LedgerEntriesQuery(bills: LedgerBillQuery(accountId: accountId, from: start, to: start + 86_400_000),
+                                  filter: .expense)
+    }
 
     // Check server amounts before displaying them. No client estimates or partial bill pages.
     func validate(month key: String, account: String?, user: String) throws {
@@ -59,7 +109,9 @@ struct LedgerMonthlyReport: Decodable {
               previousWindow.calculatedAt == clock, previousWindow.to == window.from,
               LedgerStatisticsPeriod.month(MonthlyBudgetSnapshot.shifted(key, by: -1)).matches(previousWindow),
               [summary.incomeCents, summary.expenseCents, previous.incomeCents, previous.expenseCents].allSatisfy(valid.contains),
-              summary.breakdown != nil, summary.surplusCents == summary.incomeCents - summary.expenseCents,
+              summary.breakdown != nil,
+              (summary.incomeCents - summary.salaryIncomeCents...summary.incomeCents).contains(summary.categorizedIncomeCents),
+              summary.surplusCents == summary.incomeCents - summary.expenseCents,
               previous.surplusCents == previous.incomeCents - previous.expenseCents,
               changes.income.deltaCents == summary.incomeCents - previous.incomeCents,
               changes.expense.deltaCents == summary.expenseCents - previous.expenseCents,
@@ -71,6 +123,12 @@ struct LedgerMonthlyReport: Decodable {
               comparable == (phase == .closed && activeDays > 0 && (previous.incomeCents > 0 || previous.expenseCents > 0)),
               categoryChanges.count <= 3, comparable || categoryChanges.isEmpty,
               Set(categoryChanges.map(\.id)).count == categoryChanges.count else { throw APIError.invalidResponse }
+        if let fixedExpenses {
+            guard fixedExpenses.pendingCount >= 0, fixedExpenses.missingCount >= 0,
+                  fixedExpenses.postedCount >= 0, fixedExpenses.postedCount <= summary.expenseCount else {
+                throw APIError.invalidResponse
+            }
+        }
         if let peakDay {
             guard peakDay.day.hasPrefix(month + "-"), LedgerBillDates.validDay(peakDay.day),
                   peakDay.expenseCents > 0, peakDay.expenseCents <= summary.expenseCents else { throw APIError.invalidResponse }

@@ -70,6 +70,7 @@ async function proposeTransfer(space: FamilyGrant, member: FamilyGrant) {
     write(f.owner, space, { action: 'transfer', memberId, targetGrantId: member.grantId }),
   );
   expect(response.statusCode, response.body).toBe(200);
+  return response.json<{ transferId: string }>().transferId;
 }
 
 // The original space schema is still the first step of initialization. Undo
@@ -257,6 +258,69 @@ it('rebuilds missed invitation changes only once and never serves a stale candid
   });
   interrupt();
   expect(() => f.identity.spaces.recover()).not.toThrow();
+});
+
+it('keeps both sides of an ownership transfer frozen when restoring either backup', async () => {
+  const name = '家庭';
+  const space = await f.create(f.owner, name);
+  const member = await f.join(space);
+  const transferId = await proposeTransfer(space, member);
+  const before = createSystemBackup(f.config.dataDir, join(f.root, 'before'));
+  const accepted = await f.request(
+    f.member,
+    'POST',
+    base + '/' + space.spaceId + '/actions',
+    write(f.member, member, { action: 'accept-transfer', transferId }),
+  );
+  expect(accepted.statusCode).toBe(200);
+  const successor = accepted.json<FamilyGrant>();
+  expect(successor.role).toBe('owner');
+  const after = createSystemBackup(f.config.dataDir, join(f.root, 'after'));
+
+  // Both snapshots verify. Only one includes the completed transfer. Neither is
+  // evidence that a historical grant still belongs to the current owner.
+  for (const [bundle, owner, grant, state] of [
+    [before, f.owner, space, 'revoked'],
+    [after, f.member, successor, 'accepted'],
+  ] as const) {
+    expect(verifySystemBackup(bundle).version).toBe(2);
+    const dataDir = join(f.root, 'restored-' + state);
+    restoreSystemBackup(bundle, dataDir);
+    const config = { ...f.config, dataDir, dbFile: join(dataDir, 'jizhang.db') };
+    const personal = openDatabase(config);
+    try {
+      const restored = openIdentityStore({ config, legacyDb: personal, now });
+      try {
+        expect(restored.spaces.candidates(f.owner.userId)).toEqual([]);
+        expect(restored.spaces.candidates(f.member.userId)).toEqual([]);
+        expect(() => restored.spaces.openActiveLedger(space.spaceId)).toThrow(/not active/);
+        // Reusing a display name starts a separate book, even for the historical owner.
+        const other = restored.spaces.create(owner.userId, randomUUID(), name);
+        expect(other).not.toBe(space.spaceId);
+        expect(restored.spaces.candidates(owner.userId)).toEqual([other]);
+      } finally {
+        restored.close();
+      }
+      ledger(
+        space.spaceId,
+        (db) => {
+          expect(db.prepare('SELECT state FROM space_meta').pluck().get()).toBe('frozen');
+          expect(db.prepare('SELECT * FROM space_members').all()).toEqual([]);
+          expect(db.prepare('SELECT state FROM space_transfers').pluck().all()).toEqual([state]);
+          expect(
+            db
+              .prepare(
+                "SELECT resource_id, grant_id FROM space_audit WHERE event = 'restore-revoke' AND role = 'owner'",
+              )
+              .all(),
+          ).toEqual([{ resource_id: owner.userId, grant_id: grant.grantId }]);
+        },
+        dataDir,
+      );
+    } finally {
+      personal.close();
+    }
+  }
 });
 
 describe('account deactivation across registered spaces', () => {

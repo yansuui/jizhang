@@ -949,6 +949,43 @@ extension LedgerOfflineEditTests {
 }
 
 extension LedgerOfflineTransferTests {
+    @MainActor func testHomePendingAfterOfflineRestartAt375Points() async throws {
+        let first = try api()
+        let journal = try XCTUnwrap(first.offlineBills)
+        let choices = try JSONDecoder().decode(LedgerOfflineOptions.self, from: Data(Self.choices.utf8))
+        var bill = LedgerTransactionDraft()
+        bill.accountId = "cash"
+        bill.categoryId = "food"
+        bill.amount = "12.34"
+        _ = try journal.store(bill, replacing: nil, options: choices, confirmed: false, api: first)
+        let accounts = try JSONDecoder().decode(LedgerOfflineOptions.self, from: Data(Self.accounts.utf8))
+        var transfer = LedgerTransferDraft()
+        transfer.fromAccountId = "cash"
+        transfer.toAccountId = "bank"
+        transfer.amount = "15"
+        try journal.transfers.store(transfer, replacing: nil, options: accounts, confirmed: true, api: first)
+        first.invalidate()
+
+        let restored = try api()
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; restored.invalidate() }
+        privacy.isBalanceHidden = true
+        let ready = expectation(description: "离线首页读取余额")
+        CoreMockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.path == "/api/v1/accounts/balances" { ready.fulfill() }
+            throw URLError(.notConnectedToInternet)
+        }
+        try await captureJizhangPreview("home-pending-offline-375", ready: ready, appearance: .dark) {
+            HomeView(api: restored, username: "测试用户").environment(\.dynamicTypeSize, .large)
+        }
+        let pending = try XCTUnwrap(restored.offlineBills).homePending(api: restored)
+        XCTAssertEqual(pending.bills, "本机草稿 1 笔")
+        XCTAssertEqual(pending.transfers, "待同步 1 笔")
+        XCTAssertEqual(restored.ledgerRevision, 0)
+    }
+
     @MainActor func testOfflineTransfersAt375PointsWithPrivacyAndLargeText() async throws {
         let api = try api()
         let privacy = HomePrivacyStore.shared
@@ -1300,6 +1337,40 @@ extension SavingsGoalTests {
 }
 
 extension FixedExpenseTests {
+    @MainActor func testFixedExpenseOriginalsAfterAnotherDeviceChangesCountAt375Points() async throws {
+        let api = try api()
+        let transfers = try XCTUnwrap(api.offlineBills?.transfers)
+        let privacy = HomePrivacyStore.shared
+        let previous = privacy.isBalanceHidden
+        defer { privacy.isBalanceHidden = previous; api.invalidate() }
+        privacy.isBalanceHidden = false
+        let ready = expectation(description: "固定支出原单和账户分类")
+        ready.expectedFulfillmentCount = 3
+        let query = LedgerEntriesQuery(bills: LedgerBillQuery(accountId: "cash", from: 1796054400000,
+                                                              to: 1798732800000), filter: .fixedExpense)
+        let path = "/api/v1" + query.path()
+        CoreMockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            let url = try XCTUnwrap(request.url)
+            let response: String
+            switch url.path {
+            case "/api/v1/ledger-entries":
+                XCTAssertEqual(url.path + "?" + (url.query ?? ""), path)
+                response = LedgerEntriesFixture.fixedExpenses()
+            case "/api/v1/accounts": response = LedgerEntriesFixture.accounts
+            case "/api/v1/categories": response = LedgerEntriesFixture.categories
+            default: throw URLError(.badURL)
+            }
+            ready.fulfill()
+            return try Self.respond(request, response)
+        }
+        try await captureJizhangPreview("monthly-fixed-originals-changed-375", ready: ready, appearance: .light) {
+            LedgerEntriesView(api: api, query: query, expectedCount: 3)
+                .environmentObject(transfers).environment(\.dynamicTypeSize, .large)
+        }
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
     @MainActor func testFixedExpensesAt375PointsWithPrivacyAndLargeText() async throws {
         let api = try api()
         let privacy = HomePrivacyStore.shared

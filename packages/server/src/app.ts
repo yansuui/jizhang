@@ -18,6 +18,7 @@ import { registerRecurringRoutes } from './routes/recurring.js';
 import { registerPortabilityRoutes } from './routes/portability.js';
 import { registerTransactionRoutes } from './routes/transactions.js';
 import { registerInvestmentRoutes } from './routes/investments.js';
+import { registerExchangeRateRoutes } from './routes/exchange-rates.js';
 import { registerLoanRoutes } from './routes/loans.js';
 import { registerInstallmentRoutes } from './routes/installments.js';
 import { registerTransferRoutes } from './routes/transfers.js';
@@ -179,6 +180,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         // silently (`plugins/auth.ts`, and `spec/backend/index.md` "the most expensive
         // mistake"). Asserted endpoint-by-endpoint in `e2e-transfers.mjs`.
         (instance) => registerInvestmentRoutes(instance, { db, tenants, now: options.now }),
+        (instance) => registerExchangeRateRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerLoanRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerInstallmentRoutes(instance, { db, tenants, now: options.now }),
         (instance) => registerTransferRoutes(instance, { db, tenants, now: options.now }),

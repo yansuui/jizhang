@@ -16,6 +16,11 @@ enum LedgerEntriesFixture {
         let items = rows.dropFirst(offset).prefix(limit).joined(separator: ",")
         return #"{"items":[\#(items)],"limit":\#(limit),"offset":\#(offset),"total":5,"revision":"\#(revision)","summary":{"incomeCents":803000,"refundIncomeCents":3000,"salaryIncomeCents":800000,"expenseCents":10000,"transferCents":1000,"surplusCents":793000}}"#
     }
+
+    static func fixedExpenses(limit: Int = 50) -> String {
+        let items = [food, other].prefix(limit).joined(separator: ",")
+        return #"{"items":[\#(items)],"limit":\#(limit),"offset":0,"total":2,"revision":"fixture","summary":{"incomeCents":0,"refundIncomeCents":0,"salaryIncomeCents":0,"expenseCents":10000,"transferCents":0,"surplusCents":-10000,"netConsumptionCents":10000}}"#
+    }
 }
 
 final class LedgerEntriesTests: XCTestCase {
@@ -70,6 +75,75 @@ final class LedgerEntriesTests: XCTestCase {
         }
     }
 
+    func testReportSourcesNeverDoubleCountSalaryCategoryOrRefund() throws {
+        let rows = Fixture.rows + [
+            Fixture.refund.replacingOccurrences(of: #""kind":"refund""#, with: #""kind":"salary""#)
+                .replacingOccurrences(of: "same", with: "categorized"),
+            Fixture.refund.replacingOccurrences(of: #""kind":"refund""#, with: #""kind":"ordinary""#)
+                .replacingOccurrences(of: "same", with: "other-income")
+        ]
+        let entries = try rows.map { try JSONDecoder().decode(LedgerEntry.self, from: Data($0.utf8)) }
+        func ids(_ filter: LedgerEntriesQuery.Filter) -> [String] {
+            let query = LedgerEntriesQuery(bills: LedgerBillQuery(accountId: "cash"), filter: filter)
+            return entries.filter { $0.matches(query) }.map(\.id.record)
+        }
+        XCTAssertEqual(ids(.standaloneIncome), ["same"])
+        XCTAssertEqual(ids(.categorizedIncome), ["same", "categorized", "other-income"])
+        XCTAssertEqual(ids(.incomeExcludingRefunds), ["same", "categorized", "other-income"])
+        XCTAssertEqual(ids(.salary), ["same", "categorized"])
+        XCTAssertEqual(ids(.netConsumption), ["same", "food", "other"])
+        XCTAssertEqual(ids(.transfer), ["same"])
+        XCTAssertEqual(ids(.fixedExpense), ["food", "other"])
+        let ranked = LedgerEntriesQuery(bills: LedgerBillQuery(), filter: .categorizedIncome)
+        XCTAssertFalse(entries[0].matches(ranked))
+        XCTAssertTrue(entries[1].matches(ranked))
+        let excluding = LedgerEntriesQuery(bills: LedgerBillQuery(), filter: .incomeExcludingRefunds)
+        XCTAssertTrue(entries[0].matches(excluding))
+        XCTAssertFalse(entries[1].matches(excluding))
+    }
+
+    func testNetConsumptionChecksServerAmountIncludingNegativeRefundOnlyMonth() throws {
+        let query = LedgerEntriesQuery(bills: LedgerBillQuery(), filter: .netConsumption)
+        let json = #"{"items":[\#(Fixture.refund)],"limit":50,"offset":0,"total":1,"revision":"fixture","summary":{"incomeCents":3000,"refundIncomeCents":3000,"salaryIncomeCents":0,"expenseCents":0,"transferCents":0,"surplusCents":3000,"netConsumptionCents":-3000}}"#
+        let page = try JSONDecoder().decode(LedgerEntriesPage.self, from: Data(json.utf8))
+        try page.validate(query: query, offset: 0, limit: 50)
+        XCTAssertEqual(page.summary.amount(for: query.filter), -3000)
+        for bad in [json.replacingOccurrences(of: "-3000", with: "3000"),
+                    json.replacingOccurrences(of: #","netConsumptionCents":-3000"#, with: ""),
+                    json.replacingOccurrences(of: Fixture.refund, with: Fixture.salary)] {
+            XCTAssertThrowsError(try JSONDecoder().decode(LedgerEntriesPage.self, from: Data(bad.utf8))
+                .validate(query: query, offset: 0, limit: 50))
+        }
+    }
+
+    func testMonthlyReconciliationUsesFullCountAndOnlyComparesOriginalScope() throws {
+        let original = LedgerEntriesQuery(bills: LedgerBillQuery(accountId: "cash", from: 1796054400000,
+                                                                to: 1798732800000), filter: .fixedExpense)
+        let page = try JSONDecoder().decode(LedgerEntriesPage.self, from: Data(Fixture.fixedExpenses(limit: 1).utf8))
+        try page.validate(query: original, offset: 0, limit: 1)
+        XCTAssertEqual(page.items.count, 1)
+        XCTAssertNil(page.changeNotice(query: original, original: original, expectedCents: nil, expectedCount: 2))
+        XCTAssertNotNil(page.changeNotice(query: original, original: original, expectedCents: nil, expectedCount: 3))
+        XCTAssertNil(page.changeNotice(query: original, original: original, expectedCents: 10000, expectedCount: nil))
+        XCTAssertNotNil(page.changeNotice(query: original, original: original, expectedCents: 6000, expectedCount: nil))
+        var account = original, date = original, kind = original
+        account.scope.accountId = nil
+        date.scope.from = nil
+        kind.filter = .expense
+        for changed in [account, date, kind] {
+            XCTAssertNil(page.changeNotice(query: changed, original: original, expectedCents: nil, expectedCount: 3))
+        }
+    }
+
+    func testHomeUsesReturnedBeijingMonthAcrossNewYear() throws {
+        let raw = #"{"month":"2026-12","monthStart":1796054400000,"incomeCents":800000,"netExpenseCents":10000}"#
+        let point = try JSONDecoder().decode(LedgerTrendPoint.self, from: Data(raw.utf8))
+        XCTAssertEqual(point.ledgerQuery(.income)?.path(),
+                       "/ledger-entries?kind=income&limit=50&offset=0&from=1796054400000&to=1798732800000")
+        let bad = raw.replacingOccurrences(of: "2026-12", with: "2027-01")
+        XCTAssertNil(try JSONDecoder().decode(LedgerTrendPoint.self, from: Data(bad.utf8)).ledgerQuery(.income))
+    }
+
     @MainActor private func makeAPI() throws -> APIClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CoreMockURLProtocol.self]
@@ -116,6 +190,24 @@ final class LedgerEntriesTests: XCTestCase {
         XCTAssertEqual(store.items.map(\.kind), [.salary, .refund, .transfer, .expense, .expense])
         XCTAssertFalse(store.hasMore)
         XCTAssertNil(store.error)
+        XCTAssertEqual(api.ledgerRevision, 0)
+    }
+
+    @MainActor func testUnsupportedReportFiltersNeverSubstituteAnotherScope() async throws {
+        let api = try makeAPI()
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        let store = LedgerEntriesStore(pageSize: 2)
+        serve()
+        await store.reload(api: api, query: LedgerEntriesQuery(bills: LedgerBillQuery()))
+        XCTAssertEqual(store.items.count, 2)
+        serve(status: 400)
+        for filter in [LedgerEntriesQuery.Filter.netConsumption, .standaloneIncome, .categorizedIncome,
+                       .incomeExcludingRefunds, .fixedExpense] {
+            await store.reload(api: api, query: LedgerEntriesQuery(bills: LedgerBillQuery(), filter: filter))
+            XCTAssertTrue(store.items.isEmpty)
+            XCTAssertNil(store.first)
+            XCTAssertTrue(store.error?.contains("服务端版本") == true)
+        }
         XCTAssertEqual(api.ledgerRevision, 0)
     }
 

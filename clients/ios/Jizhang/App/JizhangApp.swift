@@ -386,6 +386,14 @@ struct MainTabView: View {
                     case .profile: MyView(api: api, user: user, onLogout: onLogout)
                     case .statistics: LedgerStatisticsView(api: api)
                     case .items: LedgerItemsView(api: api)
+                    case .offlineBills:
+                        if let bills = api.offlineBills, bills.current(api) {
+                            LedgerOfflineBillsView(api: api, bills: bills).id(api.identity)
+                        }
+                    case .offlineTransfers:
+                        if let bills = api.offlineBills, bills.current(api) {
+                            LedgerOfflineTransfersView(api: api, mutation: bills.transfers).id(api.identity)
+                        }
                     }
                 }
         }

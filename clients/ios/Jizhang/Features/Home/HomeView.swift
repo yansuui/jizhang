@@ -150,6 +150,9 @@ enum HomePrivacyPresentation {
                         .staggeredAppear(index: 0)
                     quickActions(palette: palette)
                         .staggeredAppear(index: 1)
+                    if let bills = api.offlineBills {
+                        HomePendingLinks(api: api, bills: bills, transfers: bills.transfers)
+                    }
                     MonthlyBudgetSummary(api: api)
                     recentSection(palette: palette)
                         .staggeredAppear(index: 2)
@@ -258,14 +261,28 @@ enum HomePrivacyPresentation {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
         return layout {
-            LedgerMetric(title: "本月收入", value: HomePrivacyPresentation.money(monthly.incomeCents, hidden: balanceHidden),
-                         tint: balanceHidden ? .secondary : palette.incomeTint)
-            LedgerMetric(title: "原始支出", value: HomePrivacyPresentation.money(monthly.netExpenseCents, hidden: balanceHidden),
-                         tint: balanceHidden ? .secondary : palette.expenseTint)
-            LedgerMetric(title: "本月结余", value: HomePrivacyPresentation.money(surplus, hidden: balanceHidden),
-                         tint: balanceHidden ? .secondary : palette.accent)
+            monthLink(monthly, .income, "本月收入", monthly.incomeCents, palette.incomeTint)
+            monthLink(monthly, .expense, "原始支出", monthly.netExpenseCents, palette.expenseTint)
+            monthLink(monthly, .cashflow, "本月结余", surplus, palette.accent)
         }
         .privacySensitive()
+    }
+
+    @ViewBuilder private func monthLink(_ point: LedgerTrendPoint, _ type: LedgerEntriesQuery.Filter,
+                                        _ title: String, _ amount: Int64, _ tint: Color) -> some View {
+        let metric = LedgerMetric(title: title, value: HomePrivacyPresentation.money(amount, hidden: balanceHidden),
+                                  tint: balanceHidden ? .secondary : tint)
+        if !balanceHidden, let query = point.ledgerQuery(type) {
+            NavigationLink {
+                LedgerEntriesView(api: api, query: query, expectedCents: amount).id(api.identity)
+            } label: {
+                metric.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("查看对应的本月明细")
+        } else {
+            metric
+        }
     }
 
     private func salaryLink(palette: AppThemePalette) -> some View {
@@ -454,5 +471,50 @@ enum HomePrivacyPresentation {
             let (loadedPage, loadedMetadata) = try await (page, metadata)
             return LedgerRecentData(items: loadedPage.items, metadata: loadedMetadata)
         }
+    }
+}
+
+/// Observe both journals directly. Draft changes do not publish a server ledger revision.
+/// Value navigation keeps the destination open even if the last item syncs in the meantime.
+@MainActor private struct HomePendingLinks: View {
+    let api: APIClient
+    @ObservedObject var bills: LedgerOfflineBills
+    @ObservedObject var transfers: LedgerTransferMutation
+
+    var body: some View {
+        let pending = bills.homePending(api: api)
+        if pending.bills != nil || pending.transfers != nil {
+            LedgerCard {
+                VStack(spacing: 8) {
+                    if let detail = pending.bills {
+                        link("离线记账", detail, symbol: "tray.full", destination: .offlineBills)
+                    }
+                    if pending.bills != nil && pending.transfers != nil { Divider() }
+                    if let detail = pending.transfers {
+                        link("离线转账", detail, symbol: "arrow.left.arrow.right", destination: .offlineTransfers)
+                    }
+                }
+            }
+            .accessibilityIdentifier("home.pending")
+        }
+    }
+
+    private func link(_ title: String, _ detail: String, symbol: String, destination: HomeDestination) -> some View {
+        NavigationLink(value: destination) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).foregroundStyle(.tint).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -55,6 +55,20 @@ final class LedgerOfflineTransferTests: LedgerBillTestCase {
         return pending
     }
 
+    @MainActor func testHomeShowsQueuedTransferOnlyInItsOwnSession() async throws {
+        let first = try api()
+        let bills = try XCTUnwrap(first.offlineBills)
+        _ = try await queue(first)
+        XCTAssertEqual(bills.homePending(api: first).transfers, "待同步 1 笔")
+        XCTAssertNil(bills.homePending(api: first).bills)
+        first.invalidate()
+        XCTAssertNil(bills.homePending(api: first).transfers)
+        let restored = try api()
+        defer { restored.invalidate() }
+        XCTAssertEqual(restored.offlineBills?.homePending(api: restored).transfers, "待同步 1 笔")
+        XCTAssertEqual(restored.ledgerRevision, 0)
+    }
+
     @MainActor func testIncompleteDraftSurvivesColdStartAndReconnectNeverConfirmsIt() async throws {
         let first = try api()
         let editor = await prepare(first)

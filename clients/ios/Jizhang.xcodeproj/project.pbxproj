@@ -1045,6 +1045,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "73138962764A6964AD4831FB";
 		};
+		"8F467BF6BD8E69AFDA3AE83A" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/My/LedgerExchangeRates.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"646B1C267D6C39A5907BE327" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "8F467BF6BD8E69AFDA3AE83A";
+		};
+		"A65428C2373C4FFB361E6E55" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Jizhang/Features/My/LedgerExchangeRatesView.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"B666AE267EA8AF0AA602A9A8" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "A65428C2373C4FFB361E6E55";
+		};
 		"E3484D997AAE49F30B4A6991" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -2263,6 +2283,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "F0D1694D28BE62FD7F4B2BCD";
 		};
+		"055337E04D8A190DE48BE68A" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "JizhangTests/LedgerExchangeRateTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"19BBA2CB3ADC64F31A7CE499" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "055337E04D8A190DE48BE68A";
+		};
 		"121F3EB17A606B49CAE94EC1" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -2715,6 +2745,8 @@
 				"824397E7818C0F3FB99681AB",
 				"1F5B3ABB20C0988AC776116A",
 				"73138962764A6964AD4831FB",
+				"8F467BF6BD8E69AFDA3AE83A",
+				"A65428C2373C4FFB361E6E55",
 				"E3484D997AAE49F30B4A6991",
 				"B99D8B8030978F5E3E0E3C72",
 				"1A4D33F713AF3276FF279793",
@@ -2857,6 +2889,7 @@
 				"64869B2ADD9886BDEA63121B",
 				"0B4D4B5305653ECA9BADF138",
 				"F0D1694D28BE62FD7F4B2BCD",
+				"055337E04D8A190DE48BE68A",
 				"121F3EB17A606B49CAE94EC1",
 				"9F6EBEA0E2D88D363DEC1994",
 				"A0D38D0E492950CABBFEB662",
@@ -3030,6 +3063,8 @@
 				"5EA91F2746657FC61F48568A",
 				"558688AC684517DC151F5BD9",
 				"E9709F40CA07F440CA4E6C2E",
+				"646B1C267D6C39A5907BE327",
+				"B666AE267EA8AF0AA602A9A8",
 				"73BDB3F36029EFE9140F9AE2",
 				"15F67AD77EA768A4DE8289BC",
 				"FA815701FFA911672B774ED4",
@@ -3170,6 +3205,7 @@
 				"412119A4C9E9A8DD8724E7CA",
 				"205AB4523599A411D37879AE",
 				"2E03A7ED176751464581B1CD",
+				"19BBA2CB3ADC64F31A7CE499",
 				"85F7E98BBE3E4773585CA3DF",
 				"EBE57B4036368BE731225B4D",
 				"58B46BE7E1C2BC1BDC023F10",

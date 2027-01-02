@@ -496,3 +496,48 @@ describe('computeAccountBalances 纳入转账', () => {
     });
   });
 });
+
+describe('人民币逐分核对', () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const base = {
+    accounts: [{ id: 'a', initialBalanceCents: max }],
+    transactions: [],
+    salaries: [],
+  };
+
+  it('没有借款或投资时，期初加收入的中间结果也必须精确', () => {
+    const [row] = computeAccountBalances({
+      ...base,
+      transactions: [
+        txn({ accountId: 'a', type: TYPE_INCOME, amountCents: 2 }),
+        txn({ accountId: 'a', type: TYPE_EXPENSE, amountCents: 3 }),
+      ],
+    });
+    expect(row?.balanceCents).toBe(max - 1);
+  });
+
+  it('对账调整正负抵消时保留最后一分', () => {
+    const [row] = computeAccountBalances({
+      ...base,
+      accounts: [{ id: 'a', initialBalanceCents: 0 }],
+      adjustments: [max, 2, -3].map(amountCents => ({ accountId: 'a', amountCents })),
+    });
+    expect(row?.adjustmentCents).toBe(max - 1);
+    expect(row?.balanceCents).toBe(max - 1);
+  });
+
+  it('拒绝不安全的明细、单项小计、账户余额和资产负债合计', () => {
+    const salary = (amountCents: number) => ({ accountId: 'a', amountCents });
+    expect(() => computeAccountBalances({ ...base, salaries: [salary(1)] })).toThrow(RangeError);
+    expect(() => computeAccountBalances({ ...base, salaries: [salary(0.5), salary(0.5)] })).toThrow(RangeError);
+    expect(() => computeAccountBalances({
+      ...base, accounts: [{ id: 'a', initialBalanceCents: -max }], salaries: [salary(max), salary(1)],
+    })).toThrow(RangeError);
+    for (const sign of [1, -1]) {
+      const rows = computeAccountBalances({
+        ...base, accounts: [{ id: 'a', initialBalanceCents: sign * max }, { id: 'b', initialBalanceCents: sign }],
+      });
+      expect(() => computeBalanceSheet(rows)).toThrow(RangeError);
+    }
+  });
+});

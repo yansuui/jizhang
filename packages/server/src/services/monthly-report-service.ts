@@ -36,6 +36,23 @@ function largestChanges(current: CategoryShareItem[], previous: CategoryShareIte
     .slice(0, 3);
 }
 
+// Only existing occurrences belong in the review. Never generate due items here.
+// Use the schedule for unresolved items and the actual posting date for a live expense.
+function fixedExpenseCounts(db: Db, from: number, to: number, accountId?: string) {
+  return db.prepare(`
+    SELECT COUNT(*) FILTER (WHERE o.status='pending' AND o.planned_date>=@from AND o.planned_date<@to) AS pendingCount,
+           COUNT(*) FILTER (WHERE o.status='confirmed' AND t.id IS NULL
+             AND o.planned_date>=@from AND o.planned_date<@to) AS missingCount,
+           COUNT(DISTINCT t.id) FILTER (WHERE t.date>=@from AND t.date<@to) AS postedCount
+      FROM recurring_occurrences o
+      LEFT JOIN transactions t ON o.status='confirmed' AND t.id=o.transaction_id
+        AND t.type=0 AND t.deleted=0 AND t.is_refund=0 AND t.account_id=o.account_id
+     WHERE o.deleted=0 AND o.type=0 AND (@account IS NULL OR o.account_id=@account)
+  `).get({ from, to, account: accountId ?? null }) as {
+    pendingCount: number; missingCount: number; postedCount: number;
+  };
+}
+
 /** Read the two natural months, daily totals and budget using one clock and SQLite snapshot. */
 export function monthlyReportFacts(db: Db, now: number, filter: Fields) {
   if (typeof filter.month !== 'string' || 'kind' in filter)
@@ -89,6 +106,7 @@ export function monthlyReportFacts(db: Db, now: number, filter: Fields) {
       activeDays: days.length,
       peakDay: peak ? { day: peak.day, expenseCents: peak.expenseCents } : null,
       budget,
+      fixedExpenses: fixedExpenseCounts(db, window.from, window.to, accountId),
       categoryChanges,
     };
   })();

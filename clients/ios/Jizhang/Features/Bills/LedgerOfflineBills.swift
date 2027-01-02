@@ -224,6 +224,46 @@ struct LedgerOfflineBill: Codable, Identifiable {
 
 /// One instance per APIClient, shared by all editing sheets and windows.
 /// Never publish a state transition before its atomic replacement succeeds.
+/// Read-only projection of the two local journals. Never include amounts, recent history
+/// or a second copy of an operation that moved from a draft into the pending slot.
+struct LedgerPendingSummary: Equatable {
+    private(set) var drafts = 0
+    private(set) var queued = 0
+    private(set) var review = 0
+
+    init(bills: [LedgerOfflineBill.Status]) {
+        for status in bills {
+            switch status {
+            case .draft: drafts += 1
+            case .queued: queued += 1
+            case .uncertain, .failed: review += 1
+            case .posted: break
+            }
+        }
+    }
+
+    init(transfers: [LedgerLocalTransfer.Status], pendingQueued: Bool?) {
+        for status in transfers {
+            switch status {
+            case .draft: drafts += 1
+            case .failed: review += 1
+            case .posted: break
+            }
+        }
+        if let pendingQueued {
+            if pendingQueued { queued += 1 } else { review += 1 }
+        }
+    }
+
+    var detail: String? {
+        var parts = [String]()
+        if review > 0 { parts.append("需核对 \(review) 笔") }
+        if queued > 0 { parts.append("待同步 \(queued) 笔") }
+        if drafts > 0 { parts.append("本机草稿 \(drafts) 笔") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
 @MainActor final class LedgerOfflineBills: ObservableObject {
     private struct Snapshot: Codable {
         let scope: String
@@ -258,6 +298,16 @@ struct LedgerOfflineBill: Codable, Identifiable {
     var recent: [LedgerTransaction] { snapshot.recent ?? [] }
     var picker: LedgerMetadata { snapshot.options?.metadata(ordinaryOnly: true) ?? .empty }
     var outstanding: Int { items.filter { $0.status != .posted }.count }
+
+    func homePending(api: APIClient) -> (bills: String?, transfers: String?) {
+        guard current(api) else { return (nil, nil) }
+        let unavailable = "本机记录暂时无法读取，需核对"
+        let billDetail = storageUnavailable ? unavailable : LedgerPendingSummary(bills: items.map(\.status)).detail
+        let transferDetail = transfers.storageUnavailable ? unavailable : LedgerPendingSummary(
+            transfers: transfers.entries.map(\.status), pendingQueued: transfers.pending?.queued
+        ).detail
+        return (billDetail, transferDetail)
+    }
 
     init(api: APIClient, userID: String, directory: URL? = nil) {
         transfers = LedgerTransferMutation(api: api, userID: userID,

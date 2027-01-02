@@ -101,6 +101,12 @@ struct ProfileAvatar: View {
                             }
                             .accessibilityIdentifier("profile.investments")
                             Divider().padding(.leading, 66)
+                            NavigationLink { LedgerExchangeRatesView(api: api).id(api.identity) } label: {
+                                row("汇率换算", "globe.asia.australia.fill", palette.chartPalette[3],
+                                    detail: "按北京日期试算人民币，查看历史汇率")
+                            }
+                            .accessibilityIdentifier("profile.exchangeRates")
+                            Divider().padding(.leading, 66)
                             NavigationLink { LedgerInstallmentsView(api: api).id(api.identity) } label: {
                                 row("分期付款", "calendar.badge.clock", palette.chartPalette[2],
                                     detail: "查看分期表，核对还款和费用")

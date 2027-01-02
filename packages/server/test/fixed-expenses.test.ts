@@ -70,6 +70,49 @@ const options = async (id: string, offset = 0) => {
 };
 
 describe('fixed expenses', () => {
+  it('reviews pending items by plan and linked originals by posting month and account, without generating or writing', async () => {
+    const second = new MasterDataService(db, { now: () => now }).createAccount({
+      name: '示例卡', type: 0, initialBalanceCents: 0,
+    });
+    const due = create('2026-10-01');
+    create('2026-10-02', { accountId: second.id });
+    create('2026-10-03');
+    create('2026-10-04', { type: 1, categoryId: 'builtin-income-other' });
+    rules.generateDue();
+    const original = bills.create({ ...base, date: at('2026-09-30'), amountCents: 3250 });
+    const item = rules.listPending().find(row => row.ruleId === due.id)!;
+    const source = (await options(item.id)).items.find((row: { id: string }) => row.id === original.id);
+    expect(source).toBeDefined();
+    expect((await post(action('match', { ...occurrence(item), source }))).statusCode).toBe(201);
+    create('2026-10-07'); // due, not yet generated
+    const before = rules.listPending();
+    const read = async (month: string, account?: string) => {
+      const result = await get('/api/v1/stats/monthly-report?month=' + month + (account ? '&accountId=' + account : ''));
+      expect(result.statusCode).toBe(200);
+      return result.json();
+    };
+    const october = await read('2026-10');
+    expect(october).toMatchObject({ activeDays: 0, summary: { expenseCents: 0 },
+      fixedExpenses: { pendingCount: 2, postedCount: 0, missingCount: 0 } });
+    expect((await read('2026-10', second.id)).fixedExpenses.pendingCount).toBe(1);
+    const september = await read('2026-09', accountId);
+    expect(september).toMatchObject({ budget: null, summary: { expenseCents: 3250 },
+      fixedExpenses: { pendingCount: 0, postedCount: 1, missingCount: 0 } });
+    expect((await read('2026-09', second.id)).fixedExpenses.postedCount).toBe(0);
+    expect(rules.listPending()).toEqual(before);
+    const entries = '/api/v1/ledger-entries?kind=fixedExpense&from=' + september.window.from + '&to=' + september.window.to;
+    expect((await get(entries)).json()).toMatchObject({ items: [{ id: original.id }], total: 1, summary: { expenseCents: 3250 } });
+    expect((await get(entries + '&accountId=' + second.id)).json().total).toBe(0);
+    bills.softDelete(original.id);
+    const changed = await read('2026-10');
+    expect(changed.revision).not.toBe(october.revision);
+    expect(changed.fixedExpenses).toEqual({ pendingCount: 2, postedCount: 0, missingCount: 1 });
+    expect((await get(entries)).json().total).toBe(0);
+    bills.restore(original.id);
+    expect((await read('2026-10')).fixedExpenses).toEqual(october.fixedExpenses);
+    expect((await get(entries)).json().total).toBe(1);
+  });
+
   it('projects expenses only without generating, posting or consuming the monthly budget', async () => {
     const rent = create('2026-10-01', { frequency: 'weekly' });
     create('2026-10-08', { type: 1, categoryId: 'builtin-income-other' });
