@@ -104,12 +104,16 @@ enum BillOCRLayoutFormatter {
     }
 
     static func inferSourceHint(from text: String) -> BillOCRSourceHint {
-        let lower = text.lowercased()
-        let wechatMarkers = ["微信支付", "零钱通", "微信账单", "微信零钱", "扫二维码付款", "微信红包", "转账给"]
+        let lower = text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace && $0 != "|" }
+        let wechatMarkers = ["微信支付", "微信收款", "零钱通", "微信账单", "微信零钱", "扫二维码付款", "微信红包", "转账给"]
         if wechatMarkers.contains(where: { lower.contains($0) }) { return .wechat }
 
         let alipayMarkers = ["支付宝", "花呗", "余额宝", "蚂蚁", "支付宝账单", "亲情卡"]
         if alipayMarkers.contains(where: { lower.contains($0) }) { return .alipay }
+
+        // A cropped WeChat voucher often retains the card name but loses the page title.
+        if ["支付凭证", "付款凭证"].contains(where: lower.contains),
+           ["收款方", "交易对象", "查看账单详情"].contains(where: lower.contains) { return .wechat }
 
         let bankMarkers = ["招商银行", "工商银行", "建设银行", "农业银行", "中国银行", "交通银行", "邮储银行", "平安银行", "中信银行", "浦发银行", "兴业银行", "广发银行", "民生银行", "信用卡", "储蓄卡", "借记卡", "云闪付", "银联"]
         if bankMarkers.contains(where: { lower.contains($0) }) { return .bank }

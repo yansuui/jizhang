@@ -43,6 +43,34 @@ async function login(username: string): Promise<string> {
   return `${SESSION_COOKIE}=${token}`;
 }
 
+async function startApp() {
+  app = buildApp({ config, db, identityStore: identity, fetchImpl, now: () => NOW, secureCookies: false });
+  await app.ready();
+}
+
+async function reopenDatabasesAndApp() {
+  await app.close();
+  identity.close();
+  closeDatabase(db);
+  db = openDatabase(config);
+  initializeDatabase(db, null);
+  identity = openIdentityStore({ config, legacyDb: db });
+  await startApp();
+}
+
+async function memberExpense() {
+  const result = await request(member, 'GET', '/api/v1/offline/bill-options');
+  expect(result.statusCode).toBe(200);
+  const options = result.json();
+  const account = options.accounts[0];
+  const category = options.categories.find((item: { id: string }) => item.id === 'builtin-expense-food');
+  return {
+    operationId: randomUUID(), expectedUserId: memberId, accountId: account.id, categoryId: category.id,
+    expectedAccountUpdatedAt: account.updatedAt, expectedCategoryUpdatedAt: category.updatedAt,
+    type: 0, amountCents: 1234, date: NOW, note: '', tags: [], fundPurpose: null, isRefund: false, refundLinkedTxIds: [],
+  };
+}
+
 beforeEach(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'jizhang-tenant-test-'));
   config = loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', JIZHANG_USERNAME: 'owner', JIZHANG_PASSWORD_HASH: 'unused', DATA_DIR: dataDir,
@@ -58,8 +86,7 @@ beforeEach(async () => {
     if (init?.method === 'DELETE') return new Response(null, { status: 204 });
     return Response.json({ jobId: JOB, state: 'ready', message: 'ready', candidates: [] });
   });
-  app = buildApp({ config, db, identityStore: identity, fetchImpl, now: () => NOW, secureCookies: false });
-  await app.ready();
+  await startApp();
   owner = await login('owner');
   member = await login('member');
 });
@@ -92,14 +119,7 @@ describe('private account route ownership', () => {
   });
 
   it('replays an offline create without undoing deletion or double-counting a restored bill', async () => {
-    const options = (await request(member, 'GET', '/api/v1/offline/bill-options')).json();
-    const account = options.accounts[0];
-    const category = options.categories.find((item: { id: string }) => item.id === 'builtin-expense-food');
-    const payload = {
-      operationId: randomUUID(), expectedUserId: memberId, accountId: account.id, categoryId: category.id,
-      expectedAccountUpdatedAt: account.updatedAt, expectedCategoryUpdatedAt: category.updatedAt,
-      type: 0, amountCents: 1234, date: NOW, note: '', tags: [], fundPurpose: null, isRefund: false, refundLinkedTxIds: [],
-    };
+    const payload = await memberExpense();
     const url = '/api/v1/offline/transactions';
     const created = await request(member, 'POST', url, payload);
     expect(created.statusCode).toBe(201);
@@ -160,6 +180,67 @@ describe('private account route ownership', () => {
     expect((await request(owner, 'GET', receipt)).statusCode).toBe(404);
     expect((await request(member, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(1200);
     expect((await request(owner, 'GET', '/api/v1/accounts/balances')).json().totalBalanceCents).toBe(0);
+  });
+
+  it('rejects a queued edit after a second session changes the bill and replays only confirmed writes after restart', async () => {
+    const secondSession = await login('member');
+    const read = async (url: string) => {
+      const result = await request(member, 'GET', url);
+      expect(result.statusCode).toBe(200);
+      return result.json();
+    };
+    const create = await memberExpense();
+    const url = '/api/v1/offline/transactions';
+    const receipts = '/api/v1/financial-planning/operations/';
+    const created = await request(member, 'POST', url, create);
+    expect(created.statusCode).toBe(201);
+    const { id } = created.json();
+    const detail = '/api/v1/transactions/' + id;
+    const edit = url + '/' + id;
+    async function prepareEdit() {
+      const source = await read(detail + '?offlineEdit=1');
+      return {
+        ...create, operationId: randomUUID(), amountCents: 2345, note: '核对后',
+        expectedUpdatedAt: source.updatedAt, expectedEditRevision: source.offlineEdit.revision,
+        expectedTransactionToken: source.offlineEdit.transactionToken, expectedFundPurposeRevision: source.fundPurposeRevision,
+      };
+    }
+    const queued = await prepareEdit();
+    const changed = await request(secondSession, 'PATCH', detail, { amountCents: 3400, note: '另一会话' });
+    expect(changed.statusCode).toBe(200);
+
+    await reopenDatabasesAndApp();
+    const conflict = await request(member, 'PATCH', edit, queued);
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error.code).toBe('FINANCIAL_SOURCE_CHANGED');
+    expect((await request(member, 'GET', receipts + queued.operationId)).statusCode).toBe(404);
+    expect(await read(detail)).toMatchObject({ id, amountCents: 3400, note: '另一会话' });
+    expect((await read('/api/v1/accounts/balances')).totalBalanceCents).toBe(-3400);
+
+    // Only a fresh review can produce a new write. Recover its result through the other session.
+    const confirmed = await prepareEdit();
+    expect((await request(member, 'PATCH', edit, confirmed)).statusCode).toBe(200);
+    await reopenDatabasesAndApp();
+    const lookup = receipts + confirmed.operationId;
+    const receipt = await request(secondSession, 'GET', lookup);
+    expect(receipt.statusCode).toBe(200);
+    expect(receipt.json()).toMatchObject({
+      method: 'PATCH', resource: edit, statusCode: 200, response: { id, amountCents: 2345, note: '核对后' },
+    });
+    expect((await request(owner, 'GET', lookup)).statusCode).toBe(404);
+    expect((await request(owner, 'PATCH', edit, confirmed)).statusCode).toBe(409);
+    const replayCreate = await request(member, 'POST', url, create);
+    expect(replayCreate.statusCode).toBe(201);
+    expect(replayCreate.json()).toEqual(created.json());
+    const replayEdit = await request(member, 'PATCH', edit, confirmed);
+    expect(replayEdit.statusCode).toBe(200);
+    expect(replayEdit.json()).toEqual(receipt.json().response);
+    expect(await read('/api/v1/ledger-entries')).toMatchObject({
+      total: 1, items: [{ id, amountCents: 2345, note: '核对后' }], summary: { expenseCents: 2345 },
+    });
+    expect((await read('/api/v1/stats/monthly-report?month=2026-10')).summary.expenseCents).toBe(2345);
+    expect((await read('/api/v1/accounts/balances')).totalBalanceCents).toBe(-2345);
+    expect((await request(owner, 'GET', '/api/v1/ledger-entries')).json().total).toBe(0);
   });
 
   it('isolates categorized salary history and corrections between users', async () => {
@@ -449,8 +530,7 @@ describe('private account route ownership', () => {
     const created = await request(member, 'POST', url, body);
     expect(created.statusCode).toBe(201);
     await app.close();
-    app = buildApp({ config, db, identityStore: identity, fetchImpl, now: () => NOW, secureCookies: false });
-    await app.ready();
+    await startApp();
     const lookup = '/api/v1/financial-planning/operations/' + body.operationId;
     const foreign = await request(owner, 'GET', lookup);
     expect(foreign.statusCode).toBe(404);
@@ -741,8 +821,7 @@ describe('private account route ownership', () => {
     const job = await app.inject({ method: 'POST', url: '/api/v1/items/cutouts', headers: { ...CSRF, cookie: owner, 'content-type': 'image/webp' }, payload: WEBP });
     expect(job.statusCode, job.body).toBe(202);
     await app.close();
-    app = buildApp({ config, db, identityStore: identity, fetchImpl, now: () => NOW, secureCookies: false });
-    await app.ready();
+    await startApp();
     const calls = fetchImpl.mock.calls.length;
     for (const [method, suffix] of [['GET', ''], ['DELETE', ''], ['GET', '/candidates/0/preview'], ['GET', '/candidates/0/image']] as const) {
       expect((await request(member, method, `/api/v1/items/cutouts/${JOB}${suffix}`)).statusCode).toBe(404);

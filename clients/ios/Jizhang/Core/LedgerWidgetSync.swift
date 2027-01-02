@@ -14,8 +14,8 @@ final class LedgerWidgetSync {
     private let store: LedgerWidgetSnapshotStore
     private let reload: () -> Void
     private let now: () -> Date
-    /// Bumped whenever this account's snapshot is removed. An in-flight read captured an older
-    /// value and must not write the signed-out account back onto the Home Screen afterwards.
+    /// Foreground, automatic and manual refreshes share one file. A newer refresh or
+    /// a cleared account supersedes any reads still in flight.
     private var generation = 0
 
     init(store: LedgerWidgetSnapshotStore = .shared,
@@ -45,7 +45,8 @@ final class LedgerWidgetSync {
     /// the result, so the widget refresh must not add three pointless requests.
     @discardableResult
     func refresh(api: APIClient, userID: String) async -> Bool {
-        guard store.isAvailable else { return false }
+        // A delayed task from an invalidated client must not clear the next account's file.
+        guard store.isAvailable, api.hasSession, !Task.isCancelled else { return false }
         let key = Self.ownerKey(api: api, userID: userID)
         let stored = store.load()
         if let stored, stored.ownerKey != key {
@@ -53,7 +54,12 @@ final class LedgerWidgetSync {
             // after a later successful write.
             clear()
         }
+        generation &+= 1
         let ticket = generation
+        let revision = api.ledgerRevision
+        func isCurrent() -> Bool {
+            ticket == generation && revision == api.ledgerRevision && api.hasSession && !Task.isCancelled
+        }
         var snapshot = (stored?.ownerKey == key ? stored : nil)
             ?? LedgerWidgetSnapshot(ownerKey: key, updatedAt: milliseconds())
         var applied = 0
@@ -62,20 +68,18 @@ final class LedgerWidgetSync {
             snapshot.apply(balances)
             applied += 1
         }
-        if Task.isCancelled { return false }
+        guard isCurrent() else { return false }
         if let trend: LedgerTrend = await fetch("/stats/monthly-trend?months=1", api: api) {
             snapshot.apply(trend)
             applied += 1
         }
-        if Task.isCancelled { return false }
+        guard isCurrent() else { return false }
         if let summary = await fetchSummary(api: api) {
             snapshot.apply(summary)
             applied += 1
         }
-        guard applied > 0 else { return false }
-        // A logout, 401 or account switch that happened while these reads were in flight owns the
-        // newer state: never republish the older account's money.
-        guard ticket == generation, !Task.isCancelled else { return false }
+        // Even a failed final read can have ended the session with a 401.
+        guard isCurrent(), applied > 0 else { return false }
         snapshot.updatedAt = milliseconds()
         guard store.save(snapshot) else { return false }
         reload()

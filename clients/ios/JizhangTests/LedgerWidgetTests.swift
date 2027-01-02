@@ -236,6 +236,93 @@ final class LedgerWidgetTests: XCTestCase {
     }
 
     @MainActor
+    func testInvalidatedClientCannotClearAnotherAccountSnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LedgerWidgetSnapshotStore(directory: directory)
+        let sync = LedgerWidgetSync(store: store, reload: { XCTFail("A stale task must not reload widgets") })
+        let api = try makeClient()
+        api.invalidate()
+        XCTAssertTrue(store.save(.previewSample))
+
+        let wrote = await sync.refresh(api: api, userID: "previous-user")
+
+        XCTAssertFalse(wrote)
+        XCTAssertEqual(store.load(), .previewSample)
+    }
+
+    @MainActor
+    func testUnauthorizedLastReadCannotPublishEarlierAmounts() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LedgerWidgetSnapshotStore(directory: directory)
+        let sync = LedgerWidgetSync(store: store, reload: { XCTFail("An expired session cannot publish") })
+        let api = try makeClient()
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        XCTAssertTrue(api.hasSession)
+        CoreMockURLProtocol.setHandler { request in
+            let path = try XCTUnwrap(request.url?.path)
+            if path == "/api/v1/financial-funds/summary" {
+                return try Self.response(request, status: 401, json: #"{"error":{"code":"UNAUTHORIZED"}}"#)
+            }
+            return try Self.response(request, json: Self.fixture(for: path))
+        }
+
+        let wrote = await sync.refresh(api: api, userID: "user-1")
+
+        XCTAssertFalse(api.hasSession)
+        XCTAssertFalse(wrote)
+        XCTAssertNil(store.load())
+    }
+
+    @MainActor
+    func testLedgerChangeDuringRefreshDiscardsPreWriteAmounts() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LedgerWidgetSnapshotStore(directory: directory)
+        var reloads = 0
+        let sync = LedgerWidgetSync(store: store, reload: { reloads += 1 })
+        let api = try makeClient()
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        let release = DispatchSemaphore(value: 0)
+        let reading = await holdFirstRefresh(sync, api: api, release: release)
+        api.notifyLedgerChanged()
+        release.signal()
+        let wrote = await reading.value
+        XCTAssertFalse(wrote)
+        XCTAssertNil(store.load())
+        XCTAssertEqual(reloads, 0)
+
+        let refreshed = await sync.refresh(api: api, userID: "user-1")
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(store.load()?.totalBalanceCents, 1_234_567)
+        XCTAssertEqual(reloads, 1)
+    }
+
+    @MainActor
+    func testOverlappingAutomaticAndManualRefreshOnlyPublishTheNewerRead() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LedgerWidgetSnapshotStore(directory: directory)
+        var reloads = 0
+        let sync = LedgerWidgetSync(store: store, reload: { reloads += 1 })
+        let api = try makeClient()
+        defer { api.invalidate(); CoreMockURLProtocol.setHandler(nil) }
+        let release = DispatchSemaphore(value: 0)
+        let reading = await holdFirstRefresh(sync, api: api, release: release)
+
+        // This main-actor task runs once the second refresh suspends for its first GET.
+        Task { @MainActor in release.signal() }
+        let refreshed = await sync.refresh(api: api, userID: "user-1")
+        let older = await reading.value
+
+        XCTAssertTrue(refreshed)
+        XCTAssertFalse(older)
+        XCTAssertEqual(reloads, 1)
+        XCTAssertEqual(store.load()?.totalBalanceCents, 1_234_567)
+    }
+
+    @MainActor
     func testASignedOutAccountCannotBeRepublishedByAnInFlightRead() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -470,12 +557,35 @@ final class LedgerWidgetTests: XCTestCase {
     // MARK: - Fixtures and helpers
 
     @MainActor
+    private func holdFirstRefresh(_ sync: LedgerWidgetSync, api: APIClient,
+                                  release: DispatchSemaphore) async -> Task<Bool, Never> {
+        let started = expectation(description: "First refresh is waiting for the monthly trend")
+        let lock = NSLock()
+        var calls = 0
+        CoreMockURLProtocol.setHandler { request in
+            let path = try XCTUnwrap(request.url?.path)
+            let index = lock.withLock { calls += 1; return calls }
+            if index == 2 {
+                XCTAssertEqual(path, "/api/v1/stats/monthly-trend")
+                started.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+            }
+            return try Self.response(request, json: Self.fixture(for: path, balance: index == 1 ? 100 : 1_234_567))
+        }
+        let task = Task { await sync.refresh(api: api, userID: "user-1") }
+        await fulfillment(of: [started], timeout: 5)
+        return task
+    }
+
+    @MainActor
     private func makeClient() throws -> APIClient {
+        let address = try ServerAddress.parse("https://example.com")
+        let credentials = CoreMemoryCredentialStore()
+        try credentials.save(SessionCookie(value: "fixture-token", domain: "example.com", path: "/",
+            secure: true, hostOnly: true, expiresAt: Date().addingTimeInterval(3600)), server: address.absoluteString)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CoreMockURLProtocol.self]
-        return try APIClient(baseURL: ServerAddress.parse("https://example.com"),
-                             credentialStore: CoreMemoryCredentialStore(), restoreSession: false,
-                             configuration: configuration)
+        return try APIClient(baseURL: address, credentialStore: credentials, configuration: configuration)
     }
 
     private static func response(_ request: URLRequest, status: Int = 200,
@@ -485,10 +595,10 @@ final class LedgerWidgetTests: XCTestCase {
         return (response, Data(json.utf8))
     }
 
-    private static func fixture(for path: String) -> String {
+    private static func fixture(for path: String, balance: Int64 = 1_234_567) -> String {
         switch path {
         case "/api/v1/accounts/balances":
-            return #"{"items":[],"totalBalanceCents":1234567,"totalAssetsCents":2000000,"totalLiabilitiesCents":100000}"#
+            return #"{"items":[],"totalBalanceCents":\#(balance),"totalAssetsCents":2000000,"totalLiabilitiesCents":100000}"#
         case "/api/v1/stats/monthly-trend":
             return #"{"items":[{"month":"2026-11","monthStart":1761955200000,"incomeCents":320000,"netExpenseCents":184560,"salaryIncomeCents":300000,"refundIncomeCents":20000}]}"#
         case "/api/v1/financial-funds/summary":

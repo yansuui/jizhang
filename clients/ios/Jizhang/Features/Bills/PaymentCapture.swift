@@ -18,21 +18,82 @@ struct PaymentCapture: Identifiable, Equatable {
         Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
     }
 
-    static func validate(_ text: String) throws {
-        if ["验证码", "动态口令", "支付密码"].contains(where: text.contains) {
+    /// Vision can split labels, signs and values into different columns. A platform name,
+    /// clock or monthly total by itself must never authorize sending a background capture.
+    static func validate(_ raw: String) throws {
+        let lines = raw.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: "−", with: "-")
+            .split(whereSeparator: \.isNewline)
+            .map { $0.filter { !$0.isWhitespace && $0 != "|" } }
+        let text = lines.joined()
+        if ["验证码", "动态口令", "支付密码", "短信口令"].contains(where: text.contains) {
             throw PaymentCaptureError.sensitive
         }
-        if ["转账成功", "转账给", "转账详情", "转账时间", "转账金额", "向对方转账", "已转账", "转账说明"].contains(where: text.contains) {
+        if hasBillRow(lines) { return }
+        // Each message has a separate header. A special message must not veto
+        // an ordinary voucher elsewhere on the same WeChat service screen.
+        let headers = ["支付凭证", "付款凭证", "收款凭证", "退款凭证", "退款到账通知", "转账凭证", "转账通知"]
+        let starts = lines.indices.filter { i in headers.contains { lines[i].hasPrefix($0) || lines[i].hasPrefix("微信" + $0) } }
+        if starts.count > 1 {
+            for (start, end) in zip(starts, starts.dropFirst() + [lines.count]) {
+                let card = lines[start..<end].joined()
+                if !card.contains("退款") && !card.contains("转账") && hasPaymentResult(card) { return }
+            }
+        }
+        if ["转账成功", "转账给", "转账详情", "转账时间", "转账金额", "向对方转账", "已转账", "转账说明",
+            "转账凭证", "转账通知"].contains(where: text.contains) {
             throw PaymentCaptureError.transfer
         }
-        if ["退款成功", "已退款", "退款到账", "退款详情", "退款金额"].contains(where: text.contains) {
+        if ["退款成功", "已退款", "退款到账", "退款详情", "退款金额", "退款凭证"].contains(where: text.contains) {
             throw PaymentCaptureError.refund
         }
-        let markers = ["支付成功", "付款成功", "交易成功", "已支付", "已付款", "支付方式", "付款方式",
-                       "交易详情", "账单详情", "支付金额", "实付金额", "收款方", "付款给"]
-        guard markers.contains(where: text.contains), text.contains(where: { $0.isNumber }) else {
-            throw PaymentCaptureError.unrecognized
+        guard hasPaymentResult(text) else { throw PaymentCaptureError.unrecognized }
+    }
+
+    private static func hasBillRow(_ lines: [String]) -> Bool {
+        let hasHeader = lines.contains { line in
+            ["微信支付账单", "微信账单", "全部账单", "交易记录", "收支明细", "零钱明细"].contains(where: line.contains)
+                || line == "微信支付"
+                || (line.hasPrefix("账单") && !line.hasPrefix("账单详情"))
         }
+        func hasDate(_ line: String) -> Bool {
+            line.range(of: #"(今天|昨天|前天|\d{1,2}(月|[-/.])\d{1,2}日?)\d{1,2}:\d{2}"#, options: .regularExpression) != nil
+        }
+        for (index, line) in lines.enumerated() {
+            let next = index + 1 < lines.count ? lines[index + 1] : ""
+            let below = index + 2 < lines.count ? lines[index + 2] : ""
+            let signed = line.range(of: #"¥?[+\-]¥?(\d{1,3}(,\d{3})+|\d+)\.\d{1,2}元?$"#, options: .regularExpression)
+            let unsigned = hasHeader && hasDate(next)
+                ? line.range(of: #"¥?(\d{1,3}(,\d{3})+|\d+)\.\d{2}元?$"#, options: .regularExpression) : nil
+            guard let amount = signed ?? unsigned else { continue }
+            var name = String(line[..<amount.lowerBound])
+            let amountFirst = name.isEmpty && hasDate(below) && !hasDate(next)
+            let dateCaption = hasDate(name) && (name.first?.isNumber == true ||
+                ["今天", "昨天", "前天"].contains(where: name.hasPrefix))
+            guard hasHeader || hasDate(name) || hasDate(next) || amountFirst else { continue }
+            if amountFirst {
+                name = next
+            } else if index > 0 && (name.isEmpty || dateCaption) {
+                name = lines[index - 1]
+            }
+            guard name.contains(where: \.isLetter),
+                  !["微信支付", "账单", "支出", "收入", "合计", "余额", "优惠", "退款", "转账", "还款", "提现",
+                    "待支付", "待付款", "支付失败", "付款失败", "交易关闭"].contains(where: name.contains) else { continue }
+            return true
+        }
+        return false
+    }
+
+    private static func hasPaymentResult(_ text: String) -> Bool {
+        let markers = ["支付成功", "付款成功", "交易成功", "已支付", "已付款", "支付方式", "付款方式",
+                       "交易详情", "账单详情", "支付金额", "实付金额", "收款方", "付款给",
+                       "支付凭证", "付款凭证", "支付通知", "商户消费", "收款成功", "收款凭证"]
+        let wechatResult = text.contains("微信支付") && ["完成", "查看详情", "交易对象", "支付时间", "商户名称"]
+            .contains(where: text.contains)
+        return !["待支付", "待付款", "支付失败", "付款失败", "交易关闭", "确认支付"].contains(where: text.contains)
+            && (markers.contains(where: text.contains) || wechatResult)
+            && text.range(of: #"¥\d|\d元|\d\.\d{1,2}|(?:支付金额|实付金额|付款金额):?\d"#,
+                          options: .regularExpression) != nil
     }
 }
 
@@ -48,7 +109,7 @@ enum PaymentCaptureError: LocalizedError {
         case .sensitive: return "截图可能含有验证信息，已停止识别。请只截取付款结果页。"
         case .transfer: return "这可能是一笔转账，请到「我的 → 转账」核对，避免重复计算支出。"
         case .refund: return "这可能是一笔退款，请到原支出详情关联退款。"
-        case .unrecognized: return "未找到清晰的付款结果，请改用交易详情页，或手动选择账单截图。"
+        case .unrecognized: return "请截取包含金额和商户的账单列表、支付凭证或付款结果页，也可手动选图。"
         }
     }
 }

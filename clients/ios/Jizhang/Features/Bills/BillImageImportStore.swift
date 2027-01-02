@@ -152,6 +152,7 @@ final class BillImageImportStore: ObservableObject {
     @Published private(set) var skippedImageIndices: [Int] = []
     @Published private(set) var imageResults: [BillOCRImageResultDTO] = []
     @Published private(set) var candidates: [BillImportCandidate] = []
+    @Published private(set) var skippedSpecialPayments = false
     @Published private(set) var metadata: LedgerMetadata = .empty
     @Published private(set) var errorMessage: String?
     @Published private(set) var needsAIConfiguration = false
@@ -403,16 +404,18 @@ final class BillImageImportStore: ObservableObject {
                   }) else {
                 throw LedgerDataError.invalidResponse
             }
+            var reviewItems = response.items
             if isPaymentCapture {
-                guard response.items.count <= 1 else { throw PaymentCaptureError.unrecognized }
-                if let item = response.items.first {
-                    if item.note.contains("转账") { throw PaymentCaptureError.transfer }
-                    if item.isRefundCandidate || item.note.contains("退款") { throw PaymentCaptureError.refund }
+                reviewItems.removeAll { $0.isRefundCandidate || $0.note.contains("退款") || $0.note.contains("转账") }
+                if reviewItems.isEmpty, let first = response.items.first {
+                    throw first.note.contains("转账") ? PaymentCaptureError.transfer : PaymentCaptureError.refund
                 }
+                let text = payloads[0].ocrText.replacingOccurrences(of: "申请退款", with: "")
+                skippedSpecialPayments = reviewItems.count < response.items.count || text.contains("转账") || text.contains("退款")
             }
             metadata = loadedMeta.forBillReview
             imageResults = response.imageResults
-            candidates = response.items.map { dto in
+            candidates = reviewItems.map { dto in
                 var item = BillImportCandidate(dto: dto, sourceImageID: sourceImages[dto.imageIndex].id)
                 if !metadata.acceptsCategory(item.categoryId, for: item.type) {
                     item.categoryId = nil
@@ -420,9 +423,11 @@ final class BillImageImportStore: ObservableObject {
                     item.selected = false
                 }
                 if isPaymentCapture {
-                    // A payment logo alone is not evidence of the debited account.
+                    // A platform logo or a payment method elsewhere on the screen
+                    // does not identify the account for this particular row.
                     let text = payloads[0].ocrText
-                    let hasAccountEvidence = metadata.accounts.contains { account in
+                    let singlePayment = response.items.count == 1 && !skippedSpecialPayments
+                    let hasAccountEvidence = singlePayment && metadata.accounts.contains { account in
                         let name = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
                         return account.id == item.accountId && account.disabled != true && name.count >= 2
                             && !["微信", "支付宝", "微信支付", "支付宝支付"].contains(name) && text.contains(name)
@@ -542,10 +547,13 @@ final class BillImageImportStore: ObservableObject {
             guard response.operationId == commit.operationId, response.count == commit.items.count else {
                 throw LedgerDataError.invalidResponse
             }
-            if let paymentPreferences, let source = cachedPayloads.first?.sourceHint,
-               commit.items.count == 1, let item = commit.items.first, let candidate = candidates.first,
-               candidate.ledgerDuplicates.isEmpty, candidate.duplicateInBatch == nil, !candidate.isRefundCandidate {
-                paymentPreferences.record(item, source: source)
+            if let paymentPreferences, let source = cachedPayloads.first?.sourceHint {
+                // Selections are frozen until this receipt arrives. Match the submitted rows,
+                // including a single selection from the middle of a list.
+                for (candidate, item) in zip(selectedCandidates, commit.items)
+                    where candidate.ledgerDuplicates.isEmpty && candidate.duplicateInBatch == nil && !candidate.isRefundCandidate {
+                    paymentPreferences.record(item, source: source)
+                }
             }
             paymentPreferences = nil
             sourceImages = []
@@ -577,6 +585,7 @@ final class BillImageImportStore: ObservableObject {
         cachedPayloads = []
         skippedImageIndices = []
         imageResults = []
+        skippedSpecialPayments = false
         candidates = []
         metadata = .empty
         errorMessage = nil

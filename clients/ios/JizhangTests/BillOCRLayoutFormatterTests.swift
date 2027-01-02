@@ -32,6 +32,9 @@ final class BillOCRLayoutFormatterTests: XCTestCase {
 
     func testInfersSourceHint() {
         XCTAssertEqual(BillOCRLayoutFormatter.inferSourceHint(from: "微信支付账单 零钱"), .wechat)
+        XCTAssertEqual(BillOCRLayoutFormatter.inferSourceHint(from: "微 信 | 支 付 凭 证\n支付方式 | 储蓄卡"), .wechat)
+        XCTAssertEqual(BillOCRLayoutFormatter.inferSourceHint(from: "支付凭证\n收款方 | 示例商店\n支付方式 | 储蓄卡"), .wechat)
+        XCTAssertEqual(BillOCRLayoutFormatter.inferSourceHint(from: "支付宝付款凭证\n收款方 | 示例商店\n支付方式 | 储蓄卡"), .alipay)
         XCTAssertEqual(BillOCRLayoutFormatter.inferSourceHint(from: "支付宝 花呗消费"), .alipay)
         XCTAssertEqual(BillOCRLayoutFormatter.inferSourceHint(from: "招商银行信用卡 消费"), .bank)
         XCTAssertEqual(BillOCRLayoutFormatter.inferSourceHint(from: "便利店 -12.00"), .auto)

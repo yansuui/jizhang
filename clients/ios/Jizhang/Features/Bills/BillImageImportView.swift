@@ -140,9 +140,9 @@ enum BillImportPresentation {
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("上传消费截图")
+                    Text("选择账单截图")
                         .font(.title3.weight(.semibold))
-                    Text("支持微信、支付宝、银行卡单笔详情或消费列表截图，一次最多选 10 张。")
+                    Text("微信支付凭证、付款结果和账单列表都可以识别，一张图可含多笔。也支持支付宝和银行卡截图，一次最多选 10 张。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -315,7 +315,7 @@ enum BillImportPresentation {
                 if scrollControls {
                     Section { reviewHeaderBar.listRowInsets(EdgeInsets()).jizhangThemedRow() }
                 }
-                if !store.skippedImageIndices.isEmpty || !store.failedImageResults.isEmpty {
+                if !store.skippedImageIndices.isEmpty || !store.failedImageResults.isEmpty || store.skippedSpecialPayments {
                     Section {
                         partialNoticeView.jizhangThemedRow()
                     }
@@ -327,9 +327,9 @@ enum BillImportPresentation {
                             Image(systemName: "doc.text.magnifyingglass")
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
-                            Text("未识别到可入账的消费记录")
+                            Text("未识别到可入账的收支记录")
                                 .font(.subheadline.weight(.medium))
-                            Text("可以返回重新选择更清晰的消费账单截图。")
+                            Text("请保留商户、金额和交易时间。列表请截全每条记录，付款凭证请保留标题和实付金额。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -417,6 +417,11 @@ enum BillImportPresentation {
 
     private var partialNoticeView: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if store.skippedSpecialPayments {
+                Text("截图中可能有退款或转账。请在原支出详情关联退款，在「我的 → 转账」核对转账。")
+                    .font(.footnote)
+                    .foregroundStyle(palette.warningTint)
+            }
             if !store.skippedImageIndices.isEmpty {
                 let nums = store.skippedImageIndices.map { "第 \($0 + 1) 张" }.joined(separator: "、")
                 Text("\(nums)未识别到文字，已跳过。")
@@ -479,7 +484,7 @@ enum BillImportPresentation {
             categoryControl(candidate)
                 .padding(.leading, 56)
 
-            if store.isPaymentCapture {
+            if store.isPaymentCapture || candidate.accountId == nil {
                 paymentControls(candidate)
                     .padding(.leading, 56)
             }
@@ -624,7 +629,7 @@ enum BillImportPresentation {
     private func displaySubtitle(for candidate: BillImportCandidate) -> String {
         let acc = candidate.accountId.map { store.metadata.accountName($0) } ?? "未选账户"
         var parts = [candidate.type?.title ?? "未选类型"]
-        if !store.isPaymentCapture { parts.append(acc) }
+        if !store.isPaymentCapture && candidate.accountId != nil { parts.append(acc) }
         if let date = candidate.date {
             parts.append(LedgerFormat.timeOnly(date))
         } else {
@@ -972,6 +977,12 @@ enum BillImportPresentation {
                     }
                     .jizhangThemedRow()
 
+                    if original.date == nil {
+                        Text("截图中未确定交易时间，请核对下方默认显示的当前时间。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .jizhangThemedRow()
+                    }
                     DatePicker("时间", selection: $date, displayedComponents: [.date, .hourAndMinute])
                         .environment(\.calendar, LedgerBillDates.calendar)
                         .environment(\.timeZone, LedgerBillDates.calendar.timeZone)

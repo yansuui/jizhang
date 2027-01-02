@@ -16,9 +16,9 @@ import SwiftUI
                 Label("如果仍显示「付款截图」或运行时提示「选取」，在编辑页长按第二步的输入框，选择变量，再点第一步下方的「截屏」结果。", systemImage: "link")
                 Label("保存为「付款记账」。在系统「设置 → 辅助功能 → 触控 → 轻点背面」中绑定轻点两下，也可绑定操作按钮。", systemImage: "3.circle")
             }.jizhangThemedRow()
-            Section("付款后") {
-                Label("停留在微信或支付宝的支付成功页，轻点手机背面两下。请核对金额、时间和实际扣款账户，确认后才入账。", systemImage: "hand.tap")
-                Text("请勿截取聊天、密码或验证码。信息不全时可改用交易详情页，或从首页手动识图。")
+            Section("使用截图记账") {
+                Label("在微信账单列表、微信支付凭证或微信、支付宝付款结果页，轻点手机背面两下。一张图可识别多笔，请逐笔核对金额、时间和实际收付款账户，确认后才入账。", systemImage: "hand.tap")
+                Text("请勿截取聊天、密码或验证码。列表请保留完整的商户、金额和时间。也可从首页手动选图。")
                     .foregroundStyle(.secondary)
             }.jizhangThemedRow()
         }

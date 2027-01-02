@@ -87,6 +87,83 @@ final class BillImageImportStoreTests: XCTestCase {
         XCTAssertTrue(committer.recordedOperationIds.isEmpty)
     }
 
+    func testPaymentCaptureAcceptsListRowAndWeChatVouchersWithoutDetailPage() {
+        for text in [
+            "账单\n全部账单 | 统计\n示例面馆 | − 12.50\n12月20日 11:28",
+            "微信支付\n示例咖啡店 | -19.90\n昨天 09:10",
+            "微信支付\n示例咖啡店 | -19.90",
+            "示例餐厅 | -12.50\n12月20日 09:16",
+            "全部账单\n-9.90\n示例咖啡店\n今天 08:15",
+            "微信支付\n支付凭证\n￥5.60\n收款方 | 示例商户\n退款到账通知\n退款成功 ¥8.00",
+            "账单\n示例商店 | 12.50\n12月20日 12:00",
+            "账单\n示例面馆 12月20日 12:00 | -12.50",
+            "微信支付凭证\n￥12.50\n收款方 | 示例商户\n申请退款",
+            "微 信 支 付\n支 付 凭 证\n￥ 8.90\n商户 | 示例早餐店",
+            "微信支付\n示例茶馆\n¥ 9.80\n完成",
+            "微信支付\n商户消费\n支付时间 12月12日 14:20\n￥12.30\n查看详情",
+            "微信支付\n付款凭证\n12.30元\n交易对象 | 示例商户",
+        ] {
+            XCTAssertNoThrow(try PaymentCapture.validate(text), text)
+        }
+        for text in [
+            "微信支付\n10:20\n聊天消息", "微信支付\n￥19.90", "账单\n本月支出 | -100.00\n收入 | +50.00",
+            "账单\n示例商店 | -12.50\n12月20日 09:16\n验 证 码", "微信支付\n待支付 ￥13.00\n完成",
+            "微信支付凭证\n转账给朋友 10.00 元", "微信支付凭证\n退款成功 ￥10.00",
+            "账单详情\n转账成功\n示例商户 | -14.00", "微信支付凭证\n示例商户 | +6.00\n退款成功",
+            "微信支付\n支付凭证\n￥5.60\n退款到账通知\n支付密码",
+        ] {
+            XCTAssertThrowsError(try PaymentCapture.validate(text), text)
+        }
+    }
+
+    func testPaymentCaptureReviewsSeveralRowsWithoutSharingAnAccountOrSavingAutomatically() async throws {
+        let suite = "payment-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PaymentCapturePreferences(scope: "fixture", defaults: defaults)
+        settings.enabled = true
+        settings.remember = true
+        let meta = LedgerMetadata(categories: Self.metadata.categories, accounts: [
+            LedgerAccount(id: "wallet", name: "微信零钱", type: 3, initialBalanceCents: 0, isBuiltin: false)
+        ])
+        let text = "微信支付账单\n示例餐厅 | -18.00\n今天 11:30 | 微信零钱\n示例书店 | -30.00\n昨天 10:00\n退款到账 | +6.00\n昨天 09:00\n转账给朋友 | -8.00"
+        let ocr = MockOCR(summary: .init(payloads: [.init(index: 0, ocrText: text, sourceHint: .wechat)], skippedImageIndices: []))
+        let parser = MockParser { images, _ in
+            XCTAssertEqual(images.count, 1)
+            let rows = ["示例餐厅", "示例书店", "退款到账", "转账给朋友"].enumerated().map { index, note in
+                BillOCRCandidateDTO(candidateId: "row-\(index)", imageIndex: 0, type: index == 2 ? 1 : 0,
+                    amountCents: [1800, 3000, 600, 800][index], date: 1_766_160_000_123, categoryId: "cat-1",
+                    accountId: "wallet", note: note, tags: [], isRefundCandidate: index == 2, missing: [],
+                    duplicateInBatch: nil, ledgerDuplicates: [], defaultSelected: true)
+            }
+            return .init(items: rows, imageResults: [
+                .init(imageIndex: 0, status: "ok", extractedCount: rows.count, errorCode: nil, errorMessage: nil)
+            ], totalExtracted: rows.count)
+        }
+        let committer = MockCommitter { op, items in
+            XCTAssertEqual(items.map(\.amountCents), [3000])
+            return .init(operationId: op, count: 1)
+        }
+        let store = BillImageImportStore(ocrEngine: ocr, parser: parser, committer: committer,
+            loadMetadata: { meta }, notifyLedgerChanged: {})
+        XCTAssertTrue(store.setPaymentImage(Data([1]), preferences: settings))
+        await store.startRecognition()
+        XCTAssertEqual(store.stage, .review)
+        XCTAssertEqual(store.candidates.map(\.note), ["示例餐厅", "示例书店"])
+        XCTAssertTrue(store.skippedSpecialPayments)
+        XCTAssertTrue(store.candidates.allSatisfy { $0.accountId == nil && !$0.selected })
+        XCTAssertTrue(committer.recordedOperationIds.isEmpty)
+        let first = try XCTUnwrap(store.candidates.first)
+        let second = try XCTUnwrap(store.candidates.last)
+        var resolved = second
+        resolved.accountId = "wallet"
+        XCTAssertTrue(store.updateCandidate(resolved))
+        await store.commitSelected()
+        XCTAssertEqual(store.stage, .committed(count: 1))
+        XCTAssertNil(settings.suggestion(for: first, source: .wechat, metadata: meta))
+        XCTAssertNotNil(settings.suggestion(for: second, source: .wechat, metadata: meta))
+    }
+
     func testPaymentCaptureRequiresConfirmationAndOnlyRemembersAcknowledgedChoices() async throws {
         let suite = "payment-test-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

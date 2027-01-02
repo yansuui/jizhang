@@ -8,6 +8,7 @@ import type { Db } from '../db/index.js';
 import { normaliseTags } from './tags.js';
 import { AiConfigService } from './ai-config-service.js';
 import { AiProviderService } from './ai-provider-service.js';
+import { wechatBillRows, type WechatBillRow } from './wechat-bill-ocr.js';
 import {
   AiError,
   AiInputError,
@@ -477,6 +478,34 @@ function notesSimilar(a: string, b: string): boolean {
   return shorter.length >= 2 && longer.includes(shorter);
 }
 
+// Reconcile by transaction, never by array position. Model results can omit a
+// line, reorder the list, or add an aggregate. An amount alone cannot identify
+// the merchant, and two identical charges on one screen are still two rows.
+function reconcileWechatRows(
+  rows: WechatBillRow[],
+  records: Record<string, unknown>[],
+  accounts: readonly AccountChoice[],
+): Record<string, unknown>[] {
+  const remaining = [...records];
+  return rows.map((row) => {
+    const index = remaining.findIndex((r) =>
+      parseAmount(r) === row.amountCents && parseType(r['type']) === row.type &&
+      typeof r['note'] === 'string' && notesSimilar(r['note'], row.note));
+    const matched = index < 0 ? undefined : remaining.splice(index, 1)[0];
+    const account = accounts.find((a) => a.id === matched?.['accountId']);
+    const verified = account && account.name.length >= 2 &&
+      !['微信', '微信支付', '支付宝', '支付宝支付'].includes(account.name) && row.method?.includes(account.name);
+    return {
+      ...matched,
+      type: row.type, amountCents: row.amountCents, date: row.date, note: row.note,
+      accountId: verified ? account.id : null,
+      isRefundCandidate: row.isRefundCandidate || matched?.['isRefundCandidate'] === true,
+      missing: Array.isArray(matched?.['missing'])
+        ? matched['missing'].filter((key) => key === 'category' || key === 'account') : [],
+    };
+  });
+}
+
 export class AiBillOcrService {
   constructor(
     private readonly db: Db,
@@ -518,14 +547,21 @@ export class AiBillOcrService {
     timeZone: string | null,
   ): Omit<AiBillOcrCandidate, 'duplicateInBatch' | 'ledgerDuplicates' | 'defaultSelected'>[] {
     const envelope = asRecord(raw);
-    const list = envelope['items'];
-    if (!Array.isArray(list)) throw new AiResponseInvalidError();
+    const items = envelope['items'];
+    if (!Array.isArray(items)) throw new AiResponseInvalidError();
+    const records = items.map(asRecord);
+    const evidence = wechatBillRows(image.ocrText, image.sourceHint, todayLabelFor(nowMs, timeZone));
+    // Without a header a cropped row can also be part of another app's export.
+    // Only repair a short result in that case, preserving complete model responses.
+    const useRows = evidence && records.length <= MAX_EXTRACTED_ITEMS &&
+      (!evidence.cropped || records.length < evidence.rows.length);
+    const list = useRows ? reconcileWechatRows(evidence.rows, records, accounts) : records;
     const imageIndex = image.index;
-    const paidAt = list.length === 1 ? paymentTimestamp(image.ocrText, nowMs, timeZone) : null;
+    const paidAt = !useRows && list.length === 1 ? paymentTimestamp(image.ocrText, nowMs, timeZone) : null;
 
     const normalized: Omit<AiBillOcrCandidate, 'duplicateInBatch' | 'ledgerDuplicates' | 'defaultSelected'>[] = [];
     for (let i = 0; i < list.length; i += 1) {
-      const record = asRecord(list[i]);
+      const record = list[i]!;
       const declaredMissing = new Set(
         Array.isArray(record['missing'])
           ? (record['missing'] as unknown[]).filter((v): v is string => typeof v === 'string')

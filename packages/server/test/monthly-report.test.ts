@@ -200,6 +200,76 @@ describe('monthly report', () => {
       [-10000, 4000, 3000],
     );
   });
+  it('reconciles a shared refund at Beijing New Year across accounts, budgets and annual reports without AI', async () => {
+    const midnight = Date.parse('2026-01-01T00:00:00+08:00');
+    const headers = { cookie, ...csrf };
+    const bank = await app.inject({
+      method: 'POST', url: '/api/v1/accounts', headers,
+      payload: { name: '收款账户', type: 1, initialBalanceCents: 0 },
+    });
+    expect(bank.statusCode).toBe(201);
+    const receivingId = bank.json().id;
+    const first = spend(6000, midnight - 2);
+    const second = spend(4000, midnight - 1);
+    const received = await app.inject({
+      method: 'POST', url: '/api/v1/transactions', headers,
+      payload: {
+        type: 1, accountId: receivingId, categoryId: 'builtin-income-refund', amountCents: 3000,
+        date: midnight, isRefund: true, refundLinkedTxIds: [first.id, second.id],
+      },
+    });
+    expect(received.statusCode).toBe(201);
+
+    const december = path + '?month=2025-12';
+    const january = path + '?month=2026-01';
+    const before = await read(january);
+    expect((await post(confirmation(before))).statusCode).toBe(503);
+    expect(await read(january)).toEqual(before);
+    for (const period of ['2025-12', '2026-01']) {
+      const saved = await app.inject({
+        method: 'PUT', url: '/api/v1/budget/monthly', headers,
+        payload: { month: period, expectedRevision: 0, totalCents: 9000, categories: [] },
+      });
+      expect(saved.statusCode).toBe(200);
+    }
+
+    const spent = { expenseCents: 10000, incomeCents: 0, refundIncomeCents: 0, netConsumptionCents: 10000 };
+    const refunded = { expenseCents: 0, incomeCents: 3000, refundIncomeCents: 3000, netConsumptionCents: -3000 };
+    const calendar = '/api/v1/ledger-entries/daily-summary?timeZone=Asia/Shanghai';
+    expect((await read(calendar + '&from=' + (midnight - 2) + '&to=' + (midnight + 1))).items).toEqual([
+      { day: '2026-01-01', count: 1, incomeCents: 3000, expenseCents: 0 },
+      { day: '2025-12-31', count: 2, incomeCents: 0, expenseCents: 10000 },
+    ]);
+    expect(await read(december)).toMatchObject({
+      summary: spent, peakDay: { day: '2025-12-31', expenseCents: 10000 },
+      budget: { usedCents: 10000, remainingCents: -1000 },
+    });
+    expect(await read(january)).toMatchObject({
+      summary: refunded, previous: spent, peakDay: null, budget: { usedCents: 0, remainingCents: 9000 },
+    });
+    expect(await read(january + '&accountId=' + receivingId)).toMatchObject({ summary: refunded, budget: null });
+    expect(await read(january + '&accountId=' + accountId)).toMatchObject({
+      activeDays: 0, summary: { incomeCents: 0, expenseCents: 0 }, budget: null,
+    });
+    expect(await read('/api/v1/stats/report?kind=year&year=2025')).toMatchObject({
+      summary: spent, annual: { recordedMonths: 1, comparable: false, netAssets: { changeCents: -10000 } },
+    });
+    expect(await read('/api/v1/stats/report?kind=year&year=2026')).toMatchObject({
+      summary: refunded, annual: { recordedMonths: 1, comparable: false, netAssets: { changeCents: 3000 } },
+    });
+    const health = await read('/api/v1/stats/spending-health?month=2026-01');
+    expect(health.points.slice(-2)).toMatchObject([
+      { month: '2025-12', activeDays: 1, surplusBps: null, budget: { remainingCents: -1000 } },
+      { month: '2026-01', activeDays: 1, surplusBps: null, budgetChangeBps: null, budget: { remainingCents: 9000 } },
+    ]);
+    const balances = await read('/api/v1/accounts/balances');
+    expect(balances.totalBalanceCents).toBe(-7000);
+    expect(balances.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ accountId, balanceCents: -10000 }),
+      expect.objectContaining({ accountId: receivingId, balanceCents: 3000 }),
+    ]));
+    expect(prompts).toEqual([]);
+  });
   it('includes all dates and rows beyond one page and omits transfers and global budget on a single account', async () => {
     db.prepare('INSERT INTO accounts (id,name,type,updated_at) VALUES (?,?,1,?)').run(
       'other+cash',

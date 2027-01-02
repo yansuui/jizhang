@@ -70,6 +70,16 @@ iOS 26 使用原生液态玻璃导航与界面，较早系统使用兼容材质�
 - 在 Xcode 修改组名时，同步主 App、扩展的 entitlements 与 `LedgerWidgetSnapshotStore.appGroupIdentifier`。
 - 安装后进入「首页头像 → 设置 → 桌面小组件」，查看主 App 容器状态并点「立即同步」。主 App 能访问容器仍需在桌面确认扩展能读取，网络刷新不能补齐签名权限。
 
+**重签后在 Mac 上检查**　先按 [PROJECT.md 第 4 节](../../PROJECT.md#verification)核对原始工件。将本机重签后的小组件版 IPA 解压到独立目录。从仓库根目录运行下方命令，将路径换成解压出的 `Payload/Jizhang.app`，构建号取自原始工件。
+
+```bash
+python3 clients/ios/scripts/verify_widget_signing.py /path/to/Payload/Jizhang.app --build 99
+```
+
+脚本用 macOS 的 `codesign` 检查主程序和扩展的签名，使用 `security cms` 在内存中读取各自的内嵌描述文件，核对构建号、团队、应用标识、有效期和两端实际选择的共享组。检查失败会指出主程序或扩展和原因，不输出工具原文。CI 下载包没有设备描述文件，会在这一步被拒绝。
+
+脚本不签名、不安装，也不判断某台设备是否获准安装。用授权设备登录测试账号，核对桌面刷新和退出换号后旧金额是否清除。描述文件及证书留在本机。
+
 ### Mac：本地原生构建与测试
 
 从仓库根目录执行，先同步工程，再构建设备或模拟器。也可直接打开 `clients/ios/Jizhang.xcodeproj`，选择 `Jizhang` scheme。
